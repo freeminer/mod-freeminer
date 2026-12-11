@@ -1,0 +1,11 @@
+Stone guardian model and texture
+================================
+
+Files:
+  models/fm_mob_stone_guardian.b3d (renamed from mobs_stone_monster.b3d)
+  textures/fm_mob_stone_guardian.png (renamed from mobs_stone_monster.png)
+
+Source: Freeminer P3, games/default/mods/mobs_monster. The model is by
+Pavel_S and PilzAdam, edited by SirrobZeroone, and is licensed under WTFPL.
+The texture is by wwar and is licensed CC0. The source mod's complete
+attribution and license list is retained in ASSET_LICENSE_MONSTER.txt.

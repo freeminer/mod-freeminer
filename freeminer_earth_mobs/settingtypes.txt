@@ -1,0 +1,150 @@
+# Spawn mapped outdoor Earth pedestrians when nearby street anchors are loaded.
+fm_earth_mob_citizens (Earth street citizens) bool true
+
+# Maximum active freeminer:npc pedestrians near the selected player.
+fm_earth_mob_max_pedestrians (Earth street citizen cap) int 12 0 64
+
+# Enable mapped rabbit, regional hare, cat, rat, and park-bird wildlife.
+fm_earth_mob_wildlife (Earth mapped wildlife) bool true
+
+# Spawn city birds from mapped public park approaches.
+fm_earth_mob_birds (Earth park birds) bool true
+
+# Maximum active native birds near the selected player.
+fm_earth_mob_max_birds (Earth park bird cap) int 6 0 32
+
+# Spawn low-density cats from nearby mapped street anchors.
+fm_earth_mob_cats (Earth street cats) bool true
+
+# Maximum active native cats near the selected player.
+fm_earth_mob_max_cats (Earth street cat cap) int 6 0 32
+
+# Spawn settlement rats from nearby mapped street anchors.
+fm_earth_mob_rats (Earth street rats) bool true
+
+# Maximum active native rats near the selected player.
+fm_earth_mob_max_rats (Earth street rat cap) int 8 0 32
+
+# Maximum active native rabbits near the selected player.
+fm_earth_mob_max_rabbits (Earth rabbit cap) int 4 0 32
+
+# Allow sparse terrain-based rabbit spawns where no mapped pasture is available.
+fm_earth_mob_unmapped_rabbits (Earth unmapped wild rabbits) bool true
+
+# Enable geographically regionalized hare populations on mapped pasture.
+fm_earth_mob_snow_hares (Earth cold-region snow hares) bool true
+fm_earth_mob_max_snow_hares (Earth snow hare cap) int 2 0 16
+fm_earth_mob_snow_hare_min_abs_latitude (Snow hare minimum absolute latitude) int 45 0 90
+fm_earth_mob_dune_hares (Earth warm-region dune hares) bool true
+fm_earth_mob_max_dune_hares (Earth dune hare cap) int 2 0 16
+fm_earth_mob_dune_hare_max_abs_latitude (Dune hare maximum absolute latitude) int 25 0 90
+
+# Enable a rare mapped desert-fox population in warm, dry low-latitude pasture regions.
+fm_earth_mob_desert_foxes (Earth regional desert foxes) bool true
+fm_earth_mob_max_desert_foxes (Earth desert fox cap) int 1 0 8
+fm_earth_mob_desert_fox_max_abs_latitude (Desert fox maximum absolute latitude) int 30 0 90
+
+# Spawn mapped sheep from checked meadow and pasture anchors.
+fm_earth_mob_sheep (Earth pasture sheep) bool true
+
+# Maximum active native sheep near the selected player.
+fm_earth_mob_max_sheep (Earth sheep cap) int 3 0 16
+
+# Spawn mapped cows from checked meadow and pasture anchors.
+fm_earth_mob_cows (Earth pasture cows) bool true
+
+# Maximum active native cows near the selected player.
+fm_earth_mob_max_cows (Earth cow cap) int 3 0 16
+
+# Minimum delay before a mapped pasture site can replace a missing rabbit.
+fm_earth_mob_wildlife_respawn_seconds (Earth wildlife respawn delay) int 1800 60 604800
+
+# Bump after updating the Earth OSM/map source so cached anchors are discarded.
+fm_earth_mob_source_revision (Earth mob anchor source revision) string 3
+# Gradually rebuild anchor hints near connected players through a read-only worker.
+fm_earth_mob_anchor_background_rebuild (Automatically rebuild nearby Earth mob anchors) bool true
+# Horizontal mapgen-chunk radius for background anchor recovery; the read-only worker can rebuild unloaded chunks.
+fm_earth_mob_anchor_background_radius (Earth mob anchor recovery radius) int 3 0 10
+
+# Return street citizens to their home approach outside their daily walking hours.
+fm_earth_mob_schedule (Earth citizen day and night routine) bool true
+
+# Hide citizens at their nighttime rest position when no player is nearby.
+fm_earth_mob_hide_sleeping_residents (Hide sleeping Earth citizens from afar) bool true
+
+# Keep sleeping citizens visible to players within this distance.
+fm_earth_mob_sleep_visibility_radius (Sleeping citizen visibility distance) int 64 0 256
+
+# Send street citizens to their saved home approach during heavy local rain when weather support exists.
+fm_earth_mob_rain_shelter (Earth citizens seek home during heavy rain) bool true
+
+# Rain intensity from 0 to 1 that triggers the home fallback.
+fm_earth_mob_rain_threshold (Earth citizen rain shelter threshold) float 0.6 0 1
+
+# Give ambient citizens simulated meals at home and mapped lunch venues.
+fm_earth_mob_meals (Earth citizen ambient meals) bool true
+
+# Maximum satiety at which a citizen accepts a scheduled meal (0-100).
+fm_earth_mob_meal_hunger_limit (Earth citizen meal satiety limit) int 70 0 100
+
+# Satiety threshold for bringing a missed meal forward to a safe home pause.
+fm_earth_mob_early_meal_hunger_limit (Earth citizen early meal satiety limit) int 30 0 100
+
+# When satiety falls to this level outside meal hours, idle citizens can return home for food.
+fm_earth_mob_emergency_meal_hunger_limit (Earth citizen urgent meal satiety limit) int 10 0 30
+
+fm_earth_mob_cafe_seats (Earth citizen seats per mapped food venue) int 2 1 16
+fm_earth_mob_weekend_visits (Earth citizens visit mapped public venues on weekend days) bool true
+
+# Route weekday citizens to a nearby mapped workplace during daytime hours.
+fm_earth_mob_workplaces (Earth mapped citizen workplaces) bool true
+
+# Assign a stable cohort of retail and food workers to weekday evening shifts.
+fm_earth_mob_evening_workplaces (Earth citizen evening workplaces) bool true
+fm_earth_mob_evening_worker_percent (Earth citizen evening worker percentage) int 20 0 100
+
+# Maximum home-to-work distance; citizens route through validated street anchors.
+fm_earth_mob_commute_radius (Earth citizen commute radius) int 128 18 4096
+
+# Maximum unique street anchors considered when building each bounded home route component.
+fm_earth_mob_route_graph_anchor_limit (Earth route graph anchor limit) int 2048 512 4096
+fm_earth_mob_route_graph_batch_limit (Earth route graph persistent chunk limit) int 128 16 256
+
+# Maximum horizontal distance for persistent route graph chunks and workplace searches.
+# Long-range destinations still require cached anchors and a connected mapped route.
+fm_earth_mob_route_graph_search_radius (Earth route graph search radius) int 1024 256 4096
+
+# Stagger citizen work starts by a stable per-home offset, in minutes.
+fm_earth_mob_commute_stagger_minutes (Earth citizen commute start variation) int 20 0 120
+
+# Add this many days before mapping world day numbers to weekdays, from 0 to 6.
+fm_earth_mob_weekday_origin (Earth citizen weekday origin) int 0 0 6
+
+# Shift citizen schedules by the mapped home longitude from the reference meridian.
+fm_earth_mob_local_solar_time (Use local solar time for Earth citizens) bool true
+
+# Longitude where the world's time of day is treated as local solar time.
+fm_earth_mob_clock_longitude (Earth citizen clock reference longitude) float 0 -180 180
+
+# Weekday (Monday=0 through Sunday=6) for market shifts and weekend shopper visits.
+fm_earth_mob_market_day (Earth marketplace workday) int 6 0 6
+
+# Maximum residents visiting one mapped marketplace at a time.
+fm_earth_mob_market_stalls (Earth marketplace visitor capacity) int 4 1 16
+
+# Goods, payment, and sale counts offered by marketplace workers; stock is per venue.
+fm_earth_mob_market_offer_1 (Earth market offer 1 sale stack) string farming:bread 2
+fm_earth_mob_market_price_1 (Earth market offer 1 payment stack) string default:gold_ingot 1
+fm_earth_mob_market_stock_1 (Earth market offer 1 number of purchases) int 8 0 99
+fm_earth_mob_market_offer_2 (Earth market offer 2 sale stack) string default:apple 3
+fm_earth_mob_market_price_2 (Earth market offer 2 payment stack) string default:steel_ingot 1
+fm_earth_mob_market_stock_2 (Earth market offer 2 number of purchases) int 6 0 99
+fm_earth_mob_market_offer_3 (Earth market offer 3 sale stack) string default:glass 4
+fm_earth_mob_market_price_3 (Earth market offer 3 payment stack) string default:copper_ingot 1
+fm_earth_mob_market_stock_3 (Earth market offer 3 number of purchases) int 6 0 99
+fm_earth_mob_market_offer_4 (Earth market offer 4 sale stack) string default:torch 4
+fm_earth_mob_market_price_4 (Earth market offer 4 payment stack) string default:tin_ingot 1
+fm_earth_mob_market_stock_4 (Earth market offer 4 number of purchases) int 6 0 99
+
+# Seven-bit weekend mask; bits 0 and 6 select the default weekend days.
+fm_earth_mob_weekend_mask (Earth citizen weekend mask) int 65 0 127

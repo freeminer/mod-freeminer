@@ -42,3 +42,7 @@ end
 feature("freeminer_arnis", "arnis_decals.lua")
 feature("freeminer_arnis", "arnis_rails.lua")
 feature("freeminer_arnis", "arnis_trains.lua")
+
+-- Native mobs live in their own mod. Load them here when the facade is
+-- enabled so Default Game can keep freeminer as its last registration hook.
+feature("freeminer_mobs", "fm_mobs.lua")

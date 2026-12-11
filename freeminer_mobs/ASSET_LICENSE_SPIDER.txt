@@ -1,0 +1,19 @@
+Spider model and grey texture
+=============================
+
+Files:
+  models/fm_mob_spider.b3d
+  textures/fm_mob_spider.png
+  sounds/fm_mob_spider_warning.ogg (renamed from mobs_spider.ogg)
+
+Created by AspireMint for the Mobs Monster mod.
+Source checkout: Freeminer P3, games/default/mods/mobs_monster.
+Licensed under Creative Commons Attribution-ShareAlike 3.0 Unported:
+https://creativecommons.org/licenses/by-sa/3.0/
+
+The files were copied without modification. Attribution and the same license
+must be retained when redistributing these assets.
+
+The sound was created by Cyberpangolin and is licensed under WTFPL, as
+identified in the source Mobs Monster mod's license.txt. It was copied without
+modification.

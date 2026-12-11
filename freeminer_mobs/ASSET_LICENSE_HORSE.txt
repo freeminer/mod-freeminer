@@ -1,0 +1,6 @@
+Horse model (models/fm_mob_horse.x): MIT, by KrupnovPavel.
+Horse texture (textures/fm_mob_horse.png): CC-BY-SA 3.0, by Mjollna.
+
+Source: Freeminer P0 Default Game mob_horse mod.
+The model and texture are redistributed unchanged under their respective
+licenses. The model was renamed for Freeminer's media namespace.

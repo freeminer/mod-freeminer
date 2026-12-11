@@ -1,0 +1,21 @@
+-- Best-effort replacements for saved Animalia (Creatura) entities.
+return {
+	["animalia:frog"] = "freeminer:cave_salamander",
+	["animalia:song_bird"] = "freeminer:reed_bird",
+	["animalia:fox"] = "freeminer:desert_fox",
+	["animalia:rat"] = "freeminer:rat",
+	["animalia:turkey"] = "freeminer:bird",
+	["animalia:sheep"] = "freeminer:sheep",
+	["animalia:horse"] = "freeminer:horse",
+	["animalia:chicken"] = "freeminer:bird",
+	["animalia:wolf"] = "freeminer:wolf",
+	["animalia:grizzly_bear"] = "freeminer:wolf",
+	["animalia:reindeer"] = "freeminer:horse",
+	["animalia:cow"] = "freeminer:cow",
+	["animalia:tropical_fish"] = "freeminer:fish",
+	["animalia:opossum"] = "freeminer:rock_hyrax",
+	["animalia:owl"] = "freeminer:cliff_raptor",
+	["animalia:pig"] = "freeminer:savanna_grazer",
+	["animalia:bat"] = "freeminer:cave_bat",
+	["animalia:cat"] = "freeminer:cat",
+}

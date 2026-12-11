@@ -1,0 +1,7 @@
+Model (models/fm_mob_turtle.x) and textures
+(textures/fm_mob_turtle_1.png through fm_mob_turtle_7.png): CC-BY-SA 3.0,
+by AspireMint.
+
+Source: Freeminer P3 Default Game mobs_water/mobs_turtles mod.
+The model and textures are renamed for Freeminer's media namespace. The
+original mod's license and attribution are preserved here.

@@ -1,0 +1,9 @@
+Licenses
+
+Model and texture: animal_bat.b3d and animal_bat.png
+Source: Defense Subgame, distributed in the P3 mobs_sky/mobs_bat mod
+License: CC BY-SA 3.0
+Original notice: mobs_bat/license.txt
+URL: http://creativecommons.org/licenses/by-sa/3.0/de/legalcode
+
+The original mob_bat sound is not included.

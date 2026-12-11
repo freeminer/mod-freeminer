@@ -1,0 +1,6 @@
+Model (models/fm_mob_butterfly.x) and texture (textures/fm_mob_butterfly.png):
+CC-BY-SA 3.0, by AspireMint; texture modification by blert2112.
+
+Source: Freeminer P3 Default Game mobs_sky/mobs_butterfly mod.
+The model is renamed for Freeminer's media namespace. The original mod's
+license and attribution are preserved here.

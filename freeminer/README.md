@@ -42,6 +42,27 @@ also run without the facade. Keep the facade enabled when migrating existing
 Arnis worlds: in standalone mode `freeminer_arnis` uses its own mod-storage
 namespace rather than the existing `freeminer` storage.
 
+## Native mobs
+
+The Freeminer engine provides `core.register_native_mob(name, definition)` and
+`core.add_native_mob(pos, name)`. Definitions use `initial_properties` for the
+client model, collision box, health and persistence, plus `walk_speed`,
+`decision_interval` and `wander` for the first C++ wander behavior. Optional
+`on_activate`, `on_deactivate`, `on_punch`, `on_rightclick` and `on_death`
+callbacks run on the server thread.
+
+The separate `freeminer_mobs` mod registers `freeminer:rat`, `freeminer:cow`,
+`freeminer:bird`, `freeminer:wolf`, and a persistent named `freeminer:npc`.
+The wolf currently scavenges meat and can be spawned explicitly. It loads alongside
+this facade and keeps the Default Game's registration hooks intact. The mod's
+`/mob_spawn [species]` command places one in front of an administrator;
+`/mob_info` reports nearby behavior and population state, and `/mob_level
+[species]` samples its deterministic level field. Natural spawning is enabled by
+default and can be configured with `fm_mob_natural_spawning` or overridden for
+a world with `/mob_natural_spawning`.
+Saved health, hunger, home, species state, and wild population age survive
+mapblock unload and server restart. See `../freeminer_mobs/README.md` for details.
+
 The modpack checkout in `games/default/mods/freeminer` may be a separate Git
 checkout from a user modpack directory. Update the checkout used by the game
 before expecting a change from another checkout to be active there.

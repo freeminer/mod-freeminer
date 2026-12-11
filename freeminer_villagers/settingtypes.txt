@@ -1,0 +1,16 @@
+# Allow rare small native-villager settlements on loaded natural grassland.
+fm_village_auto_spawn (Automatic villages) bool true
+# A grid cell is eligible once per this many deterministic cells; 1 is frequent.
+fm_village_auto_spawn_chance (Automatic village rarity, one in N grid cells) int 32 1 4096
+# Let established villages survey one loaded neighboring sector per planner pass.
+fm_village_auto_sectors (Automatic neighboring village sectors) bool true
+# Let a miner start a short, supported gallery when a stone shortage has no surface worksite.
+fm_village_auto_galleries (Automatic supported gallery mining) bool true
+# Minimum game-time interval between automatically started galleries for one village.
+fm_village_auto_gallery_cooldown (Automatic gallery cooldown) int 21600 600 604800
+# Maximum columns in an automatically started gallery; shorter routes are accepted when required.
+fm_village_auto_gallery_length (Automatic gallery maximum length) int 8 1 16
+# 0 disables checks; other values are minimum road light at midnight.
+fm_village_night_light_target (Village light target at midnight) int 8 0 14
+# A travelling villager only switches to a job this many priority points higher.
+fm_village_job_preempt_priority_delta (Urgency margin for changing jobs while travelling) int 20 1 100

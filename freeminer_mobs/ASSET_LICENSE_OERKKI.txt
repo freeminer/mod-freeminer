@@ -1,0 +1,11 @@
+Bramble prowler model, texture and warning sound
+================================================
+
+Files:
+  models/fm_mob_bramble_prowler.b3d (renamed from mobs_oerkki.b3d)
+  textures/fm_mob_bramble_prowler.png (renamed from mobs_oerkki.png)
+  sounds/fm_mob_bramble_roar.ogg (renamed from mobs_oerkki.ogg)
+
+The model, texture and sound are by Pavel_S and PilzAdam and are licensed under
+the WTFPL, as identified in the source Mobs Monster mod's license.txt. The
+files were copied without modification.

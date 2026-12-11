@@ -1,0 +1,120 @@
+-- Exercise real lease release and planned-site retry accounting.
+local api = freeminer_villagers
+core.register_on_mods_loaded(function() core.after(0, function()
+	local p = {x=0,y=10,z=0}
+	assert(api.create("retryprobe",p,p))
+	assert(api.add_homeless_resident("retryprobe","worker","farmer"))
+	local village = api._load("retryprobe")
+	local id = assert(api.append_job_saved(village, {kind="prepare_soil",role="farmer",
+		priority=55,resident="worker",planned=true,target=p,work_pos={x=1,y=10,z=0}}))
+	local start,poll,finish = api.start_travel,api.poll_travel,api.end_travel
+	local defense,patrol,recover = api.step_defense,api.step_guard_patrol,api.recover_embedded_resident
+	local real_time,seconds = core.get_us_time,100
+	core.get_us_time = function() return seconds*1000000 end
+	api.step_defense,api.step_guard_patrol,api.recover_embedded_resident = nil,nil,nil
+	api.start_travel = function(village_id,resident,object,duration,reach,eligible)
+		local job,token = api.claim(village_id,resident,duration,eligible)
+		if job then return {village=village_id,resident=resident,object=object,job=job,token=token} end
+	end
+	api.poll_travel = function() return "blocked" end
+	api.end_travel = function(travel)
+		return api.release(travel.village,travel.resident,travel.job.id,travel.token)
+	end
+	local worker = {village="retryprobe",resident="worker",object={}}
+	for _=1,3 do api._step_worker(worker); seconds=seconds+16 end
+	local result = api.get("retryprobe")
+	assert(#result.jobs==0 and api.is_till_site_avoided("retryprobe",{x=1,y=10,z=0}))
+	local refresh,status = api.refresh_build_standing,core.get_native_mob_task_status
+	local attempts = 0
+	api.refresh_build_standing = function(_, _, blocked)
+		if blocked then attempts=attempts+1; return true end
+	end
+	core.get_native_mob_task_status = function() return "blocked" end
+	result=api._load("retryprobe")
+	assert(api.append_job_saved(result,{kind="build",role="builder",priority=55,target=p}))
+	api._step_worker(worker)
+	assert(worker.travel and attempts==1)
+	api._step_worker(worker)
+	assert(not worker.travel and attempts==1)
+	api.refresh_build_standing,core.get_native_mob_task_status = refresh,status
+	assert(api.create("cookclaim",p,p))
+	assert(api.add_homeless_resident("cookclaim","owner","farmer"))
+	assert(api.add_homeless_resident("cookclaim","other","builder"))
+	local cv=api._load("cookclaim")
+	cv.residents.owner.carried="default:cobble"
+	cv.residents.other.carried="default:cobble"
+	local cook=assert(api.append_job_saved(cv,{kind="cook",role="farmer",priority=50,target=p,
+		resident="owner",phase="to_input",input_item="default:cobble",output="default:stone"}))
+	assert(not api.claim("cookclaim","other",30))
+	local claimed,token=api.claim("cookclaim","owner",30)
+	assert(claimed and claimed.id==cook and api.release("cookclaim","owner",cook,token))
+	cv=api._load("cookclaim"); cv.residents.owner.carried="default:tree"
+	assert(api._save(cv) and not api.claim("cookclaim","owner",30))
+	cv=api._load("cookclaim"); cv.residents.owner.carried="default:coal_lump"
+	cv.jobs[1].phase="to_fuel"; cv.jobs[1].fuel_item="default:coal_lump"
+	assert(api._save(cv))
+	claimed,token=api.claim("cookclaim","owner",30)
+	assert(claimed and claimed.id==cook and api.release("cookclaim","owner",cook,token))
+	assert(api.create("soilclaim",p,p))
+	assert(api.add_homeless_resident("soilclaim","owner","farmer"))
+	assert(api.add_homeless_resident("soilclaim","other","farmer"))
+	local sv=api._load("soilclaim")
+	sv.residents.owner.carried="farming:seed_wheat"
+	sv.residents.other.carried="farming:seed_wheat"
+	local soil=assert(api.append_job_saved(sv,{kind="prepare_soil",role="farmer",target=p,resident="owner"}))
+	assert(not api.claim("soilclaim","other",30))
+	claimed,token=api.claim("soilclaim","owner",30)
+	assert(claimed and claimed.id==soil and api.release("soilclaim","owner",soil,token))
+	assert(api.create("farmreturn",p,p))
+	assert(api.add_homeless_resident("farmreturn","owner","farmer"))
+	local fv=api._load("farmreturn")
+	fv.residents.owner.carried="farming:seed_wheat"
+	assert(api.append_job_saved(fv,{kind="plant_wheat",role="farmer",target=p,
+		resident="owner",returning_seed=true,return_item="farming:seed_wheat"}))
+	local _, reason = api.plan_default_wheat("farmreturn")
+	assert(reason=="no field", tostring(reason))
+	assert(api.create("stockretry",p,p))
+	assert(api.add_homeless_resident("stockretry","owner","farmer"))
+	local rv=api._load("stockretry")
+	local fetch=assert(api.append_job_saved(rv,{kind="fetch_wheat_seed",role="farmer",
+		priority=70,target=p,actor="",resident="owner"}))
+	claimed,token=api.claim("stockretry","owner",30)
+	assert(claimed and claimed.id==fetch)
+	local saved_find,saved_path,saved_retarget,saved_line=api.find_standing,
+		core.native_mob_has_ground_path,api.retarget_work,api.line_to_node_clear
+	local alternative={x=p.x+1,y=p.y,z=p.z}
+	api.find_standing=function(_,_,_,accept) assert(accept(alternative));return alternative end
+	core.native_mob_has_ground_path=function() return true end
+	api.line_to_node_clear=function() return true end
+	api.retarget_work=function(_,target) return target.x==alternative.x end
+	local route={job=claimed,village="stockretry",resident="owner",token=token}
+	assert(api.refresh_stock_standing(route,{get_pos=function() return p end}))
+	assert(api._load("stockretry").jobs[1].target.x==alternative.x)
+	api.find_standing,core.native_mob_has_ground_path,api.retarget_work,api.line_to_node_clear=
+		saved_find,saved_path,saved_retarget,saved_line
+	assert(api.release("stockretry","owner",fetch,token))
+	assert(api.create("wheatretry",p,p))
+	assert(api.add_homeless_resident("wheatretry","owner","farmer"))
+	local wv=api._load("wheatretry")
+	wv.residents.owner.carried="farming:seed_wheat"
+	local plant=assert(api.append_job_saved(wv,{kind="plant_wheat",role="farmer",priority=50,
+		work_pos=p,target={x=p.x+1,y=p.y+1,z=p.z},area_id="field",resident="owner"}))
+	claimed,token=api.claim("wheatretry","owner",30)
+	assert(claimed and claimed.id==plant)
+	local saved_inspect=api.inspect_default_wheat_plant_site
+	saved_path,saved_retarget=core.native_mob_has_ground_path,api.retarget_work
+	api.inspect_default_wheat_plant_site=function() return true end
+	core.native_mob_has_ground_path=function() return true end
+	api.retarget_work=function(_,target) return target.x==p.x-1 end
+	assert(api.refresh_wheat_standing({job=claimed,village="wheatretry",resident="owner",token=token},
+		{get_pos=function() return p end}))
+	assert(api._load("wheatretry").jobs[1].target.x==p.x-1)
+	api.inspect_default_wheat_plant_site,core.native_mob_has_ground_path,api.retarget_work=
+		saved_inspect,saved_path,saved_retarget
+	assert(api.release("wheatretry","owner",plant,token))
+	api.start_travel,api.poll_travel,api.end_travel = start,poll,finish
+	api.step_defense,api.step_guard_patrol,api.recover_embedded_resident = defense,patrol,recover
+	core.get_us_time = real_time
+	core.log("action", "VILLAGE_RETRY_FIXTURE_PASSED " .. id)
+	core.request_shutdown("retry probe finished",false,0)
+end) end)

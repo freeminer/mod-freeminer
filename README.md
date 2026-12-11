@@ -28,7 +28,10 @@ it.
 | `trees` | `freeminer_trees` | Ice and lava trees. |
 | `aquatic` | `freeminer_aquatic` | Aquatic growth and deep-water plants; the deep plants use Marinara. |
 | `arnis` | `freeminer_arnis` | Arnis decals, rail integration and train markers; Advtrains is optional. |
-| `mob_edges` | `mob_edges` | Adjusts Mobs Redo spawn height defaults and PBJ Pup generation bounds. |
+| `freeminer_mobs` | `freeminer_mobs` | Native animals, natural spawning, and mob administration commands. |
+| `freeminer_villagers` | `freeminer_villagers` | Persistent settlements, village work, and optional automatic village spawning. |
+| `freeminer_earth_mobs` | `freeminer_earth_mobs` | Earth-only citizen population from generated map anchors; enable in Earth worlds. |
+| `mob_edges` | `mob_edges` | Adjusts Mobs Redo spawn height defaults, suppresses replaced natural spawns, and applies PBJ Pup generation bounds. |
 | `moonflower` | `moonflower` | Light-sensitive moonflowers. |
 | `portals` | `portals` | Automatically linked obsidian portals to deep caves. |
 | `sponge` | `sponge` | Water and liquid-removing sponge nodes. |
@@ -46,6 +49,16 @@ configuration. When moving the pack out of the game directory, make sure those
 mods are available and enabled. The early `mob_edges` load is needed to intercept
 Mobs Redo registrations; merely loading it after mobs cannot change registrations
 that have already happened.
+
+Enable `freeminer_mobs` for native animal definitions and natural spawning.
+Enable `freeminer_villagers` separately to add the village system. Automatic
+villages are enabled by default once that mod is active; set
+`fm_village_auto_spawn = false` to disable them and adjust
+`fm_village_auto_spawn_chance` to control rarity. A server-privileged player
+can request a checked village immediately with `/village_spawn_auto <id>` or
+`/village_spawn_auto <id> <x> <y> <z>`. Enable `freeminer_earth_mobs` only in
+Earth worlds to use mapped pedestrian anchors; it checks both game and mapgen
+before registering its population logic.
 
 ## Game compatibility
 

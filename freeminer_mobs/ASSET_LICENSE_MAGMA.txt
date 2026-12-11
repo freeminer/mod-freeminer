@@ -1,0 +1,10 @@
+Magma elemental model and texture
+=================================
+
+Files:
+  models/fm_mob_magma_elemental.b3d (renamed from zmobs_lava_flan.b3d)
+  textures/fm_mob_magma_elemental.png (renamed from zmobs_lava_flan.png)
+
+Source: Freeminer P3, games/default/mods/mobs_monster. The model and texture
+are by AspireMint and licensed under CC BY-SA 3.0. The source mod's complete
+attribution and license list is retained in ASSET_LICENSE_MONSTER.txt.

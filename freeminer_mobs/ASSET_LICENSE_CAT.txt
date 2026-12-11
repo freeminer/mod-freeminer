@@ -1,0 +1,10 @@
+The cat mesh and textures are renamed from the P3 `mobs_animal` assets:
+
+- `fm_mob_cat.b3d` (originally `mobs_kitten.b3d`)
+- `fm_mob_cat_striped.png` (originally `mobs_kitten_striped.png`)
+- `fm_mob_cat_splotchy.png` (originally `mobs_kitten_splotchy.png`)
+- `fm_mob_cat_ginger.png` (originally `mobs_kitten_ginger.png`)
+- `fm_mob_cat_sandy.png` (originally `mobs_kitten_sandy.png`)
+
+Models and textures by Jordach/BFD, WTFPL. The source attribution and license
+are recorded in `games/default/mods/mobs_animal/license.txt` in Freeminer P3.

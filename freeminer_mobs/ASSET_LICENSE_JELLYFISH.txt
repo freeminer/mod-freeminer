@@ -1,0 +1,5 @@
+Model (models/fm_mob_jellyfish.b3d) and texture
+(textures/fm_mob_jellyfish.png): WTFPL v2, by blert2112.
+
+Source: Freeminer P3 Default Game mobs_water/mobs_jellyfish mod.
+The model is renamed for Freeminer's media namespace.

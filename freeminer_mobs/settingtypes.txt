@@ -1,0 +1,84 @@
+# Enable natural spawning of native mobs in worlds without a command override.
+fm_mob_natural_spawning (Natural native mob spawning) bool true
+
+# Lossily convert supported saved mobs when their original mod is disabled.
+# Preserves health and facing when available; other mod-specific state is discarded.
+fm_mob_convert_legacy (Convert legacy mobs) bool true
+
+# Natural spawn scheduler attempt and candidate-column budgets per ten-second cycle.
+fm_mob_spawn_attempts_per_cycle (Natural mob spawn attempts per cycle) int 3 1 16
+fm_mob_spawn_probes_per_cycle (Natural mob candidate columns per cycle) int 64 8 512
+
+# Fixed center used by regional progression and minimum/maximum spawn radii.
+fm_mob_progression_center_x (Mob progression center X) int 0 -200000 200000
+fm_mob_progression_center_z (Mob progression center Z) int 0 -200000 200000
+
+# Horizontal nodes per progression band; saved per world after first load.
+fm_mob_progression_band_width (Mob progression band width) int 2048 1 400000
+
+# Wolves can target players only when this and the global enable_pvp setting are enabled.
+fm_wolf_hunt_players (Allow wolves to hunt players) bool false
+
+# Cave spiders can target players only when this and global enable_pvp are enabled.
+fm_spider_hunt_players (Allow cave spiders to hunt players) bool false
+fm_deep_cave_spider_hunt_players (Allow deep cave spiders to hunt players) bool false
+fm_deep_crawler_hunt_players (Allow deep crawlers to hunt players) bool false
+fm_stone_guardian_hunt_players (Allow stone guardians to hunt players) bool false
+
+# Bramble prowlers target players when enabled; global enable_pvp still gates damage.
+fm_bramble_prowler_hunt_players (Allow bramble prowlers to hunt players) bool true
+
+# Frost stalkers target players when enabled; global enable_pvp still gates damage.
+fm_frost_stalker_hunt_players (Allow frost stalkers to hunt players) bool true
+
+# Sharks target players only in water; global enable_pvp still gates damage.
+fm_shark_hunt_players (Allow sharks to hunt players in water) bool false
+
+# Sand scorpions target players only on loose sand at the desert surface.
+fm_sand_scorpion_hunt_players (Allow sand scorpions to hunt players) bool false
+
+# Nearest-player distances in nodes for the near and middle AI tiers.
+fm_mob_near_distance (Near mob AI distance) float 32 1 10000
+fm_mob_mid_distance (Middle mob AI distance) float 64 1 20000
+
+# Hysteresis in nodes prevents mobs switching tiers at the exact boundary.
+fm_mob_tier_hysteresis (Mob AI tier hysteresis) float 2 0 128
+fm_mob_tier_update_interval (Mob AI tier refresh interval) float 1 0.1 30
+
+# AI decision intervals in seconds; the species interval remains a minimum duration.
+fm_mob_near_decision_interval (Near mob AI decision interval) float 0.25 0.05 10
+fm_mob_mid_decision_interval (Middle mob AI decision interval) float 1 0.05 30
+fm_mob_far_decision_interval (Far mob AI decision interval) float 4 0.05 60
+
+# Maximum native mob decisions started during one server step; overdue work is queued fairly.
+fm_mob_decisions_per_step (Mob AI decisions per server step) int 128 1 4096
+
+# Promote the oldest native mob decision after this many seconds in the server queue.
+fm_mob_decision_queue_age_seconds (Mob AI decision queue age) int 30 1 600
+
+# Nearby-object sensing intervals in seconds by distance tier.
+fm_mob_near_perception_interval (Near mob perception interval) float 0.5 0.05 10
+fm_mob_mid_perception_interval (Middle mob perception interval) float 2 0.05 30
+fm_mob_far_perception_interval (Far mob perception interval) float 8 0.05 60
+
+# Needs and thermal update intervals in seconds by distance tier.
+fm_mob_near_stats_interval (Near mob stats interval) float 1 0.05 4
+fm_mob_mid_stats_interval (Middle mob stats interval) float 2 0.05 4
+fm_mob_far_stats_interval (Far mob stats interval) float 4 0.05 4
+
+# Thermal sampling and damage intervals in seconds by distance tier.
+fm_mob_near_weather_interval (Near mob weather interval) float 1 0.05 4
+fm_mob_mid_weather_interval (Middle mob weather interval) float 2 0.05 4
+fm_mob_far_weather_interval (Far mob weather interval) float 4 0.05 4
+
+# Optional rat brain evaluation. Rules remain the default.
+fm_mob_brain_enabled (Enable neural mob brains and inheritance) bool true
+fm_mob_brain_trace_limit (Maximum captured mob brain decisions per server start) int 1000 0 100000
+fm_mob_rat_brain_mode (Rat brain mode) enum rules rules,shadow,active
+fm_mob_rat_brain_model (Rat brain model filename in world mob_models directory) string
+fm_mob_rat_brain_inherit (Rat offspring inherit brain) bool false
+fm_mob_rat_brain_mutation_chance (Rat offspring brain mutation per 1000) int 0 0 1000
+fm_mob_cave_rat_brain_mode (Cave rat brain mode) enum rules rules,shadow,active
+fm_mob_cave_rat_brain_model (Cave rat brain model filename in world mob_models directory) string
+fm_mob_cave_rat_brain_inherit (Cave rat offspring inherit brain) bool false
+fm_mob_cave_rat_brain_mutation_chance (Cave rat offspring brain mutation per 1000) int 0 0 1000
