@@ -31,7 +31,7 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 
 	-- Pick the fastest usable item just as a player would select a hotbar slot.
 	-- Hand is a real candidate from the game's registered hand capabilities.
-	function api.worker_dig_tool(job, object, village_id, resident_id)
+	function api.worker_dig_tool(job, object, village_id, resident_id, resident_data)
 		if job.kind ~= "gather" or job.harvest_phase or not job.expected then
 			return {available=true, time=0}
 		end
@@ -49,13 +49,35 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 		local entity = object:get_luaentity()
 		village_id = village_id or entity and entity.village_id
 		resident_id = resident_id or entity and entity.resident_id
+		local resident = resident_data
+		if not resident then
+			local village = village_id and resident_id and api._load(village_id)
+			resident = village and village.residents and village.residents[resident_id]
+		end
+		if type(core.native_mob_worker_dig_tool) == "function" then
+			local ok, result = pcall(core.native_mob_worker_dig_tool, object,
+				node_name, resident and resident.inventory or {},
+				api.resident_inventory_size or 8)
+			if ok and type(result) == "table" and
+					type(result.available) == "boolean" then
+				if not result.available then return result end
+				if type(result.time) == "number" and result.time >= 0 and result.time <= 30 and
+						(result.source == "wield" or result.source == "inventory" or
+								result.source == "hand") and
+						(result.source ~= "inventory" or
+								(type(result.index) == "number" and
+										result.index % 1 == 0 and result.index >= 1 and
+										result.index <= (api.resident_inventory_size or 8) and
+									type(result.item) == "string")) then
+					return result
+				end
+			end
+		end
 		local current = object:get_wielded_item()
 		local current_def = core.registered_items[current:get_name()]
 		local current_time = current_def and current_def.type == "tool" and
 			dig_profile(node_name, current) or nil
 		local best = current_time and {available=true,time=current_time,source="wield"} or nil
-		local village = village_id and resident_id and api._load(village_id)
-		local resident = village and village.residents and village.residents[resident_id]
 		local empty_inventory_slot
 		for index = 1, api.resident_inventory_size or 8 do
 			if ItemStack(resident and resident.inventory and resident.inventory[index] or ""):is_empty() then
@@ -161,14 +183,16 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 		return true
 	end
 
-	function api.can_worker_gather(job, object, village_id, resident_id)
-		local choice = api.worker_dig_tool(job, object, village_id, resident_id)
+	function api.can_worker_gather(job, object, village_id, resident_id, resident_data)
+		local choice = api.worker_dig_tool(job, object, village_id, resident_id,
+			resident_data)
 		if choice.available then return true,choice.time end
 		local entity=object and object:get_luaentity()
 		village_id=village_id or entity and entity.village_id
 		resident_id=resident_id or entity and entity.resident_id
 		local village=village_id and api._load(village_id)
-		local resident=village and village.residents and village.residents[resident_id]
+		local resident=resident_data or
+			(village and village.residents and village.residents[resident_id])
 		if not village or not resident or
 				not resident_can_fetch_tool(village,resident_id,object) then
 			return false
@@ -209,12 +233,18 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 			-- standing tile after terrain or resident positions change. Retry another
 			-- adjacent tile in the same approved area before postponing the whole job.
 			local current = api.inspect_resource_site(travel.village, job.area_id,
-				job.work_pos, job.target, job.expected)
+				job.work_pos, job.target, job.expected,
+				(job.managed_adapter == "quarry_descent_clearance" or
+					job.managed_adapter == "quarry_escape") and
+					api.QUARRY_DESCENT_CLEARANCE_REACH or nil)
 			if not current or current.actor ~= job.actor then return false end
 			local target = api.find_reachable_standing(origin, job.work_pos, job.actor, 1,
 				nil, function(pos)
 					local site = api.inspect_resource_site(travel.village, job.area_id,
-						job.work_pos, pos, job.expected)
+						job.work_pos, pos, job.expected,
+						(job.managed_adapter == "quarry_descent_clearance" or
+							job.managed_adapter == "quarry_escape") and
+							api.QUARRY_DESCENT_CLEARANCE_REACH or nil)
 					return site ~= nil and site.actor == job.actor
 				end,1,1,4)
 			local current_target = travel.job.target or job.target
@@ -235,8 +265,9 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 		if not source_pos then return false end
 		local exact_harvest_drop = job.harvest_phase == "harvested" and
 			job.source_guid ~= nil and job.source_guid ~= ""
-		local allow_tree_obstruction = area.kind == "wood" and exact_harvest_drop and
-			job.expected and core.get_item_group(job.expected.name, "tree") > 0
+		-- The source GUID ties this entity to the exact block this worker just
+		-- harvested, so one nearby terrain obstruction must not strand the job.
+		local allow_harvest_obstruction = exact_harvest_drop
 		local minimum_standing_y = math.floor(origin.y)
 		local quarry_descent = api.quarry_descent_area_id and
 			job.area_id == api.quarry_descent_area_id
@@ -262,10 +293,10 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 				local body_pos = {x=pos.x,y=pos.y+standing_offset,z=pos.z}
 				return safe_height and stable_wood_approach and
 					api.inside_village(village,pos) and
-					api.near(body_pos,source_pos,exact_harvest_drop and 2.24 or 1.49) and
+				api.near(body_pos,source_pos,exact_harvest_drop and 2.6 or 1.49) and
 					not core.is_protected(pos,job.actor) and not core.is_protected(pos,"") and
 				api.gather_pickup_visible and api.gather_pickup_visible(body_pos,source_pos,
-					allow_tree_obstruction)
+					allow_harvest_obstruction)
 			end,nil,1,1,3)
 		local current_target = travel.job.target
 		local unchanged = target and current_target and target.x == current_target.x and
@@ -416,15 +447,13 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 			local area = village and api.area_for(village, current_job.area_id)
 			local exact_harvest_drop = current_job.harvest_phase == "harvested" and
 				current_job.source_guid ~= nil and current_job.source_guid ~= ""
-			local allow_tree_obstruction = area and area.kind == "wood" and
-				exact_harvest_drop and current_job.expected and
-				core.get_item_group(current_job.expected.name, "tree") > 0
-			local pickup_distance = exact_harvest_drop and 2.24 or 1.49
+			local allow_harvest_obstruction = exact_harvest_drop
+			local pickup_distance = exact_harvest_drop and 2.6 or 1.49
 			local worker_pos = object:get_pos()
 			local in_pickup_range = source_pos and
 				api.near(worker_pos, source_pos, pickup_distance)
 			local pickup_visible = source_pos and api.gather_pickup_visible and
-				api.gather_pickup_visible(worker_pos, source_pos, allow_tree_obstruction)
+				api.gather_pickup_visible(worker_pos, source_pos, allow_harvest_obstruction)
 			if source_pos and (not in_pickup_range or not pickup_visible) then
 				local now = core.get_us_time() / 1000000
 				local attempt = pickup_retry_state[object]
@@ -471,7 +500,12 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 		local is_wild_resource = area and area.kind == "wild_food" and
 				wild_resource_drops[checked.expected.name] == checked.drop_name
 		if not is_wood and not is_stone and not is_ore and not is_wild_food and
-				not is_wild_resource then return "retry" end
+				not is_wild_resource then
+			if checked.stockpile_recovery_wood then
+				core.log("action", "[fm_villagers] event=survivor_wood_rejected reason=invalid_area village=" .. village_id)
+			end
+			return "retry"
+		end
 		local work = checked.work_pos
 		local standing = checked.target
 		local above = core.get_node_or_nil({x=work.x,y=work.y+1,z=work.z})
@@ -491,19 +525,27 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 			return face and face.name == "air"
 		end
 		local function has_exposed_stone_face()
-			if not is_stone or not standing or standing.y ~= work.y or
-					math.abs(standing.x-work.x) + math.abs(standing.z-work.z) ~= 1 then
+			if not is_stone or not standing then
 				return false
 			end
 			local current_village = api.get(village_id)
-			if not current_village or
-					not api.in_approved_area(current_village, work, area.id) or
-					not api.in_approved_area(current_village, standing, area.id) then
+			local registered_area = current_village and api.area_for(current_village, area.id)
+			local surface_stance = registered_area and work.y == registered_area.max.y and
+				standing.y == work.y + 1 and standing.x == work.x and standing.z == work.z and
+				work.x >= registered_area.min.x and work.x <= registered_area.max.x and
+				work.z >= registered_area.min.z and work.z <= registered_area.max.z
+			local adjacent_stance = standing.y == work.y and
+				math.abs(standing.x-work.x) + math.abs(standing.z-work.z) == 1 and
+				current_village and api.in_approved_area(current_village, standing, area.id)
+			if not current_village or not api.in_approved_area(current_village, work, area.id) or
+				(not surface_stance and not adjacent_stance) then
 				return false
 			end
 			local face = core.get_node_or_nil(standing)
 			local head = core.get_node_or_nil({x=standing.x,y=standing.y+1,z=standing.z})
-			local floor = core.get_node_or_nil({x=standing.x,y=standing.y-1,z=standing.z})
+			local floor_pos = surface_stance and work or
+				{x=standing.x,y=standing.y-1,z=standing.z}
+			local floor = core.get_node_or_nil(floor_pos)
 			return face and face.name == "air" and head and head.name == "air" and
 					stable_mining_support(floor)
 		end
@@ -540,23 +582,46 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 							vertical_face)) or
 					is_wild_food or is_wild_resource
 		end
-		if not safe_resource(above, below) then return "retry" end
+		if not safe_resource(above, below) then
+			if checked.stockpile_recovery_wood then
+				core.log("action", "[fm_villagers] event=survivor_wood_rejected reason=unsafe_tree village=" .. village_id)
+			end
+			return "retry"
+		end
 		-- The native NPC has no player name; node_dig performs this same public
 		-- protection check in addition to the area's configured actor policy.
 		if core.is_protected(work, "") then return "retry" end
-		local visible, blocked = core.line_of_sight(object:get_pos(), work)
+		local sight_origin = object:get_pos()
+		if is_wood and sight_origin then
+			-- A resident sees upper trunk nodes from their head, as a player does.
+			sight_origin = {x=sight_origin.x,y=sight_origin.y+0.9,z=sight_origin.z}
+		end
+		local visible, blocked = core.line_of_sight(sight_origin, work)
 		if not visible and (not blocked or blocked.x ~= work.x or blocked.y ~= work.y or blocked.z ~= work.z) then
+			if checked.stockpile_recovery_wood then
+				core.log("action", "[fm_villagers] event=survivor_wood_rejected reason=obstructed village=" .. village_id)
+			end
 			return "retry"
 		end
 		local def = core.registered_nodes[checked.expected.name]
 		local tool = object:get_wielded_item()
-		if not def or not def.on_dig then return "retry" end
+		if not def or not def.on_dig then
+			if checked.stockpile_recovery_wood then
+				core.log("action", "[fm_villagers] event=survivor_wood_rejected reason=no_dig_callback village=" .. village_id)
+			end
+			return "retry"
+		end
 		if api.ensure_best_stockpile_dig_tool and
 				api.ensure_best_stockpile_dig_tool(checked,object,village_id,resident_id) then
 			return "retry"
 		end
 		local choice = api.worker_dig_tool(checked, object, village_id, resident_id)
-		if not choice.available then return "retry" end
+		if not choice.available then
+			if checked.stockpile_recovery_wood then
+				core.log("action", "[fm_villagers] event=survivor_wood_rejected reason=undiggable village=" .. village_id)
+			end
+			return "retry"
+		end
 		if choice.source == "inventory" then
 			local swapped = api.swap_wield_inventory_slot(village_id, resident_id,
 				checked.actor, lease.job_id, lease.token, choice.index, choice.item)
@@ -608,6 +673,16 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 		if not safe_resource(above, below) then return "retry" end
 		if not current or current.name ~= checked.expected.name or
 				(current.param2 or 0) ~= checked.expected.param2 then return "retry" end
+		local village = api._load(village_id)
+		local resident = village and village.residents and village.residents[resident_id]
+		if resident and api.resident_inventory_has_free_slot and
+				not api.resident_inventory_has_free_slot(resident) then
+			if api.queue_delivery then
+				api.queue_delivery(village_id, resident_id,
+					checked.actor or village.setup_actor or "", nil, true)
+			end
+			return "retry"
+		end
 		local before = item_sources(work)
 		if not before then return "retry" end
 		if not api.prepare_gather_harvest(village_id, resident_id, lease.job_id, lease.token) then
@@ -615,35 +690,29 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 		end
 		-- Run the normal game dig path so tool wear, registered drops, callbacks,
 		-- and hand capabilities follow the same rules as a player mining this node.
-		core.node_dig(work, current, object)
+		core.log("action", "[fm_villagers] event=worker_dig village=" ..
+			tostring(village_id) .. " resident=" .. tostring(resident_id) ..
+			" job=" .. tostring(lease.job_id) .. " node=" ..
+			tostring(current.name) .. " pos=" .. core.pos_to_string(work) ..
+			" tool=" .. tostring(tool:get_name()))
+		local actual_drops = {}
+		local previous_add_item = core.add_item
+		core.add_item = function(_, item)
+			local stack = ItemStack(item)
+			if not stack:is_empty() then
+				actual_drops[#actual_drops + 1] = stack:to_string()
+			end
+			return true
+		end
+		local dig_ok, dig_error = pcall(core.node_dig, work, current, object)
+		core.add_item = previous_add_item
+		if not dig_ok then error(dig_error, 0) end
 		local after = core.get_node_or_nil(work)
 		if after and (after.name ~= current.name or (after.param2 or 0) ~= (current.param2 or 0)) then
-			local sources = item_sources(work)
-			if sources and api.disperse_harvest then
-				local drops = {}
-				for guid, candidate in pairs(sources) do
-					if not before[guid] then
-						local entity = candidate:get_luaentity()
-						if entity then drops[#drops+1] = entity.itemstring end
-					end
-				end
-				if api.disperse_harvest(village_id, resident_id, lease, before, drops, {}, true) then
-					return #drops == 0 and "done" or "wait"
-				end
-				return "wait"
+			if api.disperse_harvest and api.disperse_harvest(village_id,
+					resident_id, lease, before, actual_drops, {}, false, true) then
+				return "done"
 			end
-			local source_guid = ""
-			if sources then
-				for guid, candidate in pairs(sources) do
-					local entity = candidate:get_luaentity()
-					if not before[guid] and entity and ItemStack(entity.itemstring):get_name() ==
-							(checked.drop_name or current.name) then
-						if source_guid ~= "" then source_guid = ""; break end
-						source_guid = guid
-					end
-				end
-			end
-			api.finish_gather_harvest(village_id, resident_id, lease.job_id, lease.token, source_guid)
 			return "wait"
 		end
 		return "retry"

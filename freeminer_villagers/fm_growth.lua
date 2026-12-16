@@ -50,11 +50,62 @@ local function count(village)
 	return n
 end
 
+-- Keep a saved bed assignment if any project can restore its bed node. An
+-- unloaded or unknown project cannot establish that the bed is orphaned.
+local function bed_has_repair_project(village, bed)
+	if type(api.get_template_cells) ~= "function" then return true end
+	for _, project in pairs(village.projects or {}) do
+		if type(project) == "table" and type(project.template) == "string" and
+				type(project.origin) == "table" and type(project.origin.x) == "number" and
+				type(project.origin.y) == "number" and type(project.origin.z) == "number" then
+			local cells = api.get_template_cells(project.template, project.rotation or 0,
+				project.template_definition)
+			if not cells then return true end
+			for _, cell in pairs(cells) do
+				if cell.bed and cell.pos and project.origin.x + cell.pos.x == bed.x and
+						project.origin.y + cell.pos.y == bed.y and
+						project.origin.z + cell.pos.z == bed.z then return true end
+			end
+		else
+			return true
+		end
+	end
+	return false
+end
+
+local function release_destroyed_orphan_beds(village)
+	if type(core.get_node_or_nil) ~= "function" or type(core.is_protected) ~= "function" or
+			type(api.is_safe_node_position) ~= "function" then return false end
+	local changed = false
+	for resident_id, resident in pairs(village.residents or {}) do
+		local pos = resident.bed
+		local node = pos and api.is_safe_node_position(pos) and core.get_node_or_nil(pos)
+		if node and node.name == "air" and
+				not core.is_protected(pos, village.setup_actor or "") and
+				not core.is_protected(pos, "") and not bed_has_repair_project(village, pos) then
+			for _, bed in pairs(village.beds or {}) do
+				if bed.pos and api.near(bed.pos, pos, 0.01) then
+					bed.usable = false
+					if bed.resident == resident_id then bed.resident = nil end
+				end
+			end
+			resident.bed = nil
+			changed = true
+		end
+	end
+	return changed
+end
+
 -- House existing residents before recruiting newcomers. Keep assignment in
 -- the village record so an unloaded worker retains its claim after restart.
 function api.assign_homeless_beds(id)
 	local village = api._load(id)
 	if not village then return false end
+	if release_destroyed_orphan_beds(village) then
+		if not api._save(village) then return 0 end
+		village = api._load(id)
+		if not village then return 0 end
+	end
 	local residents, beds = {}, {}
 	for resident_id, resident in pairs(village.residents) do
 		if not resident.bed then residents[#residents + 1] = resident_id end
@@ -149,6 +200,15 @@ end
 function api.plan_default_food(id)
 	local village=api._load(id)
 	if not village or village.alarm then return end
+	local reserve=api.get_food_reserve(id,village.setup_actor or "",MEALS,3)
+	if not reserve or not reserve.reliable or reserve.meals<=0 then
+		-- Survival food takes precedence over optional food processing. Forage
+		-- scans and queues reachable wild food; retry it each planner cycle.
+		if api.plan_auto_forage then
+			local job=api.plan_auto_forage(id)
+			if job then return job end
+		end
+	end
 	for _,job in ipairs(village.jobs) do
 		if is_food_processing_job(job) then return nil,"food work pending" end
 	end
@@ -543,6 +603,23 @@ function api.plan_initial_housing(village_id)
 					free = false; break
 				end
 			end
+		if free then
+			for _, project in pairs(village.projects or {}) do
+				if not project.complete and project.origin then
+					local occupied = api.get_template_bounds(project.template,
+						project.rotation or 0, project.template_definition)
+					if occupied and origin.x+bounds.max_x >= project.origin.x+occupied.min_x and
+							origin.x+bounds.min_x <= project.origin.x+occupied.max_x and
+							origin.z+bounds.max_z >= project.origin.z+occupied.min_z and
+							origin.z+bounds.min_z <= project.origin.z+occupied.max_z and
+							origin.y+bounds.max_y >= project.origin.y+occupied.min_y and
+							origin.y+bounds.min_y-1 <= project.origin.y+occupied.max_y then
+						free = false
+						break
+					end
+				end
+			end
+		end
 			local job
 			local existing_projects={}
 			for id in pairs(village.projects or {}) do existing_projects[id]=true end

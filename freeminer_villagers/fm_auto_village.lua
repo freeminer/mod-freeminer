@@ -324,6 +324,10 @@ local function create_village(id, pos)
 	ensure_inventory_count(inv, "default:axe_wood", 1)
 	ensure_inventory_count(inv, "default:stone", 8)
 	ensure_inventory_count(inv, "default:wood", 8)
+	local forestry_sapling = woodlot and woodlot.sapling or "default:sapling"
+	if core.registered_items[forestry_sapling] then
+		ensure_inventory_count(inv, forestry_sapling, 2)
+	end
 	ensure_inventory_count(inv, "beds:bed_bottom", 1)
 	ensure_inventory_count(inv, "default:torch", 4)
 	ensure_inventory_count(inv, "default:coal_lump", 4)
@@ -396,6 +400,8 @@ local function create_village(id, pos)
 		targets[woodlot.item]={base=4,per_resident=0}
 		targets[woodlot.sapling]={base=2,per_resident=0}
 		ensure_inventory_count(inv, woodlot.sapling, 2)
+	elseif core.registered_items[forestry_sapling] then
+		targets[forestry_sapling]={base=2,per_resident=0}
 	end
 	if not api.set_stock_targets(id, targets) then return false end
 	village_record=api._load(id)
@@ -461,40 +467,45 @@ end
 
 api._auto_village_candidate = create_village
 
--- New settlements begin with a stockpile and unhoused workers. Version 1
--- intents remain with the old setup so interrupted older sites can resume.
-local function bootstrap_site_clear(pos)
-	for x = -2, 2 do
-		for z = -2, 0 do
-			local floor = {x=pos.x+x, y=pos.y-1, z=pos.z+z}
-			local node = api.is_safe_node_position(floor) and core.get_node_or_nil(floor)
-			local def = node and core.registered_nodes[node.name]
-			if not def or not def.walkable or (def.damage_per_second or 0) > 0 or
-					(def.liquidtype or "none") ~= "none" or core.is_protected(floor, "") or
-					core.is_protected(floor, actor) then return false end
-			for y = 0, 1 do
-				local p = {x=floor.x, y=pos.y+y, z=floor.z}
-				local n = api.is_safe_node_position(p) and core.get_node_or_nil(p)
-				if not n or (n.name ~= "air" and not removable_flora(n)) or core.is_protected(p, "") or
-						core.is_protected(p, actor) then return false end
-			end
-		end
+-- New settlements begin with resident_1 tasked to place the stockpile.
+-- Version 1 intents remain with the old setup so interrupted sites can resume.
+local function bootstrap_anchor_safe(pos)
+	local floor = {x=pos.x, y=pos.y-1, z=pos.z}
+	if not api.is_safe_node_position(pos) or not api.is_safe_node_position(floor) or
+			core.is_protected(pos, "") or core.is_protected(pos, actor) or
+			core.is_protected(floor, "") or core.is_protected(floor, actor) then
+		return false
 	end
-	return #core.get_objects_inside_radius(pos, 4) == 0
+	local node = core.get_node_or_nil(floor)
+	local def = node and core.registered_nodes[node.name]
+	if not node or node.name == "ignore" or not def or
+			(api.is_stable_build_support and not api.is_stable_build_support(node, def, floor)) or
+			(not api.is_stable_build_support and (not def.walkable or
+				(def.damage_per_second or 0) > 0 or (def.liquidtype or "none") ~= "none")) then
+		return false
+	end
+	-- This is only the settlement anchor. Resident 1 selects an actual,
+	-- supported stockpile placement site independently after the village exists.
+	local above = core.get_node_or_nil(pos)
+	return above ~= nil and above.name ~= "ignore"
 end
 
-local function create_bootstrap(id, pos)
+local function create_bootstrap(id, pos, allow_near_village)
 	local intent_key = "auto_site:" .. id
 	local intent = storage:get_string(intent_key)
 	local village = api.get(id)
 	if intent == "" then
-		if village or near_village(pos) or not bootstrap_site_clear(pos) then return false end
+		if village or (not allow_near_village and near_village(pos)) or
+				not bootstrap_anchor_safe(pos) then return false end
 	elseif intent_version(intent) ~= 2 then
 		return false
 	else
 		local recorded = decode_site(intent)
 		if not recorded or recorded.x ~= pos.x or recorded.y ~= pos.y or recorded.z ~= pos.z then return false end
-		if storage:get_string("auto_complete:" .. id) == "1" then return village ~= nil end
+		if storage:get_string("auto_complete:" .. id) == "1" and
+				(not village or not village.bootstrap_stockpile_pending) then
+			return village ~= nil
+		end
 	end
 	local stock_def = core.registered_nodes["freeminer_villagers:stockpile"]
 	local woodlot = find_woodlot(pos, actor)
@@ -506,7 +517,13 @@ local function create_bootstrap(id, pos)
 	end
 	local house = api._house_plank_templates and api._house_plank_templates[wood]
 	local materials = house and api.get_template_materials(house)
-	if not stock_def or not materials then return false end
+	if not stock_def or not materials then
+		core.log("warning", "[fm_villagers] event=bootstrap_prerequisite_missing village=" ..
+			tostring(id) .. " stockpile=" .. tostring(stock_def ~= nil) ..
+			" wood=" .. tostring(wood) .. " house=" .. tostring(house) ..
+			" materials=" .. tostring(materials ~= nil))
+		return false, "starter stockpile or house template is unavailable"
+	end
 	if intent == "" then
 		if not save_storage_string(intent_key,
 				core.serialize({version=2,pos=pos,building_wood=wood})) then
@@ -517,20 +534,12 @@ local function create_bootstrap(id, pos)
 	if not api.is_safe_node_position(pos) or core.is_protected(pos, "") or
 			core.is_protected(pos, actor) then return false end
 	local node = core.get_node_or_nil(pos)
-	if not node then return false end
-	if node.name ~= "freeminer_villagers:stockpile" then
-		if (node.name ~= "air" and not removable_flora(node)) or
-				#core.get_objects_inside_radius(pos, 1) > 0 then return false end
-		core.set_node(pos, {name="freeminer_villagers:stockpile"})
-	end
-	local inventory = core.get_meta(pos):get_inventory()
-	if inventory:get_size("main") == 0 and stock_def.on_construct then stock_def.on_construct(pos) end
-	if inventory:get_size("main") ~= 32 then return false end
+	if not node or node.name == "ignore" then return false end
 	if not village then
 		if not api.create(id, pos, pos) then return false end
 	elseif not village.meeting or not village.stockpile or not api.near(village.meeting, pos, 0.01) or
 			not api.near(village.stockpile, pos, 0.01) then return false end
-	if not api.configure_village(id, actor, nil, 4) or not api.bind_stockpile(id, actor) then return false end
+	if not api.configure_village(id, actor, nil, 4) then return false end
 	village = api._load(id)
 	village.stockpile_start = true
 	if village.building_wood and village.building_wood ~= wood then return false end
@@ -547,28 +556,18 @@ local function create_bootstrap(id, pos)
 			if current.role ~= role then return false end
 		elseif not api.add_homeless_resident(id, resident_id, role) then return false end
 	end
-	-- Seed the initial three homes and food while the worker economy starts.
-	-- Subsequent placements spend these items through ordinary build jobs.
-	for name, count in pairs(materials) do ensure_inventory_count(inventory, name, count * #roles) end
-	for _, supply in ipairs({{"farming:bread",18}, {"farming:seed_wheat",6},
-			{"farming:hoe_wood",1}, {"default:pick_wood",1},
-			{"default:axe_wood",1}, {"default:torch",4},
-			{"default:furnace",1}, {"default:coal_lump",4}, {"default:water_source",1},
-			{"default:gravel",4}, {"default:stone",4}}) do
-		ensure_inventory_count(inventory, supply[1], supply[2])
-	end
 	local areas = {}
 	local quarry = find_quarry(pos, actor)
-	if woodlot then
-		areas[#areas+1] = woodlot
-		ensure_inventory_count(inventory, woodlot.sapling, 2)
-	end
+	if woodlot then areas[#areas+1] = woodlot end
 	if quarry then areas[#areas+1] = quarry end
 	if #areas > 0 and not api.set_resource_areas(id, areas) then return false end
 	local targets = { [wood]={base=16,per_resident=0},
 			["default:cobble"]={base=38,per_resident=0},
 			["farming:bread"]={base=6,per_resident=3},
 			["farming:seed_wheat"]={base=2,per_resident=1} }
+	if core.registered_items["default:sapling"] then
+		targets["default:sapling"]={base=2,per_resident=0}
+	end
 	if core.registered_items["stairs:stair_cobble"] then
 		targets["stairs:stair_cobble"]={base=1,per_resident=0}
 	end
@@ -580,6 +579,24 @@ local function create_bootstrap(id, pos)
 		targets[woodlot.sapling] = {base=2,per_resident=0}
 	end
 	if not api.set_stock_targets(id, targets) then return false end
+	if node.name ~= "freeminer_villagers:stockpile" then
+		local job_id = api.queue_bootstrap_stockpile(id)
+		if not job_id then return false end
+	else
+		-- Resume a site where an earlier attempt already placed the stockpile.
+		local inventory = core.get_meta(pos):get_inventory()
+		if inventory:get_size("main") == 0 and stock_def.on_construct then stock_def.on_construct(pos) end
+		if inventory:get_size("main") ~= 32 or not api.bind_stockpile(id, actor) then return false end
+		for name, count in pairs(materials) do ensure_inventory_count(inventory, name, count * #roles) end
+		for _, supply in ipairs({{"farming:bread",18}, {"farming:seed_wheat",6},
+				{"farming:hoe_wood",1}, {"default:pick_wood",1},
+				{"default:axe_wood",1}, {"default:torch",4},
+				{"default:furnace",1}, {"default:coal_lump",4}, {"default:water_source",1},
+				{"default:gravel",4}, {"default:stone",4}, {"default:sapling",2}}) do
+			ensure_inventory_count(inventory, supply[1], supply[2])
+		end
+		if woodlot then ensure_inventory_count(inventory, woodlot.sapling, 2) end
+	end
 	if quarry and api.queue_tool_pickup and core.registered_items["default:pick_wood"] then
 		local queued = false
 		for _, job in ipairs(api.get(id).jobs or {}) do
@@ -592,8 +609,17 @@ local function create_bootstrap(id, pos)
 	for index = 1, #roles do
 		local resident_id = "resident_" .. index
 		local resident = api.get(id).residents[resident_id]
+		if api.get(id).bootstrap_stockpile_pending and index > 1 then break end
 		if not resident.spawned and not api.get_active_resident(id, resident_id) then
 			local spawn = {x=pos.x+index-2, y=pos.y+0.4, z=pos.z-2}
+			if api.get(id).bootstrap_stockpile_pending then
+				for _, job in ipairs(api.get(id).jobs or {}) do
+					if job.kind == "build" and job.managed_adapter == "bootstrap_stockpile" and job.standing then
+						spawn = {x=job.standing.x,y=job.standing.y+0.4,z=job.standing.z}
+						break
+					end
+				end
+			end
 			local object, err = api.spawn_resident(id, resident_id, spawn)
 			if not object then core.log("warning", "[fm_villagers] resident spawn deferred in " ..
 					id .. ": " .. resident_id .. ": " .. tostring(err)) end
@@ -603,15 +629,16 @@ local function create_bootstrap(id, pos)
 end
 api._bootstrap_village_candidate = create_bootstrap
 
--- Admin placement bypasses only the deterministic rarity roll. It still uses
--- the same loaded-terrain, protection, occupancy, distance and spacing checks
--- as automatic placement.
+-- Explicit administrator placement may be close to another village. Natural
+-- automatic spawning keeps its own spacing rule in the globalstep planner.
 local function forced_site(id, x, z, near_y)
 	local pos = find_site(x, z, near_y, function(candidate)
-		return not near_village(candidate) and bootstrap_site_clear(candidate)
+		return bootstrap_anchor_safe(candidate)
 	end)
-	if not pos then return false end
-	return create_bootstrap(id, pos) and pos or false
+	if not pos then return nil, "no loaded, unprotected stable ground in this column" end
+	local created, reason = create_bootstrap(id, pos, true)
+	if not created then return nil, reason or "village setup rejected the selected anchor" end
+	return pos
 end
 
 api.force_auto_village = function(id, target)
@@ -641,25 +668,38 @@ api.force_auto_village = function(id, target)
 	-- Check close by loaded ground before widening the search. Keep angular
 	-- spacing no larger than six nodes so small clear patches are less likely
 	-- to fall between probes.
-	for _, radius in ipairs({5, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44}) do
+	local last_setup_error
+	for _, radius in ipairs({0, 5, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44}) do
 		local steps = math.max(8, math.ceil(2 * math.pi * radius / 6))
 		for step = 0, steps - 1 do
 			local angle = step * 2 * math.pi / steps
 			local x = math.floor(target.x + math.cos(angle) * radius + 0.5)
 			local z = math.floor(target.z + math.sin(angle) * radius + 0.5)
-			local result = forced_site(id, x, z, target.y)
+			local result, reason = forced_site(id, x, z, target.y)
 			if result then return result end
+			if reason ~= "no loaded, unprotected stable ground in this column" then
+				last_setup_error = reason
+				break
+			end
 			if storage:get_string("auto_site:" .. id) ~= "" then
 				return nil, "village setup started but did not complete; inspect the server log"
 			end
 		end
+		if last_setup_error then break end
 	end
-	return nil, "no safe, loaded site found within 44 nodes; try an open area or specify coordinates"
+	core.log("warning", "[fm_villagers] event=forced_village_spawn_failed village=" .. id ..
+		" target=" .. core.pos_to_string(target) .. " reason=" ..
+		tostring(last_setup_error or "no loaded, unprotected stable ground within 44 nodes"))
+	return nil, last_setup_error or "no loaded, unprotected stable ground within 44 nodes"
 end
 
 local function retry_resident(id, center, resident_id)
 	local village = api.get(id)
 	local resident = village and village.residents and village.residents[resident_id]
+	if village and village.bootstrap_stockpile_pending and
+			resident_id ~= (village.bootstrap_stockpile_resident or "resident_1") then
+		return false
+	end
 	if not resident or (resident.spawned and not api.resident_spawn_rejected(id,resident_id,resident)) or
 			api.get_active_resident(id, resident_id) then
 		return false
@@ -667,8 +707,18 @@ local function retry_resident(id, center, resident_id)
 	local index = tonumber(resident_id:match("^resident_(%d+)$"))
 	if not index or index < 1 or index > 3 then return false end
 	local offset_z = intent_version(storage:get_string("auto_site:" .. id)) == 2 and -2 or -6
-	local ground = {x=center.x+index-2, y=center.y-1, z=center.z+offset_z}
-	local feet = {x=center.x+index-2, y=center.y, z=center.z+offset_z}
+	local spawn_center = village.bootstrap_home or center
+	local feet = {x=spawn_center.x+index-2, y=spawn_center.y, z=spawn_center.z+offset_z}
+	if village.bootstrap_stockpile_pending then
+		for _, job in ipairs(village.jobs or {}) do
+			if job.kind == "build" and job.managed_adapter == "bootstrap_stockpile" and
+					job.standing then
+				feet = {x=job.standing.x,y=job.standing.y,z=job.standing.z}
+				break
+			end
+		end
+	end
+	local ground = {x=feet.x, y=feet.y-1, z=feet.z}
 	local head = {x=feet.x, y=feet.y+1, z=feet.z}
 	for _, p in ipairs({ground, feet, head}) do
 		if not api.is_safe_node_position(p) or core.is_protected(p, "") then return false end
@@ -714,8 +764,10 @@ core.register_globalstep(function(dtime)
 	local retry_id = next_id or first
 	if retry_id then
 		retry_cursor = retry_id
+		local current_village = api.get(retry_id)
 		if storage:get_string("auto_site:" .. retry_id) ~= "" and
-				storage:get_string("auto_complete:" .. retry_id) ~= "1" then
+				(storage:get_string("auto_complete:" .. retry_id) ~= "1" or
+					(current_village and current_village.bootstrap_stockpile_pending)) then
 			local village = api.get(retry_id)
 			local version = intent_version(storage:get_string("auto_site:" .. retry_id))
 			if version ~= 2 and village and village.stock_targets then
@@ -741,7 +793,7 @@ core.register_globalstep(function(dtime)
 	if auto_spawn and distance >= 32^2 and distance <= 96^2 and eligible(cx, cz, spawn_chance()) and
 			storage:get_string("auto_site:" .. id) == "" then
 		local pos = find_site(x, z, p.y, function(candidate)
-			return not near_village(candidate) and bootstrap_site_clear(candidate)
+			return not near_village(candidate) and bootstrap_anchor_safe(candidate)
 		end)
 		if pos then create_bootstrap(id, pos) end
 	end

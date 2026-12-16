@@ -324,6 +324,10 @@ end
 -- Urgency travels from each blocked parent down to the leaves that can run.
 -- Invalid references and cycles are bounded and cannot recurse forever.
 function api.inherited_job_priorities(village)
+	if type(core.native_mob_inherited_job_priorities) == "function" then
+		local ok, result = pcall(core.native_mob_inherited_job_priorities, village)
+		if ok and type(result) == "table" then return result end
+	end
 	local jobs, parents = {}, {}
 	for _, job in ipairs(village.jobs or {}) do
 		if type(job.id) == "number" and jobs[job.id] == nil then jobs[job.id] = job end

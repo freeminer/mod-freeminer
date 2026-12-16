@@ -3,12 +3,14 @@ return function(api, helpers)
 local load = helpers.load
 local save = helpers.save
 local copy = helpers.copy
+local expire = helpers.expire
 local position = helpers.position
 local same_position = helpers.same_position
 local MAX_JOBS = helpers.MAX_JOBS
 
 -- Persist the exact soil and standing positions for the wheat adapter.
-function api.queue_wheat_plant(village_id, area_id, soil, standing, planned)
+function api.queue_wheat_plant(village_id, area_id, soil, standing, planned,
+		resident_id)
 	local site, err = api.inspect_default_wheat_plant_site(village_id, area_id, soil, standing)
 	if not site then return nil, err end
 	local village, load_error = load(village_id)
@@ -21,10 +23,12 @@ function api.queue_wheat_plant(village_id, area_id, soil, standing, planned)
 	if #village.jobs >= MAX_JOBS or village.next_job > 2147483647 then
 		return nil, "job limit reached"
 	end
-	local job = {kind="plant_wheat", role="farmer", priority=50,
+	local job = {kind="plant_wheat", role="farmer",
+		priority=planned and 95 or 50,
 		target=position(standing), work_pos=position(soil), area_id=area_id,
 		expected={name="farming:soil_wet", param2=site.soil_param2},
-		actor=site.actor, reach=1, planned=planned == true}
+		actor=site.actor, reach=1, planned=planned == true,
+		resident=resident_id}
 	return api.append_job_saved(village, job)
 end
 
@@ -143,10 +147,11 @@ function api.commit_wheat_plant(village_id, resident_id, job_id, token)
 end
 
 api.register_job_handler("plant_wheat", function(job, object, village_id, resident_id, lease)
-	if not api.prepare_wheat_plant(village_id, resident_id, lease.job_id, lease.token) then
+	if job.plant_phase ~= "prepared" and
+			not api.prepare_wheat_plant(village_id, resident_id, lease.job_id, lease.token) then
 		return "retry"
 	end
-	-- Even a successful commit retains its journal for explicit reconciliation.
+	-- Keep the journal until the independent map and resident state can be checked.
 	api.commit_wheat_plant(village_id, resident_id, lease.job_id, lease.token)
 	return "retry"
 end)

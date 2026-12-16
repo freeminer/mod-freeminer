@@ -36,24 +36,23 @@ local cow_food_top_only = mob_shared.cow_food_top_only
 local cow_food_regrowth = mob_shared.cow_food_regrowth
 local model_yaw_offsets = mob_shared.model_yaw_offsets
 local common_properties = mob_shared.common_properties
-local feed_from_player = mob_shared.feed_from_player
 local refresh_lua_mob_adapters = mob_shared.refresh_lua_mob_adapters
 dofile(mob_modpath .. "/fm_mob_species_rodents.lua")(
-	core, feed_from_player, common_properties, rat_food_items, rat_lua_threats)
+	core, common_properties, rat_food_items, rat_lua_threats)
 
 dofile(mob_modpath .. "/fm_mob_species_grazers.lua")(
-		core, feed_from_player, common_properties, grazer_food_items, cow_food_nodes,
+		core, common_properties, grazer_food_items, cow_food_nodes,
 		cow_food_top_only, cow_food_regrowth)
 
 dofile(mob_modpath .. "/fm_mob_species_equines.lua")(
-		core, feed_from_player, common_properties, grazer_food_items, cow_food_nodes,
+		core, common_properties, grazer_food_items, cow_food_nodes,
 		cow_food_top_only, cow_food_regrowth)
 
 dofile(mob_modpath .. "/fm_mob_species_birds.lua")(
-		core, feed_from_player, common_properties, bird_food_items, model_yaw_offsets)
+		core, common_properties, bird_food_items, model_yaw_offsets)
 
 dofile(mob_modpath .. "/fm_mob_species_small_mammals.lua")(
-		core, feed_from_player, common_properties, grazer_food_items, cow_food_nodes,
+		core, common_properties, grazer_food_items, cow_food_nodes,
 		cow_food_top_only, cow_food_regrowth, wolf_food_items)
 
 dofile(mob_modpath .. "/fm_mob_species_raptor.lua")(
@@ -69,12 +68,11 @@ dofile(mob_modpath .. "/fm_mob_species_lava.lua")(
 	core, common_properties)
 
 dofile(mob_modpath .. "/fm_mob_species_wolves.lua")(
-	core, mob_texture, common_properties, wolf_food_items, wolf_lua_prey,
-	feed_from_player, mob_shared.classify_lua_mob)
+	core, mob_texture, common_properties, wolf_food_items, wolf_lua_prey)
 
 local spawn_queries = {}
 dofile(mob_modpath .. "/fm_mob_species_predators.lua")(
-	core, common_properties, spawn_queries, {
+	core, common_properties, {
 		spider_cave = spider_cave_biomes,
 		sand_scorpion = sand_scorpion_biomes,
 		bramble_prowler = bramble_prowler_biomes,
@@ -82,12 +80,12 @@ dofile(mob_modpath .. "/fm_mob_species_predators.lua")(
 	})
 
 dofile(mob_modpath .. "/fm_mob_species_stone_guardian.lua")(
-	core, spawn_queries)
+	core)
 
 dofile(mob_modpath .. "/fm_mob_species_amphibians.lua")(core)
 
 dofile(mob_modpath .. "/fm_mob_species_legacy_creatures.lua")(
-		core, feed_from_player, common_properties, bird_food_items,
+		core, common_properties, bird_food_items,
 		grazer_food_items, cow_food_nodes, cow_food_top_only, cow_food_regrowth)
 
 dofile(mob_modpath .. "/fm_mob_legacy_conversion.lua")(core, mob_modpath)
@@ -102,6 +100,7 @@ local natural_spawning_enabled = mob_config.natural_spawning_enabled
 local spawn_center = mob_config.spawn_center
 local progression_distance = mob_config.progression_distance
 local region_band = mob_config.region_band
+local progression_band_width = mob_config.progression_band_width
 
 core.register_on_mods_loaded(function()
 	refresh_lua_mob_adapters()
@@ -110,7 +109,7 @@ end)
 
 local spawn_setup = dofile(mob_modpath .. "/fm_mob_spawn_setup.lua")(
 	core, mob_modpath, NATIVE_MOB_POSITION_LIMIT, spawn_rules, spawn_center,
-	progression_distance, region_band, spawn_queries)
+	progression_distance, region_band, progression_band_width, spawn_queries)
 local matches_node = spawn_setup.matches_node
 local adjacent_water = spawn_setup.adjacent_water
 local biome_name = spawn_setup.biome_name
@@ -123,7 +122,6 @@ has_cave_cover = spawn_setup.has_cave_cover
 local matches_entrance = spawn_setup.matches_entrance
 local matches_water_depth = spawn_setup.matches_water_depth
 local choose_rule = spawn_setup.choose_rule
-local get_spawn_climate = spawn_setup.get_spawn_climate
 local population_cap_stops_candidate = spawn_setup.population_cap_stops_candidate
 local finite_climate_value = spawn_setup.finite_climate_value
 local spawn_rejection_trace = spawn_setup.spawn_rejection_trace
@@ -133,36 +131,33 @@ local spawn_block_size = core.MAP_BLOCKSIZE or 16
 local spawn_storage = dofile(mob_modpath .. "/fm_mob_spawn_storage.lua")(
 	core, mob_storage, NATIVE_MOB_POSITION_LIMIT, NATIVE_MOB_MAPBLOCK_LIMIT)
 
+
+local landmark_spawn_species = {}
 for _, species in ipairs(spawn_rules) do
 	local rule = core.registered_native_mob_spawns and
 		core.registered_native_mob_spawns[species]
-	local definition = core.registered_native_mobs and
-		core.registered_native_mobs[species]
-	if definition and rule and (rule.landmark_cell_size or 0) > 0 then
-		local species_name = species
-		local previous_deactivate = definition.on_deactivate
-		local removal_warning_logged = false
-		definition.on_deactivate = function(self, removal)
-			if removal and self.object and type(self.object.get_guid) == "function" then
-				local ok, guid = pcall(self.object.get_guid, self.object)
-				local time_ok, now = pcall(core.get_gametime)
-				if ok and time_ok and type(guid) == "string" and
-						spawn_storage.valid_gametime(now) then
-					local retired_ok, retired = pcall(spawn_storage.retire_guid,
-							species_name, guid, now)
-					if not retired_ok and not removal_warning_logged then
-						core.log("warning", "[freeminer_mobs] could not retire landmark " ..
-								species_name .. " spawn marker: " .. tostring(retired))
-						removal_warning_logged = true
-					end
-				end
-			end
-			if previous_deactivate then previous_deactivate(self, removal) end
-		end
+	if core.registered_native_mobs and core.registered_native_mobs[species] and rule and
+			(rule.landmark_cell_size or 0) > 0 then
+		landmark_spawn_species[species] = true
 	end
 end
+local landmark_removal_warning_logged = {}
+core.register_on_native_mob_deactivate(function(_, species, guid, removal)
+	if not removal or not landmark_spawn_species[species] or type(guid) ~= "string" or
+			#guid == 0 then
+		return
+	end
+	local time_ok, now = pcall(core.get_gametime)
+	if not time_ok or not spawn_storage.valid_gametime(now) then return end
+	local retired_ok, retired = pcall(spawn_storage.retire_guid, species, guid, now)
+	if not retired_ok and not landmark_removal_warning_logged[species] then
+		core.log("warning", "[freeminer_mobs] could not retire landmark " .. species ..
+				" spawn marker: " .. tostring(retired))
+		landmark_removal_warning_logged[species] = true
+	end
+end)
 local spawn_runtime = dofile(mob_modpath .. "/fm_mob_spawn_state.lua")(
-	spawn_storage)
+	core, spawn_storage)
 local spawn_state = spawn_runtime.state
 local recent_spawn_state = spawn_runtime.recent_state
 local remember_recent_spawn_block = spawn_runtime.remember_recent_spawn_block
@@ -190,6 +185,7 @@ local spawn_scheduler = dofile(mob_modpath .. "/fm_mob_spawn_scheduler.lua")(
 		spawn_rejection_trace = spawn_rejection_trace,
 		next_spawn_block = next_spawn_block,
 		remember_recent_spawn_block = remember_recent_spawn_block,
+		prune_recent_spawn_blocks = spawn_runtime.prune_recent_spawn_blocks,
 		success_holdoff_cycles = SUCCESS_SPAWN_BLOCK_HOLDOFF_CYCLES,
 		failure_holdoff_cycles = FAILED_SPAWN_BLOCK_HOLDOFF_CYCLES,
 	})

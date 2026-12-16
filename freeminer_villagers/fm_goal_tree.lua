@@ -1,6 +1,7 @@
 -- Durable goal and step state shared by village planners.
 local api = freeminer_villagers
 local planners = {}
+local admissions = {}
 local MAX_GOALS = 512
 local MAX_STEPS = 256
 
@@ -13,6 +14,21 @@ local function serialized(value)
 	local ok, result = pcall(core.serialize, value)
 	if not ok or type(result) ~= "string" or #result > 32768 then return nil end
 	return result
+end
+
+local function same_value(a, b, seen)
+	if type(a) ~= type(b) then return false end
+	if type(a) ~= "table" then return a == b end
+	seen = seen or {}
+	if seen[a] then return seen[a] == b end
+	seen[a] = b
+	for key, value in pairs(a) do
+		if not same_value(value, b[key], seen) then return false end
+	end
+	for key in pairs(b) do
+		if a[key] == nil then return false end
+	end
+	return true
 end
 
 local function goal_record(village, key, spec)
@@ -40,8 +56,9 @@ local function goal_record(village, key, spec)
 	elseif goal.kind ~= spec.kind then
 		return nil, "goal kind cannot change"
 	else
-		local previous_desired = serialized({owner=goal.owner,desired=goal.desired})
-		if goal.revision == spec.revision and previous_desired ~= desired_text then
+	if goal.revision == spec.revision and not same_value(
+			{owner=goal.owner,desired=goal.desired},
+			{owner=spec.owner,desired=spec.desired}) then
 			return nil, "goal changes require a new revision"
 		end
 		if goal.revision ~= spec.revision then
@@ -71,6 +88,14 @@ function api.register_goal_planner(kind, handler)
 	return true
 end
 
+function api.register_goal_admission(kind, handler)
+	if not valid_key(kind, 64) or type(handler) ~= "function" or admissions[kind] then
+		return false
+	end
+	admissions[kind] = handler
+	return true
+end
+
 function api.upsert_goal(village_id, key, spec)
 	local village = api._load(village_id)
 	if not village then return nil, "unknown village" end
@@ -92,7 +117,11 @@ local function valid_plan(steps)
 				not serialized(step.action) or
 				(step.revision ~= nil and (type(step.revision) ~= "number" or
 					step.revision % 1 ~= 0 or step.revision < 1)) or
-				(step.depends_on ~= nil and type(step.depends_on) ~= "table") then
+				(step.depends_on ~= nil and type(step.depends_on) ~= "table") or
+				(step.complete ~= nil and type(step.complete) ~= "boolean") or
+				(step.invalid ~= nil and type(step.invalid) ~= "boolean") or
+				(step.complete == true and (type(step.receipt) ~= "table" or
+					step.receipt.verified ~= true)) then
 			return nil, "invalid goal step"
 		end
 		by_key[step.key] = step
@@ -142,12 +171,20 @@ function api.reconcile_goal(village_id, key, budget)
 		local definition_text = serialized({action=definition.action,
 			depends_on=definition.depends_on or {}, revision=definition.revision or goal.revision})
 		local same = previous and previous.definition == definition_text
+		local verified = definition.complete == true
+		local status = same and previous.status or "planned"
+		local receipt = same and api._copy(previous.receipt) or nil
+		if definition.invalid == true then
+			status, receipt = "planned", nil
+		elseif verified then
+			status, receipt = "complete", api._copy(definition.receipt)
+		end
 		local step = {key=definition.key, revision=definition.revision or goal.revision,
 			definition=definition_text, action=api._copy(definition.action),
 			depends_on=api._copy(definition.depends_on or {}),
-			status=same and previous.status or "planned",
-			job_id=same and previous.job_id or nil,
-			receipt=same and api._copy(previous.receipt) or nil,
+			status=status,
+			job_id=status == "queued" and same and previous.job_id or nil,
+			receipt=receipt,
 			blocker=definition.blocker}
 		if step.job_id and step.status == "queued" then
 			local found = false
@@ -257,7 +294,12 @@ function api.reconcile_goals(village_id, budget)
 			processed = processed + 1
 			local reconciled = api.reconcile_goal(village_id, key, remaining)
 			if reconciled then
-				local admitted = api.admit_goal_jobs(village_id, key, math.min(4, remaining))
+				local admitted
+				if admissions[goal.kind] then
+					admitted = admissions[goal.kind](village_id,key,math.min(4,remaining))
+				else
+					admitted = api.admit_goal_jobs(village_id,key,math.min(4,remaining))
+				end
 				if type(admitted) == "number" then total = total + admitted end
 			end
 		end
@@ -270,7 +312,8 @@ function api.explain_goal(village_id, key)
 	local goal = village and village.goals and village.goals[key]
 	if not goal then return nil, "unknown goal" end
 	local result = {key=goal.key,kind=goal.kind,revision=goal.revision,
-		priority=goal.priority,phase=goal.phase,blocker=goal.blocker,steps={}}
+		priority=goal.priority,phase=goal.phase,blocker=goal.blocker,owner=goal.owner,
+		desired=api._copy(goal.desired),steps={}}
 	for _, step in pairs(goal.steps or {}) do
 		result.steps[#result.steps + 1] = {key=step.key,status=step.status,
 			job_id=step.job_id,depends_on=api._copy(step.depends_on),

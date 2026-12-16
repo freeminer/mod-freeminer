@@ -62,7 +62,16 @@ local function register_extension(source_template, extension_template, wood)
 	end
 	if api.register_build_template(extension_template, {version=1,
 			title="Attached one-bed room", steps=steps}) then
-		api._room_extension_plank_templates[source_template] = extension_template
+		local resolved = extension_template
+		if api.register_flexible_build_template then
+			resolved = api.register_flexible_build_template(extension_template, {
+				[wood]={name="planks",groups={"wood"}},
+				["default:cobble"]={name="masonry",groups={"stone"}},
+			}) or resolved
+		end
+		api._room_extension_plank_templates[source_template] = resolved
+		local original = source_template:match("^(.*)_flexible$")
+		if original then api._room_extension_plank_templates[original] = resolved end
 	end
 end
 
@@ -170,7 +179,8 @@ end
 
 local function existing_room(village, plan)
 	for id, project in pairs(village.projects or {}) do
-		if project.template == plan.template and same_pos(project.origin, plan.origin) and
+		if (project.template == plan.template or project.base_template == plan.template) and
+				same_pos(project.origin, plan.origin) and
 				(project.rotation or 0) == (plan.rotation or 0) then
 			return tostring(id), project
 		end
@@ -264,38 +274,62 @@ local function begin(village_id, village)
 	for _, id in ipairs(ids) do
 		local house = village.projects[id]
 		local template = house and api._room_extension_plank_templates[house.template]
+		if house and not template then
+			-- A frozen flexible project retains its registered family name and
+			-- adds a numeric instance suffix. This also survives a restart.
+			local family = house.template:match("^(.*_flexible)_%d+$")
+			template = family and api._room_extension_plank_templates[family]
+		end
 		if house and house.complete and not house.room_extended and template and
 				occupied_source_bed(village, house, actor) and source_matches(house) then
 			local stock = stock_available(village, actor)
 			local bill = api.get_template_materials(template)
 			local supplied = stock ~= nil
-			for item, count in pairs(bill or {}) do
-				if (stock[item] or 0) < count then supplied = false end
+			if api.resolve_build_template_materials then
+				supplied = stock ~= nil and
+					(api.resolve_build_template_materials(template,stock)) or false
+			else
+				for item, count in pairs(bill or {}) do
+					if (stock[item] or 0) < count then supplied = false end
+				end
 			end
 			if supplied then
 				local rotation = house.rotation or 0
+				local house_cells = api.get_template_cells(house.template,rotation,house.template_definition)
 				local clear = api.check_build_site(village, template, house.origin, actor, rotation)
 				if clear then
 					local cuts = {}
 					for y = 1, 2 do
 						local pos = world_pos(house.origin, {x=3,y=y,z=1}, rotation)
+						local cell = house_cells and house_cells["3:"..y..":1"]
 						local node = api.is_safe_node_position(pos) and core.get_node_or_nil(pos)
 						local standing = node and api.find_standing(pos, actor)
-						if not node or node.name ~= "default:cobble" or not standing or
-								core.is_protected(pos, actor) then
+						if not cell or not node or not standing or
+								node.name ~= cell.node.name or
+								(node.param2 or 0) ~= (cell.node.param2 or 0) or
+								core.is_protected(pos, actor) or core.is_protected(pos, "") then
 							cuts = nil
 							break
 						end
 						cuts[#cuts + 1] = {pos=pos, standing=standing,
 							expected={name=node.name,param2=node.param2 or 0}}
 					end
-					if cuts and #(village.resource_areas or {}) < 8 then
+					if cuts and #(village.resource_areas or {}) < (api.MAX_RESOURCE_AREAS or 32) then
 						local sequence = village.next_job or 1
+						local area_min, area_max = copy(cuts[1].pos), copy(cuts[1].pos)
+						for _, cut in ipairs(cuts) do
+							for _, point in ipairs({cut.pos, cut.standing}) do
+								for _, axis in ipairs({"x", "y", "z"}) do
+									area_min[axis] = math.min(area_min[axis], point[axis])
+									area_max[axis] = math.max(area_max[axis], point[axis])
+								end
+							end
+						end
 						local plan = {id="room_"..sequence, house=id, template=template,
 							origin=copy(house.origin), rotation=rotation, actor=actor,
 							cuts=cuts, cut_index=1,
 							completed_cuts={}, area={id="room_door_"..sequence,kind="grade",
-								actor=actor,min=copy(cuts[1].pos),max=copy(cuts[2].pos)}}
+								actor=actor,min=area_min,max=area_max}}
 						village.room_extension = plan
 						house.repair_suspended = true
 						local areas = copy(village.resource_areas or {})

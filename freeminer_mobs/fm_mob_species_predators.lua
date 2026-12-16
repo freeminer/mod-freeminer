@@ -1,6 +1,6 @@
 -- Cave, desert, forest, and cold-climate predators plus the ambient NPC.
 -- Spawn query callbacks are filled by fm_mobs after spawn-filter setup.
-return function(core, common_properties, spawn_queries, biome_sets)
+return function(core, common_properties, biome_sets)
 	local spider_cave_biomes = biome_sets.spider_cave
 	local sand_scorpion_biomes = biome_sets.sand_scorpion
 	local bramble_prowler_biomes = biome_sets.bramble_prowler
@@ -30,28 +30,10 @@ return function(core, common_properties, spawn_queries, biome_sets)
 		animation_walk_end = 21,
 		animation_walk_fps = 15,
 		hunt_players = core.settings:get_bool("fm_spider_hunt_players", false),
-		can_hunt_player = function(self, object)
-			local hunter_pos = self.object and self.object:get_pos()
-			local target_pos = object and object:get_pos()
-			if not spawn_queries.depth_below_surface or
-					not spawn_queries.matches_biome or not hunter_pos or not target_pos then
-				return false
-			end
-			local surface_cache = {}
-			local hunter_depth = spawn_queries.depth_below_surface(
-				hunter_pos, 96, hunter_pos.y, surface_cache)
-			local target_depth = spawn_queries.depth_below_surface(
-				target_pos, 96, target_pos.y, surface_cache)
-			return hunter_depth ~= nil and hunter_depth > 0 and
-				target_depth ~= nil and target_depth > 0 and
-				spawn_queries.has_cave_cover and
-				spawn_queries.has_cave_cover(hunter_pos,
-					self.hunt_cover_distance or 16) and
-				spawn_queries.has_cave_cover(target_pos,
-					self.hunt_cover_distance or 16) and
-				spawn_queries.matches_biome(hunter_pos, spider_cave_biomes) and
-				spawn_queries.matches_biome(target_pos, spider_cave_biomes)
-		end,
+		hunt_player_rule = {
+			surface_search = 96, depth_min = 0.01, depth_max = 96,
+			cover_distance = 16, biomes = spider_cave_biomes,
+		},
 		hunt_when_satiated = true,
 		hunt_radius = 10,
 		hunt_cover_distance = 16,
@@ -63,16 +45,7 @@ return function(core, common_properties, spawn_queries, biome_sets)
 		hunt_warning_seconds = 0.9,
 		hunt_withdraw_seconds = 3,
 		hunt_leash = 12,
-		on_hunt_warning = function(self)
-			local pos = self.object and self.object:get_pos()
-			if pos then
-				core.sound_play("fm_mob_spider_warning", {
-					pos = pos,
-					gain = 0.5,
-					max_hear_distance = 16,
-				}, true)
-			end
-		end,
+		hunt_warning_sound = "fm_mob_spider_warning",
 		hunger_max = 0,
 		spawn_min_level = 1,
 		spawn_max_level = 2,
@@ -112,36 +85,12 @@ return function(core, common_properties, spawn_queries, biome_sets)
 	sand_scorpion.spawn_max_humidity = 35
 	sand_scorpion.spawn_max_population = 6
 	sand_scorpion.spawn_max_per_block = 1
-	sand_scorpion.can_hunt_player = function(self, object)
-		local hunter_pos = self.object and self.object:get_pos()
-		local target_pos = object and object:get_pos()
-		if not hunter_pos or not target_pos or not spawn_queries.matches_biome then
-			return false
-		end
-		local surface_cache = {}
-		local hunter_depth = spawn_queries.depth_below_surface and
-				spawn_queries.depth_below_surface(hunter_pos, 96, hunter_pos.y, surface_cache)
-		local target_depth = spawn_queries.depth_below_surface and
-				spawn_queries.depth_below_surface(target_pos, 96, target_pos.y, surface_cache)
-		if hunter_depth == nil or hunter_depth > 2 or
-			target_depth == nil or target_depth > 2 or
-			not spawn_queries.matches_biome(hunter_pos, sand_scorpion_biomes) or
-			not spawn_queries.matches_biome(target_pos, sand_scorpion_biomes) then
-			return false
-		end
-		local function on_loose_sand(pos)
-			local ground = {
-				x = math.floor(pos.x + 0.5),
-				y = math.floor(pos.y - 0.1),
-				z = math.floor(pos.z + 0.5),
-			}
-			local node = core.get_node_or_nil(ground)
-			return node and node.name ~= "ignore" and
-					(core.get_item_group(node.name, "sand") > 0 or
-						node.name == "default:desert_sand")
-		end
-		return on_loose_sand(hunter_pos) and on_loose_sand(target_pos)
-	end
+	sand_scorpion.can_hunt_player = nil
+	sand_scorpion.hunt_player_rule = {
+		surface_search = 96, depth_min = 0, depth_max = 2,
+		biomes = sand_scorpion_biomes, ground_groups = {"sand"},
+		ground_nodes = {"default:desert_sand"},
+	}
 	core.register_native_mob("freeminer:sand_scorpion", sand_scorpion)
 
 	local deep_cave_spider = table.copy(
@@ -167,30 +116,12 @@ return function(core, common_properties, spawn_queries, biome_sets)
 	deep_cave_spider.spawn_max_temperature = 35
 	deep_cave_spider.spawn_max_population = 8
 	deep_cave_spider.spawn_max_per_block = 1
-	deep_cave_spider.can_hunt_player = function(self, object)
-		local hunter_pos = self.object and self.object:get_pos()
-		local target_pos = object and object:get_pos()
-		if not spawn_queries.depth_below_surface or
-				not spawn_queries.matches_biome or not hunter_pos or not target_pos then
-			return false
-		end
-		local surface_cache = {}
-		local hunter_depth = spawn_queries.depth_below_surface(
-			hunter_pos, 128, hunter_pos.y, surface_cache)
-		local target_depth = spawn_queries.depth_below_surface(
-			target_pos, 128, target_pos.y, surface_cache)
-		local target_light = core.get_node_light(target_pos)
-		return hunter_depth ~= nil and hunter_depth >= 24 and hunter_depth <= 95 and
-			target_depth ~= nil and target_depth >= 24 and target_depth <= 95 and
-			target_light ~= nil and target_light < 8 and
-			spawn_queries.has_cave_cover and
-			spawn_queries.has_cave_cover(hunter_pos,
-				self.hunt_cover_distance or 16) and
-			spawn_queries.has_cave_cover(target_pos,
-				self.hunt_cover_distance or 16) and
-			spawn_queries.matches_biome(hunter_pos, spider_cave_biomes) and
-			spawn_queries.matches_biome(target_pos, spider_cave_biomes)
-	end
+	deep_cave_spider.can_hunt_player = nil
+	deep_cave_spider.hunt_player_rule = {
+		surface_search = 128, depth_min = 24, depth_max = 95,
+		cover_distance = 16, max_light = 8, target_light_only = true,
+		biomes = spider_cave_biomes,
+	}
 	core.register_native_mob("freeminer:deep_cave_spider", deep_cave_spider)
 
 	local deep_crawler = table.copy(deep_cave_spider)
@@ -215,32 +146,11 @@ return function(core, common_properties, spawn_queries, biome_sets)
 	deep_crawler.spawn_max_temperature = 30
 	deep_crawler.spawn_max_population = 6
 	deep_crawler.spawn_max_per_block = 1
-	deep_crawler.can_hunt_player = function(self, object)
-		local hunter_pos = self.object and self.object:get_pos()
-		local target_pos = object and object:get_pos()
-		if not spawn_queries.depth_below_surface or
-				not spawn_queries.matches_biome or not hunter_pos or not target_pos then
-			return false
-		end
-		local surface_cache = {}
-		local hunter_depth = spawn_queries.depth_below_surface(
-			hunter_pos, 256, hunter_pos.y, surface_cache)
-		local target_depth = spawn_queries.depth_below_surface(
-			target_pos, 256, target_pos.y, surface_cache)
-		local hunter_light = core.get_node_light(hunter_pos)
-		local target_light = core.get_node_light(target_pos)
-		return hunter_depth ~= nil and hunter_depth >= 96 and hunter_depth <= 255 and
-			target_depth ~= nil and target_depth >= 96 and target_depth <= 255 and
-			hunter_light ~= nil and hunter_light < 6 and
-			target_light ~= nil and target_light < 6 and
-			spawn_queries.has_cave_cover and
-			spawn_queries.has_cave_cover(hunter_pos,
-				self.hunt_cover_distance or 24) and
-			spawn_queries.has_cave_cover(target_pos,
-				self.hunt_cover_distance or 24) and
-			spawn_queries.matches_biome(hunter_pos, spider_cave_biomes) and
-			spawn_queries.matches_biome(target_pos, spider_cave_biomes)
-	end
+	deep_crawler.can_hunt_player = nil
+	deep_crawler.hunt_player_rule = {
+		surface_search = 256, depth_min = 96, depth_max = 255,
+		cover_distance = 16, max_light = 6, biomes = spider_cave_biomes,
+	}
 	core.register_native_mob("freeminer:deep_crawler", deep_crawler)
 
 	core.register_native_mob("freeminer:bramble_prowler", {
@@ -275,25 +185,11 @@ return function(core, common_properties, spawn_queries, biome_sets)
 		animation_attack_duration = 0.9,
 		hunt_players = core.settings:get_bool(
 			"fm_bramble_prowler_hunt_players", true),
-		can_hunt_player = function(self, object)
-			local hunter_pos = self.object and self.object:get_pos()
-			local target_pos = object and object:get_pos()
-			if not spawn_queries.depth_below_surface or
-					not spawn_queries.matches_biome or not hunter_pos or not target_pos then
-				return false
-			end
-			local surface_cache = {}
-			local hunter_depth = spawn_queries.depth_below_surface(
-				hunter_pos, 96, hunter_pos.y, surface_cache)
-			local target_depth = spawn_queries.depth_below_surface(
-				target_pos, 96, target_pos.y, surface_cache)
-			local target_light = core.get_node_light(target_pos)
-			return hunter_depth ~= nil and hunter_depth <= 2 and
-				target_depth ~= nil and target_depth <= 2 and
-				target_light ~= nil and target_light < 8 and
-				spawn_queries.matches_biome(hunter_pos, bramble_prowler_biomes) and
-				spawn_queries.matches_biome(target_pos, bramble_prowler_biomes)
-		end,
+		hunt_player_rule = {
+			surface_search = 96, depth_min = 0, depth_max = 2,
+			max_light = 8, target_light_only = true,
+			biomes = bramble_prowler_biomes,
+		},
 		hunt_when_satiated = true,
 		hunt_radius = 10,
 		hunt_reach = 1.5,
@@ -311,16 +207,9 @@ return function(core, common_properties, spawn_queries, biome_sets)
 		spawn_min_temperature = -5,
 		spawn_max_temperature = 45,
 		weight = 3,
-		on_hunt_warning = function(self)
-			local pos = self.object and self.object:get_pos()
-			if pos then
-				core.sound_play("fm_mob_bramble_roar", {
-					pos = pos,
-					gain = 0.45,
-					max_hear_distance = 18,
-				}, true)
-			end
-		end,
+		hunt_warning_sound = "fm_mob_bramble_roar",
+		hunt_warning_sound_gain = 0.45,
+		hunt_warning_sound_distance = 18,
 	})
 
 	-- The ice stalker reuses the licensed prowler mesh with a cold coat and the
@@ -348,39 +237,19 @@ return function(core, common_properties, spawn_queries, biome_sets)
 	frost_stalker.comfort_return_margin = 2
 	frost_stalker.spawn_max_population = 4
 	frost_stalker.spawn_max_per_block = 1
-	frost_stalker.can_hunt_player = function(self, object)
-		local hunter_pos = self.object and self.object:get_pos()
-		local target_pos = object and object:get_pos()
-		if not spawn_queries.depth_below_surface or
-				not spawn_queries.matches_biome or not hunter_pos or not target_pos then
-			return false
-		end
-		local surface_cache = {}
-		local hunter_depth = spawn_queries.depth_below_surface(
-			hunter_pos, 96, hunter_pos.y, surface_cache)
-		local target_depth = spawn_queries.depth_below_surface(
-			target_pos, 96, target_pos.y, surface_cache)
-		local target_light = core.get_node_light(target_pos)
-		return hunter_depth ~= nil and hunter_depth <= 2 and
-			target_depth ~= nil and target_depth <= 2 and
-			target_light ~= nil and target_light < 8 and
-			spawn_queries.matches_biome(hunter_pos, frost_stalker_biomes) and
-			spawn_queries.matches_biome(target_pos, frost_stalker_biomes)
-	end
-	frost_stalker.on_hunt_warning = function(self)
-		local pos = self.object and self.object:get_pos()
-		if pos then
-			core.sound_play("fm_mob_spider_warning", {
-				pos = pos,
-				gain = 0.45,
-				max_hear_distance = 16,
-			}, true)
-		end
-	end
+	frost_stalker.can_hunt_player = nil
+	frost_stalker.hunt_player_rule = {
+		surface_search = 96, depth_min = 0, depth_max = 2,
+		max_light = 8, target_light_only = true,
+		biomes = frost_stalker_biomes,
+	}
+	frost_stalker.hunt_warning_sound = "fm_mob_spider_warning"
+	frost_stalker.hunt_warning_sound_gain = 0.45
 	core.register_native_mob("freeminer:frost_stalker", frost_stalker)
 
 	local npc_names = {"Mira", "Tomas", "Ada", "Rin"}
 	core.register_native_mob("freeminer:npc", {
+		npc_name_choices = npc_names,
 		managed_category = "ambient_citizen",
 		managed_max_category_population = 128,
 		initial_properties = common_properties({
@@ -425,65 +294,6 @@ return function(core, common_properties, spawn_queries, biome_sets)
 		spawn_min_temperature = -32768,
 		spawn_max_temperature = 32767,
 		wander = true,
-		on_activate = function(self, staticdata)
-			if staticdata and staticdata ~= "" then
-				local ok, saved = pcall(core.deserialize, staticdata, true)
-				if ok and type(saved) == "table" then
-					if type(saved.display_name) == "string" and #saved.display_name <= 64 then
-						self.display_name = saved.display_name
-					end
-					if saved.earth_citizen == true and
-							type(saved.earth_home_key) == "string" and
-						#saved.earth_home_key <= 192 then
-						self.earth_citizen = true
-						self.earth_home_key = saved.earth_home_key
-					end
-					if type(saved.familiar) == "table" then
-						self.familiar = {}
-						for _, familiar in ipairs(saved.familiar) do
-							if type(familiar) == "string" and #familiar <= 64 and
-								#self.familiar < 16 then
-								self.familiar[#self.familiar + 1] = familiar
-							end
-						end
-					end
-				end
-			end
-			self.display_name = self.display_name or npc_names[math.random(#npc_names)]
-			self.familiar = self.familiar or {}
-			self.object:set_properties({nametag = self.display_name})
-		end,
-		get_staticdata = function(self)
-			return core.serialize({
-				display_name = self.display_name,
-				familiar = self.familiar,
-				earth_citizen = self.earth_citizen == true,
-				earth_home_key = self.earth_home_key,
-			})
-		end,
-		on_rightclick = function(self, clicker)
-			if not clicker or not clicker:is_player() then
-				return
-			end
-			if self.earth_citizen and freeminer_earth_mobs and
-					type(freeminer_earth_mobs.on_citizen_interact) == "function" and
-					freeminer_earth_mobs.on_citizen_interact(self, clicker) then
-				return
-			end
-			local name = clicker:get_player_name()
-			local known = false
-			for _, familiar in ipairs(self.familiar) do
-				if familiar == name then
-					known = true
-					break
-				end
-			end
-			if not known and #self.familiar < 16 then
-				self.familiar[#self.familiar + 1] = name
-			end
-			core.chat_send_player(name, self.display_name .. ": " ..
-				(known and "Welcome back, " or "Hello, ") .. name .. ".")
-		end,
 	})
 
 

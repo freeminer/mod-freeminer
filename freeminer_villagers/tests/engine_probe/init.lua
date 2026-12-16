@@ -1,3 +1,7 @@
+if core.settings:get_bool("fm_village_survivor_probe", false) then
+	dofile(core.get_modpath("village_probe") .. "/fm_survivor.lua")
+	return
+end
 if core.settings:get_bool("fm_village_retry_probe", false) then
 	dofile(core.get_modpath("village_probe") .. "/fm_retry.lua")
 	return

@@ -34,6 +34,9 @@ local api = {
 freeminer_villagers = api
 core = {
 	registered_nodes = {air = {walkable = false}, ["default:stone"] = {walkable = true}},
+	settings = {get = function() return "8" end},
+	registered_native_mob_spawns = {},
+	get_node_light = function() return 15 end,
 	get_node_or_nil = function(pos)
 		return pos.x == 2 and pos.y == 1 and pos.z == 0 and
 			{name = "default:stone"} or {name = "air"}

@@ -27,8 +27,8 @@ core = {
  item_eat = function() return function() end end,
  register_craftitem = function() end,
  register_native_mob = function(name, def)
-  if def.hunt_lua_entities and #def.hunt_lua_entities > 0 then
-   assert(type(def.can_hunt_lua) == 'function', name .. ' needs a Lua prey callback')
+  if def.hunt_lua_groups and #def.hunt_lua_groups > 0 then
+   assert(type(def.can_hunt_lua) == 'function', name .. ' needs a Lua group-prey callback')
   end
   def.spawn_min_temperature=def.spawn_min_temperature or -32768
   def.spawn_max_temperature=def.spawn_max_temperature or 32767

@@ -10,13 +10,7 @@ return function(core, modpath)
 			mappings[old_name] = species
 		end
 	end
-	local queue = {}
-	local queue_head, queue_tail = 1, 0
-	local queued_count = 0
-	local MIGRATION_INTERVAL = 0.25
-	local MIGRATIONS_PER_INTERVAL = 4
-	local MIGRATION_QUEUE_LIMIT = 1024
-	local migration_elapsed = 0
+	local queue = core.native_mob_legacy_conversion_queue()
 	local function get_source_guid(object)
 		if not object.get_guid then return nil end
 		local ok, guid = pcall(object.get_guid, object)
@@ -44,13 +38,7 @@ return function(core, modpath)
 		return nil
 	end
 	local function enqueue(self)
-		if self.queued then return true end
-		if queued_count >= MIGRATION_QUEUE_LIMIT then return false end
-		self.queued = true
-		queue_tail = queue_tail + 1
-		queue[queue_tail] = self
-		queued_count = queued_count + 1
-		return true
+		return core.native_mob_legacy_conversion_enqueue(queue, self)
 	end
 	local function try_convert(self)
 		local pos = self.object:get_pos()
@@ -95,41 +83,39 @@ return function(core, modpath)
 		self.object:remove()
 		return true
 	end
-	core.register_globalstep(function(dtime)
-		migration_elapsed = migration_elapsed + dtime
-		if migration_elapsed < MIGRATION_INTERVAL then return end
-		migration_elapsed = 0
-		local attempts = 0
-		while attempts < MIGRATIONS_PER_INTERVAL and queue_head <= queue_tail do
-			local self = queue[queue_head]
-			queue[queue_head] = nil
-			queue_head = queue_head + 1
-			queued_count = math.max(0, queued_count - 1)
-			if queue_head > queue_tail then
-				queue = {}
-				queue_head, queue_tail = 1, 0
-			end
-			if self then
-				self.queued = false
-				attempts = attempts + 1
-				local ok, converted, failure = pcall(try_convert, self)
-				if not ok then
-					failure = tostring(converted)
-					converted = false
-				end
-				if not converted then
-					self.retry = 10
-					if failure ~= "object_position_unavailable" and
-							not self.failure_logged then
-						self.failure_logged = true
-						core.log("warning", "[freeminer_mobs] could not convert legacy mob '" ..
-							self.legacy_name .. "' to '" .. self.native_species .. "': " ..
-							failure .. "; retaining the original mob and retrying")
-					end
-				end
+	local function retry_later(self)
+		self.retry = 10
+		self.on_step = function(entity, dtime)
+			entity.retry = entity.retry - dtime
+			if entity.retry > 0 then return end
+			if enqueue(entity) then
+				entity.on_step = nil
+			else
+				entity.retry = 10
 			end
 		end
-	end)
+	end
+	local function process_queued(self)
+		local ok, converted, failure = pcall(try_convert, self)
+		if not ok then
+			failure = tostring(converted)
+			converted = false
+		end
+		if converted then return true end
+		if failure ~= "object_position_unavailable" and not self.failure_logged then
+			self.failure_logged = true
+			core.log("warning", "[freeminer_mobs] could not convert legacy mob '" ..
+				self.legacy_name .. "' to '" .. self.native_species .. "': " ..
+				tostring(failure) .. "; retaining the original mob and retrying")
+		end
+		return false
+	end
+	local function conversion_step(dtime)
+		core.native_mob_legacy_conversion_step(queue, dtime, process_queued)
+	end
+	local periodic = type(core.register_native_periodic_step) == "function" and
+		core.register_native_periodic_step(0.25, conversion_step) == true
+	if not periodic then core.register_globalstep(conversion_step) end
 	core.register_on_mods_loaded(function()
 		for old_name, species in pairs(mappings) do
 			local old_name, species = old_name, species
@@ -141,15 +127,9 @@ return function(core, modpath)
 						textures = {"unknown_object.png"}, static_save = true},
 					on_activate = function(self, staticdata)
 						self.legacy_data = staticdata
-						self.retry = enqueue(self) and 0 or 10
+						if not enqueue(self) then retry_later(self) end
 					end,
 					get_staticdata = function(self) return self.legacy_data or "" end,
-					on_step = function(self, dtime)
-						if self.queued then return end
-						self.retry = self.retry - dtime
-						if self.retry > 0 then return end
-						if not enqueue(self) then self.retry = 10 end
-					end,
 				})
 			end
 		end

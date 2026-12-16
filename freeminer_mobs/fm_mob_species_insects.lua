@@ -34,10 +34,7 @@ return function(core, common_properties, model_yaw_offsets)
 		},
 		flee_radius = 7,
 		flee_memory = 1.5,
-		on_death = function(self)
-			local pos = self.object and self.object:get_pos()
-			if pos then core.add_item(pos, "freeminer_mobs:raw_insect") end
-		end,
+		death_drops = {"freeminer_mobs:raw_insect"},
 		spawn_min_level = 1,
 		spawn_max_level = 3,
 		spawn_min_temperature = -5,

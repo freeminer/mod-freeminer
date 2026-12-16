@@ -194,8 +194,13 @@ local function policy_ready(village, food, now, stock)
 		api._house_plank_templates[village.building_wood or "default:wood"]
 	local bill = template and api.get_template_materials(template)
 	if not bill then return false,"next house template is unavailable" end
-	for item,needed in pairs(bill) do
-		if (stock[item] or 0) < needed then return false,"next house materials are missing" end
+	if api.resolve_build_template_materials then
+		local supplied, _, _, reason = api.resolve_build_template_materials(template,stock)
+		if not supplied then return false,reason or "next house materials are missing" end
+	else
+		for item,needed in pairs(bill) do
+			if (stock[item] or 0) < needed then return false,"next house materials are missing" end
+		end
 	end
 	return true
 end
@@ -259,16 +264,13 @@ function api.authorize_sector(village_id, sector_id, anchor, actor)
 			return nil,"sector is beyond the village expansion range"
 		end
 	end
-	local now = world_time()
-	if not now then return nil, "world clock is unavailable" end
-	local food = api.get_food_reserve(village_id,actor,MEALS,3)
-	local stock = counts(village_id,actor)
-	local ready, reason
-	if stock then ready,reason = policy_ready(village,food,now,stock) end
-	if ready ~= true then return nil,reason or "sector stockpile is unavailable" end
 	local boundary = {min={x=point.x-8,y=point.y-4,z=point.z-8},
 		max={x=point.x+8,y=point.y+4,z=point.z+8}}
-	local candidate = {id=sector_id,anchor=copy(point),boundary=boundary}
+	local resident_count = 0
+	for _ in pairs(village.residents or {}) do resident_count = resident_count+1 end
+	local candidate = {id=sector_id,anchor=copy(point),boundary=boundary,actor=actor,
+		population_base=resident_count,
+		population_target=math.min(128,old_capacity+RESIDENTS_PER_SECTOR)}
 	for _, axis in ipairs({"x","z"}) do
 		for _, edge in ipairs({boundary.min[axis],boundary.max[axis]}) do
 			if math.abs(edge-center[axis]) > MAX_EXPANSION_RANGE then
@@ -298,6 +300,16 @@ function api.authorize_sector(village_id, sector_id, anchor, actor)
 			end
 		end
 	end
+	-- Reject spatial conflicts before readiness checks. This keeps placement
+	-- validation deterministic even when automatic growth has started another
+	-- expansion since the caller selected this candidate.
+	local now = world_time()
+	if not now then return nil, "world clock is unavailable" end
+	local food = api.get_food_reserve(village_id,actor,MEALS,3)
+	local stock = counts(village_id,actor)
+	local ready, reason
+	if stock then ready,reason = policy_ready(village,food,now,stock) end
+	if ready ~= true then return nil,reason or "sector stockpile is unavailable" end
 	if not sample_sector(point,actor,boundary) then
 		return nil,"sector terrain is not a loaded safe candidate"
 	end
@@ -388,7 +400,8 @@ function api.authorize_sector(village_id, sector_id, anchor, actor)
 	local stairs_ready = link.stair_template and
 		(stock["stairs:stair_cobble"] or 0) >= road_cost
 	local gravel_ready = (stock["default:gravel"] or 0) >= road_cost
-	if not stairs_ready and not gravel_ready then
+	if not stairs_ready and not gravel_ready and
+			not (api.can_supply_road_materials and api.can_supply_road_materials(road_cost,stock)) then
 		local road_item = link.stair_template and "stairs:stair_cobble" or "default:gravel"
 		local requested = {[road_item]=road_cost}
 		if road_item == "stairs:stair_cobble" then

@@ -1,5 +1,6 @@
 local nodes, saved, meta, placed, registered = {}, {}, {}, 0, {}
 local fail_bind = false
+local fail_bootstrap_queue = false
 local additions = {}
 local serialized, next_serial = {}, 0
 local logs = {}
@@ -89,6 +90,16 @@ freeminer_villagers = {
 	set_resource_areas=function(id, areas) records[id].areas=areas; return true end,
 	set_village_entrance=function(id, entrance) records[id].entrance=entrance; return true end,
 	set_stock_targets=function(id, targets) records[id].stock_targets=targets; return true end,
+	queue_bootstrap_stockpile=function(id)
+		if fail_bootstrap_queue then return nil end
+		local village=records[id]
+		village.bootstrap_stockpile_pending=true
+		village.bootstrap_stockpile_resident="resident_1"
+		village.jobs[#village.jobs+1]={id="bootstrap_stockpile",kind="build",
+			managed_adapter="bootstrap_stockpile",resident="resident_1",
+			standing=pos(village.stockpile.x+1,village.stockpile.y,village.stockpile.z)}
+		return "bootstrap_stockpile"
+	end,
 	get_template_materials=function() return {} end,
 	add_build_project=function(id, template, origin)
 		records[id].projects[template]={template=template,origin=origin,complete=false}
@@ -102,6 +113,7 @@ freeminer_villagers = {
 }
 dofile("mods/freeminer/freeminer_villagers/fm_auto_village.lua")
 core.registered_nodes["test:rock"] = {walkable=true}
+core.registered_nodes["test:tree"] = {walkable=true}
 local get_site_node = core.get_node_or_nil
 core.get_node_or_nil = function(p)
 	if p.x == 7000 and p.y == 0 and p.z == 0 then return {name="test:rock"} end
@@ -162,33 +174,68 @@ registered[1](30)
 assert(visits[1] == 1 and visits[2] == 1)
 freeminer_villagers._house_plank_templates = {["default:wood"]="starter_house"}
 freeminer_villagers.get_template_materials = function() return {["default:cobble"]=4} end
+local forced_near_manual = assert(freeminer_villagers.force_auto_village(
+	"forced_near_manual", {x=1100,y=1,z=0}))
+assert(forced_near_manual.x and records.forced_near_manual.bootstrap_stockpile_pending,
+	"explicit admin spawn should not inherit natural village spacing")
 core.registered_items["default:cobble"] = {}
 core.registered_items["default:water_source"] = {}
 local before_bootstrap = placed
 local old_cobble, old_water = additions["default:cobble"] or 0, additions["default:water_source"] or 0
 nodes[key(pos(3001,1,-2))] = {name="default:grass_1"}
 assert(freeminer_villagers._bootstrap_village_candidate("new_start", pos(3000,1,0)))
-assert(placed == before_bootstrap + 1)
+assert(placed == before_bootstrap)
 assert(nodes[key(pos(3001,1,-2))].name == "default:grass_1")
-assert(additions["default:cobble"] == old_cobble + 12 and additions["default:water_source"] == old_water + 1)
-assert(nodes[key(pos(3000,1,0))].name == "freeminer_villagers:stockpile")
+assert((additions["default:cobble"] or 0) == old_cobble and (additions["default:water_source"] or 0) == old_water)
+assert((nodes[key(pos(3000,1,0))] or {name="air"}).name == "air")
+assert(records.new_start.bootstrap_stockpile_pending and
+	records.new_start.bootstrap_stockpile_resident == "resident_1")
+assert(#records.new_start.jobs == 1 and
+	records.new_start.jobs[1].managed_adapter == "bootstrap_stockpile")
 assert(saved["auto_complete:new_start"] == "1")
 for _, resident in pairs(records.new_start.residents) do assert(not resident.bed) end
 assert(records.new_start.residents.resident_1.role == "builder")
 assert(freeminer_villagers._bootstrap_village_candidate("new_start", pos(3000,1,0)))
-assert(placed == before_bootstrap + 1)
-assert(additions["default:cobble"] == old_cobble + 12 and additions["default:water_source"] == old_water + 1)
+assert(placed == before_bootstrap)
+assert((additions["default:cobble"] or 0) == old_cobble and (additions["default:water_source"] or 0) == old_water)
 
 nodes[key(pos(7000,0,0))] = {name="test:rock"}
 local before_rock_start = placed
 local rock_start, rock_error = freeminer_villagers.force_auto_village("rock_start",
 	{x=7000,y=1,z=0,exact=true})
 assert(rock_start and rock_start.x == 7000 and not rock_error)
-assert(placed == before_rock_start + 1 and
-	nodes[key(pos(7000,1,0))].name == "freeminer_villagers:stockpile")
+assert(placed == before_rock_start and (nodes[key(pos(7000,1,0))] or {name="air"}).name == "air")
 for _, resident in pairs(records.rock_start.residents) do assert(not resident.bed) end
 
+-- Bootstrap requires a safe stockpile footing, not a pre-cleared level pad.
+-- The raised neighboring rock must be left for ordinary housing preparation.
+nodes[key(pos(12002,1,0))] = {name="test:rock"}
+local rough_start = assert(freeminer_villagers._bootstrap_village_candidate(
+	"rough_start", pos(12000,1,0)))
+assert(rough_start and (nodes[key(pos(12000,1,0))] or {name="air"}).name == "air")
+assert(nodes[key(pos(12002,1,0))].name == "test:rock")
+
+-- A nearby entity does not occupy the one-node stockpile footprint.
 local get_objects = core.get_objects_inside_radius
+core.get_objects_inside_radius = function(p, radius)
+	local dx, dy, dz = p.x-13001.5, p.y-1, p.z
+	return dx*dx+dy*dy+dz*dz <= radius*radius and {{}} or {}
+end
+local single_node_start, single_node_error = freeminer_villagers.force_auto_village(
+	"single_node_start", {x=13000,y=1,z=0,exact=true})
+core.get_objects_inside_radius = get_objects
+assert(single_node_start and single_node_start.x == 13000 and not single_node_error)
+assert((nodes[key(pos(13000,1,0))] or {name="air"}).name == "air")
+
+-- The spawn anchor may be obstructed; resident_1 finds a separate stockpile
+-- site and the bootstrap command leaves the existing terrain untouched.
+nodes[key(pos(14000,1,0))] = {name="test:tree"}
+local rough_anchor, rough_anchor_error = freeminer_villagers.force_auto_village(
+	"rough_anchor", {x=14000,y=1,z=0,exact=true})
+assert(rough_anchor and rough_anchor.x == 14000 and not rough_anchor_error)
+assert(nodes[key(pos(14000,1,0))].name == "test:tree")
+assert(records.rough_anchor.bootstrap_stockpile_pending)
+
 core.get_objects_inside_radius = function(p, radius)
 	local dx, dy, dz = p.x-8000, p.y-1, p.z
 	return dx*dx+dy*dy+dz*dz <= radius*radius and {{}} or {}
@@ -196,20 +243,18 @@ end
 local close_start = assert(freeminer_villagers.force_auto_village("rock_close",
 	{x=8000,y=1,z=0}))
 core.get_objects_inside_radius = get_objects
-assert(close_start.x == 8005 and close_start.z == 0 and
-	nodes[key(pos(8005,1,0))].name == "freeminer_villagers:stockpile")
+assert(close_start.x == 8000 and close_start.z == 0)
 
 nodes[key(pos(10012,0,0))] = {name="test:rock"}
 local ring_start = assert(freeminer_villagers.force_auto_village("rock_ring",
 	{x=10000,y=1,z=0}))
-assert(ring_start.x == 10005 and nodes[key(pos(10005,1,0))].name ==
-	"freeminer_villagers:stockpile")
+assert(ring_start.x == 10000 and (nodes[key(pos(10000,1,0))] or {name="air"}).name == "air")
 
-fail_bind = true
+fail_bootstrap_queue = true
 assert(not freeminer_villagers._bootstrap_village_candidate("retry_start", pos(4000,1,0)))
 assert(saved["auto_site:retry_start"] and not saved["auto_complete:retry_start"])
 local after_interruption = placed
-fail_bind = false
+fail_bootstrap_queue = false
 assert(freeminer_villagers._bootstrap_village_candidate("retry_start", pos(4000,1,0)))
 assert(placed == after_interruption and saved["auto_complete:retry_start"] == "1")
 core.registered_items["default:junglesapling"] = {}
@@ -267,12 +312,12 @@ assert(batched_woodlot_targets and #batched_woodlot_targets >= 3)
 assert(batched_woodlot_targets[1].z == 1 and batched_woodlot_targets[3].z == 2)
 assert(records.timber_start.stock_targets["default:jungletree"].base == 4)
 assert(records.timber_start.stock_targets["default:junglesapling"].base == 2)
-assert(additions["default:junglewood"] == 9)
+assert((additions["default:junglewood"] or 0) == 0)
 for y=1,3 do nodes[key(pos(6003,y,0))] = {name="default:jungletree"} end
-fail_bind = true
+fail_bootstrap_queue = true
 assert(not freeminer_villagers._bootstrap_village_candidate("timber_retry", pos(6000,1,0)))
 for y=1,3 do nodes[key(pos(6003,y,0))] = {name="air"} end
-fail_bind = false
+fail_bootstrap_queue = false
 assert(freeminer_villagers._bootstrap_village_candidate("timber_retry", pos(6000,1,0)))
 assert(records.timber_retry.building_wood == "default:junglewood")
 print("automatic village placement checks passed")

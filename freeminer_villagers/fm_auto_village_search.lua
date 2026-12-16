@@ -32,8 +32,12 @@ return function(api, actor, MIN_SPACING, centers)
 		for y = math.floor(near_y) + 16, math.floor(near_y) - 16, -1 do
 			local floor = node_at(x, y-1, z)
 			local def = floor and core.registered_nodes[floor.name]
-			if def and def.walkable and (def.damage_per_second or 0) <= 0 and
-					(def.liquidtype or "none") == "none" then
+			local floor_pos = {x=x, y=y-1, z=z}
+			if def and ((api.is_stable_build_support and
+					api.is_stable_build_support(floor, def, floor_pos)) or
+					(not api.is_stable_build_support and def.walkable and
+						(def.damage_per_second or 0) <= 0 and
+						(def.liquidtype or "none") == "none")) then
 				local candidate = {x=x, y=y, z=z}
 				if not accept or accept(candidate) then return candidate end
 			end
@@ -79,6 +83,8 @@ return function(api, actor, MIN_SPACING, centers)
 		["default:acacia_tree"]="default:acacia_sapling",
 		["default:aspen_tree"]="default:aspen_sapling",
 	}
+	local sapling_trees = {}
+	for tree, sapling in pairs(tree_saplings) do sapling_trees[sapling] = tree end
 	local tree_planks = {
 		["default:tree"]="default:wood",
 		["default:jungletree"]="default:junglewood",
@@ -88,7 +94,7 @@ return function(api, actor, MIN_SPACING, centers)
 	}
 
 	local woodlot_cursors = {}
-	local function find_woodlot(center, actor, preferred_tree, incremental)
+	local function find_woodlot(center, actor, preferred_tree, incremental, accept_plant_site)
 		local cursor_key = table.concat({actor, center.x, center.y, center.z, preferred_tree or ""}, ":")
 		local start_probe = incremental and (woodlot_cursors[cursor_key] or 0) or 0
 		local vertical_offsets = {0, 2, -2, 4, -4, 8, -8}
@@ -102,10 +108,12 @@ return function(api, actor, MIN_SPACING, centers)
 		local path_candidates = {}
 		local batch_start_probe = nil
 		local function make_woodlot(candidate)
-			return {id="woodlot",kind="wood",actor=actor,
+			local area = {id="woodlot",kind="wood",actor=actor,
 				min={x=candidate.base.x,y=candidate.base.y,z=candidate.base.z},
 				max={x=candidate.base.x,y=candidate.base.y+candidate.length-1,z=candidate.base.z},
 				item=candidate.node_name,sapling=candidate.sapling}
+			if candidate.plant_pos then area.plant_pos = candidate.plant_pos end
+			return area
 		end
 		local function resolve_path_candidates()
 			if #path_candidates == 0 then return nil end
@@ -139,12 +147,67 @@ return function(api, actor, MIN_SPACING, centers)
 			end
 			for i = 1, route_count do
 				if routes[i] then
-					return make_woodlot(path_candidates[i].woodlot)
+					local candidate = path_candidates[i]
+					if candidate.planted_tree then
+						woodlot_cursors[cursor_key] = nil
+					end
+					return make_woodlot(candidate.woodlot)
 				end
 			end
 			return nil
 		end
-		for radius = 2, 24 do
+		local function find_starter_plant_site()
+			local sapling = preferred_tree and tree_saplings[preferred_tree]
+			if not sapling or not core.registered_items[sapling] then return nil end
+			for radius = 2, 16 do
+				for x = -radius, radius do
+					for z = -radius, radius do
+						if math.max(math.abs(x), math.abs(z)) == radius then
+							for _, dy in ipairs(vertical_offsets) do
+								local base = {x=center.x+x,y=center.y+dy,z=center.z+z}
+								local support = core.get_node_or_nil(
+									{x=base.x,y=base.y-1,z=base.z})
+								local support_def = support and core.registered_nodes[support.name]
+								local clear = support_def and support_def.walkable and
+									(support_def.damage_per_second or 0) <= 0 and
+									(support_def.liquidtype or "none") == "none"
+								for y = 0, 3 do
+									local p = {x=base.x,y=base.y+y,z=base.z}
+									local node = core.get_node_or_nil(p)
+									local def = node and core.registered_nodes[node.name]
+									if not def or node.name == "ignore" or
+										(not def.buildable_to and node.name ~= "air") or
+										core.is_protected(p, actor) or core.is_protected(p, "") then
+										clear = false
+										break
+									end
+								end
+								if clear and (not accept_plant_site or
+									accept_plant_site(base,
+										{x=base.x,y=base.y+3,z=base.z})) then
+									local standing = api.find_standing(base, actor, 2)
+									local reachable = standing ~= nil
+									if reachable and use_path_check then
+										reachable = core.native_mob_has_ground_path(origin,
+										standing, 1, 2) == true
+									end
+									if reachable then
+										return make_woodlot({base=base,length=4,
+											node_name=preferred_tree,sapling=sapling,
+											plant_pos=base})
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+			return nil
+		end
+		-- The lumber planner accepts work within 48 nodes of the village. Scan
+		-- that full radius here as well; the bounded probe cursor spreads the
+		-- larger survey across successive planner passes.
+		for radius = 2, 48 do
 			for x = -radius, radius do
 				for z = -radius, radius do
 					if math.max(math.abs(x), math.abs(z)) == radius then
@@ -152,77 +215,115 @@ return function(api, actor, MIN_SPACING, centers)
 							probes = probes + 1
 							if probes > start_probe + 8192 then
 								if incremental then woodlot_cursors[cursor_key] = probes - 1 end
-								if batch_path_check then return resolve_path_candidates() end
+								if batch_path_check then
+									local existing = resolve_path_candidates()
+									if existing then return existing end
+								end
+								if probes >= 32768 then
+									local planted = find_starter_plant_site()
+									if planted then
+										woodlot_cursors[cursor_key] = nil
+										return planted
+									end
+								end
 								return nil
 							end
 							if probes > start_probe then
-							local candidate = {x=center.x+x,y=center.y+dy,z=center.z+z}
-							local node = core.get_node_or_nil(candidate)
-							local sapling = node and tree_saplings[node.name]
-							if preferred_tree and node and node.name ~= preferred_tree then
-								sapling = nil
-							end
-							if sapling and core.registered_items[sapling] then
-								local base_y = candidate.y
-								for _ = 1, 3 do
-									local below = core.get_node_or_nil({x=candidate.x,y=base_y-1,z=candidate.z})
-									if not below or below.name ~= node.name then break end
-									base_y = base_y-1
-							end
-							local base = {x=candidate.x,y=base_y,z=candidate.z}
-								local below = core.get_node_or_nil({x=base.x,y=base.y-1,z=base.z})
-								local length, too_tall = 0, below and below.name == node.name or false
-								for y = 0, 3 do
-									local trunk = core.get_node_or_nil({x=base.x,y=base.y+y,z=base.z})
-									if not trunk or trunk.name == "ignore" then
-										too_tall = true
-										break
-									end
-									if trunk.name ~= node.name then break end
-									length = length + 1
-									if length > 3 then too_tall = true; break end
-								end
-								local support = core.get_node_or_nil({x=base.x,y=base.y-1,z=base.z})
-								local support_def = support and core.registered_nodes[support.name]
-								local clear = support_def and support_def.walkable and
-									(support_def.damage_per_second or 0) == 0 and
-									not core.is_protected(base, actor) and not core.is_protected(base, "")
-								if clear and not too_tall then
-									for y = 0, length-1 do
-										local trunk = {x=base.x,y=base.y+y,z=base.z}
-										if core.is_protected(trunk, actor) or core.is_protected(trunk, "") then
-											clear = false
-											break
+								local candidate = {x=center.x+x,y=center.y+dy,z=center.z+z}
+								local node = core.get_node_or_nil(candidate)
+								local planted_tree = node and sapling_trees[node.name]
+								local tree_name = planted_tree or (node and node.name)
+								local sapling = planted_tree and node.name or
+									(node and tree_saplings[node.name])
+								if preferred_tree and tree_name ~= preferred_tree then sapling = nil end
+								if sapling and core.registered_items[sapling] then
+									local base_y = candidate.y
+									if not planted_tree then
+										for _ = 1, 3 do
+											local below = core.get_node_or_nil({x=candidate.x,y=base_y-1,z=candidate.z})
+											if not below or below.name ~= node.name then break end
+											base_y = base_y-1
 										end
 									end
-								end
-				local cut = {x=base.x,y=base.y+length-1,z=base.z}
-				local standing
-				if clear and not too_tall then
-					standing = api.find_standing(cut, actor, 2)
-				end
-				local reachable = standing ~= nil
-				local woodlot = {base=base,length=length,node_name=node.name,sapling=sapling}
-				if reachable and batch_path_check then
-					if path_checks >= 16 then
-						if incremental then woodlot_cursors[cursor_key] = probes - 1 end
-						return resolve_path_candidates()
-					end
-					if path_checks == 0 then batch_start_probe = probes end
-					path_checks = path_checks + 1
-					path_candidates[#path_candidates + 1] = {
-						standing=standing,woodlot=woodlot}
-				elseif reachable and use_path_check then
-					if path_checks >= 16 then
-						if incremental then woodlot_cursors[cursor_key] = probes - 1 end
-						return nil
-					end
-					path_checks = path_checks + 1
-					reachable = core.native_mob_has_ground_path(origin, standing, 1, 2)
-				end
-				if reachable and not batch_path_check then
-					if incremental then woodlot_cursors[cursor_key] = probes end
-					return make_woodlot(woodlot)
+									local base = {x=candidate.x,y=base_y,z=candidate.z}
+									local below = core.get_node_or_nil({x=base.x,y=base.y-1,z=base.z})
+									local length, too_tall = planted_tree and 4 or 0,
+										below and below.name == node.name or false
+									if not planted_tree then
+										for y = 0, 3 do
+											local trunk = core.get_node_or_nil({x=base.x,y=base.y+y,z=base.z})
+											if not trunk or trunk.name == "ignore" then
+												too_tall = true
+												break
+											end
+											if trunk.name ~= node.name then break end
+											length = length + 1
+											if length > 3 then too_tall = true; break end
+										end
+									end
+									local support = core.get_node_or_nil({x=base.x,y=base.y-1,z=base.z})
+									local support_def = support and core.registered_nodes[support.name]
+									local clear = support_def and support_def.walkable and
+										(support_def.damage_per_second or 0) == 0 and
+										not core.is_protected(base, actor) and not core.is_protected(base, "")
+									if clear and planted_tree then
+										for y = 1, 3 do
+											local p = {x=base.x,y=base.y+y,z=base.z}
+											local above = core.get_node_or_nil(p)
+											local above_def = above and core.registered_nodes[above.name]
+											if not above_def or
+												(above.name ~= "air" and not above_def.buildable_to) or
+												core.is_protected(p, actor) or core.is_protected(p, "") then
+												clear = false
+												break
+											end
+										end
+									end
+									if clear and not too_tall then
+										for y = 0, length-1 do
+											local trunk = {x=base.x,y=base.y+y,z=base.z}
+											if core.is_protected(trunk, actor) or core.is_protected(trunk, "") then
+												clear = false
+												break
+											end
+										end
+									end
+									local cut = {x=base.x,y=base.y+length-1,z=base.z}
+									local standing
+									if clear and not too_tall then
+										-- A replanted sapling has no trunk at its future top yet;
+										-- find reachable ground beside its current cell.
+										standing = api.find_standing(planted_tree and base or cut, actor, 2)
+									end
+									local reachable = standing ~= nil
+									local woodlot = {base=base,length=length,node_name=tree_name,sapling=sapling}
+									if reachable and batch_path_check then
+										if path_checks >= 16 then
+											if incremental then woodlot_cursors[cursor_key] = probes - 1 end
+											return resolve_path_candidates()
+										end
+										if path_checks == 0 then batch_start_probe = probes end
+										path_checks = path_checks + 1
+										path_candidates[#path_candidates + 1] = {
+											standing=standing,woodlot=woodlot,
+											planted_tree=planted_tree ~= nil}
+									elseif reachable and use_path_check then
+										if path_checks >= 16 then
+											if incremental then woodlot_cursors[cursor_key] = probes - 1 end
+											return nil
+										end
+										path_checks = path_checks + 1
+										reachable = core.native_mob_has_ground_path(origin, standing, 1, 2)
+									end
+									if reachable and not batch_path_check then
+										if incremental then
+											if planted_tree then
+											woodlot_cursors[cursor_key] = nil
+										else
+											woodlot_cursors[cursor_key] = probes
+										end
+										end
+										return make_woodlot(woodlot)
 								end
 							end
 							if batch_path_check and path_checks > 0 and
@@ -237,7 +338,58 @@ return function(api, actor, MIN_SPACING, centers)
 			end
 		end
 		if incremental then woodlot_cursors[cursor_key] = nil end
-		if batch_path_check then return resolve_path_candidates() end
+		if batch_path_check then
+			local existing = resolve_path_candidates()
+			if existing then return existing end
+		end
+		-- After a bounded survey batch, establish a sustainable wood source
+		-- locally instead of waiting for the full distant-tree survey to finish.
+		local starter_sapling = preferred_tree and tree_saplings[preferred_tree]
+		if starter_sapling and core.registered_items[starter_sapling] then
+			for radius = 2, 16 do
+				for x = -radius, radius do
+					for z = -radius, radius do
+						if math.max(math.abs(x), math.abs(z)) == radius then
+							for _, dy in ipairs(vertical_offsets) do
+								local base = {x=center.x+x,y=center.y+dy,z=center.z+z}
+								local floor = {x=base.x,y=base.y-1,z=base.z}
+								local support = core.get_node_or_nil(floor)
+								local support_def = support and core.registered_nodes[support.name]
+								local clear = support_def and support_def.walkable and
+									(support_def.damage_per_second or 0) <= 0 and
+									(support_def.liquidtype or "none") == "none"
+								for y = 0, 3 do
+									local p = {x=base.x,y=base.y+y,z=base.z}
+									local node = core.get_node_or_nil(p)
+									local def = node and core.registered_nodes[node.name]
+									if not def or node.name == "ignore" or
+										(not def.buildable_to and node.name ~= "air") or
+										core.is_protected(p, actor) or core.is_protected(p, "") then
+										clear = false
+										break
+									end
+								end
+								if clear and (not accept_plant_site or
+									accept_plant_site(base,
+										{x=base.x,y=base.y+3,z=base.z})) then
+									local standing = api.find_standing(base, actor, 2)
+									local reachable = standing ~= nil
+									if reachable and use_path_check then
+										reachable = core.native_mob_has_ground_path(origin,
+											standing, 1, 2) == true
+									end
+									if reachable then
+										return make_woodlot({base=base,length=4,
+											node_name=preferred_tree,sapling=starter_sapling,
+											plant_pos=base})
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
 	end
 
 	-- Existing starter villages may have been created before their terrain was

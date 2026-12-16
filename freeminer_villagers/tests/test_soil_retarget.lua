@@ -5,7 +5,9 @@ local job={id=5,kind="prepare_soil",actor="v",resident="a",target=old,
 local village={jobs={job}}
 local saved,routed=0,nil
 local function copy(t) local r={};for k,v in pairs(t) do r[k]=v end;return r end
-core={get_modpath=function() return "default" end,
+core={get_modpath=function(name)
+	return name=="freeminer_villagers" and "mods/freeminer/freeminer_villagers" or "default"
+end,
 	get_node_or_nil=function() return {name="default:dirt",param2=0} end,
 	is_protected=function() return false end,
 	native_mob_has_ground_path=function(_,p) return p.x==2 end}

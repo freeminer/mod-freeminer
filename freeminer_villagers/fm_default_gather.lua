@@ -138,6 +138,13 @@ local function stable_mining_support(node)
 			core.get_item_group(node.name, "lava") <= 0
 end
 
+local function resource_standing_allowed(village, area_id, work, standing)
+	if api.resource_standing_allowed then
+		return api.resource_standing_allowed(village, area_id, work, standing)
+	end
+	return api.in_approved_area(village, standing, area_id)
+end
+
 local function approved_stone_standing(village, area, work, standing)
 	if api.in_approved_area(village, standing, area.id) then return true end
 	-- A quarry area often ends at the surface stone. Let a miner stand on that
@@ -153,6 +160,16 @@ local started = setmetatable({}, {__mode = "k"})
 local survey_state = {}
 local pending_gather_rankings = {}
 local next_gather_ranking = 0
+
+local function build_has_resident_material(village, village_id, job)
+	if job.kind ~= "build" or not api.build_material_available then return false end
+	for resident_id in pairs(village.residents or {}) do
+		if (not job.resident or job.resident == resident_id) and
+				(not job.assigned_resident or job.assigned_resident == resident_id) and
+				api.build_material_available(job, village_id, resident_id) then return true end
+	end
+	return false
+end
 
 local function connect_gather_prerequisites(village_id, actor, item, gather_id)
 	if not api.link_existing_job_prerequisite or type(api._load) ~= "function" or
@@ -174,6 +191,9 @@ local function connect_gather_prerequisites(village_id, actor, item, gather_id)
 		if job.id ~= gather_id and job.actor == actor then
 			local required = job.kind == "build" and job.item == item and
 				not job.build_item and 1 or 0
+			if required > 0 and build_has_resident_material(village, village_id, job) then
+				required = 0
+			end
 			if job.kind == "process" or job.kind == "cook" then
 				local inputs = type(job.inputs) == "table" and job.inputs or {}
 				required = tonumber(inputs[item]) or
@@ -265,6 +285,10 @@ local function connect_pending_gather_prerequisites(village_id, village)
 					child.actor == parent.actor and child.drop_name
 				local available = item and required[item] and
 					available_count(parent.actor, item)
+				if item and required[item] and
+						build_has_resident_material(village, village_id, parent) then
+					available = math.max(available or 0, required[item])
+				end
 				if item and required[item] and available and available >= required[item] then
 					removed = true
 				else
@@ -332,8 +356,14 @@ function api.plan_default_gather(village_id)
 					shortage.desired == shortage.desired and shortage.desired > 0 and
 					shortage.desired ~= math.huge and shortage.desired or math.max(1, unmet)
 			local fraction = unmet / desired
-			urgency[shortage.name] = unmet > 0 and
-					math.min(100, 30 + math.ceil(70 * math.min(1, fraction))) or 15
+			local priority = unmet > 0 and
+				math.min(100, 30 + math.ceil(70 * math.min(1, fraction))) or 15
+			-- Leave headroom for survival work such as planting and tool pickup;
+			-- harvesting with cargo is independently protected at priority 100.
+			if not api.is_food_resource(shortage.name) then
+				priority = math.min(80, priority)
+			end
+			urgency[shortage.name] = priority
 			local node_name = area.kind == "stone" and
 				(shortage.name == "default:cobble" and "default:stone" or
 					shortage.name == "default:gravel" and "default:gravel" or
@@ -401,6 +431,13 @@ function api.plan_default_gather(village_id)
 			(match.name == "default:stone" or is_ore) and
 			below and below.name == "air" and
 			stable_mining_support(vertical_floor)
+		-- A fresh quarry can begin on a broad, exposed stone shelf with no
+		-- lateral face at the resident's foot level. Allow one adjacent, safe
+		-- stance on that shelf so the miner can start gathering immediately;
+		-- the managed stair planner remains responsible for deeper cuts.
+		local exposed_stone_floor = area.kind == "stone" and
+			(match.name == "default:stone" or is_ore) and above and
+			above.name == "air" and stable_mining_support({name=match.name})
 		if area.kind == "stone" and #stone_match_debug < 4 and
 				(match.name == "default:stone" or is_ore) then
 			stone_match_debug[#stone_match_debug + 1] = core.pos_to_string(pos) ..
@@ -418,7 +455,7 @@ function api.plan_default_gather(village_id)
 				above.name ~= "ignore" and not trunks[above.name] and below.name == match.name) or
 				(area.kind == "stone" and (above.name == "air" or is_ore or
 						match.name == "default:stone" or is_gravel) and
-				(stable_mining_support(below) or vertical_candidate)) or
+				(stable_mining_support(below) or vertical_candidate or exposed_stone_floor)) or
 			(wild_drop ~= nil and core.registered_nodes[match.name] and
 				core.registered_nodes[match.name].on_dig ~= nil))
 		if not api.is_gather_site_avoided(village_id, pos) and suitable and
@@ -440,7 +477,7 @@ function api.plan_default_gather(village_id)
 					local drop = match.name == "default:stone" and
 						"default:cobble" or ore_drops[match.name]
 					options[#options + 1] = {work={x=pos.x,y=pos.y,z=pos.z},
-						standing=standing,name=match.name,drop=drop,
+						standing=standing,name=match.name,param2=match.param2 or 0,drop=drop,
 						demand=wanted[match.name] or wanted[drop] or 0}
 				else
 					stone_surface_reject = stone_surface_reject or
@@ -460,7 +497,11 @@ function api.plan_default_gather(village_id)
 				local clear_standing = standing_node and standing_node.name == "air" and
 						standing_head and standing_head.name == "air" and
 						stable_mining_support(standing_floor) and
-						api.in_approved_area(village, standing, area.id)
+						(resource_standing_allowed(village, area.id, pos, standing) or
+							(area.kind == "stone" and pos.y == area.max.y and
+							standing.x >= area.min.x and standing.x <= area.max.x and
+							standing.z >= area.min.z and standing.z <= area.max.z and
+							standing.y - 1 == area.max.y))
 				local exposed_side = is_ore and above.name ~= "air" and
 						clear_standing
 				local exposed_stone_side = area.kind == "stone" and
@@ -481,6 +522,7 @@ function api.plan_default_gather(village_id)
 						work = {x=pos.x,y=pos.y,z=pos.z},
 						standing = {x=standing.x,y=standing.y,z=standing.z},
 						name = match.name,
+						param2 = match.param2 or 0,
 						drop = drop,
 						demand = demand,
 					}
@@ -508,7 +550,7 @@ function api.plan_default_gather(village_id)
 						local drop = match.name == "default:stone" and "default:cobble" or
 							ore_drops[match.name]
 						options[#options + 1] = {work={x=pos.x,y=pos.y,z=pos.z},
-							standing=standing,name=match.name,drop=drop,
+							standing=standing,name=match.name,param2=match.param2 or 0,drop=drop,
 							demand=wanted[match.name] or wanted[drop] or 0}
 				end
 			end
@@ -627,8 +669,13 @@ function api.plan_default_gather(village_id)
 				local clear_standing = standing and standing.name == "air" and
 						standing_head and standing_head.name == "air" and
 						stable_mining_support(standing_floor) and
-						approved_stone_standing(current_village, current_area,
-							option.work, option.standing)
+						(current_area.kind == "wood" and
+							resource_standing_allowed(current_village, current_area.id,
+								option.work, option.standing) or
+							approved_stone_standing(current_village, current_area,
+								option.work, option.standing)) and
+						not core.is_protected(option.standing, current_area.actor) and
+						not core.is_protected(option.standing, "")
 				local is_ore = current_area.kind == "stone" and
 						ore_drops[option.name] ~= nil
 				local is_side_stone = current_area.kind == "stone" and
@@ -693,7 +740,7 @@ function api.plan_default_gather(village_id)
 								option.work, current_area.actor, 1, nil, function(pos)
 								local site = api.inspect_resource_site(village_id,
 									current_area.id, option.work, pos,
-									{name=option.name})
+										{name=option.name,param2=option.param2 or 0})
 								return site ~= nil and site.actor == current_area.actor
 							end, 1, 1, 4)
 							if candidate then reachable_standing = candidate; break end

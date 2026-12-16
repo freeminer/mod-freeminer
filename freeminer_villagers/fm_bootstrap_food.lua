@@ -25,8 +25,11 @@ if core.register_on_mods_loaded then core.register_on_mods_loaded(function()
 			{pos={x=-1,y=0,z=0},support={x=-1,y=-1,z=0},item="default:stone",node={name="default:stone"}},
 			{pos={x=1,y=0,z=0},support={x=1,y=-1,z=0},item="default:stone",node={name="default:stone"}},
 			{pos={x=0,y=0,z=-1},support={x=0,y=-1,z=-1},item="default:stone",node={name="default:stone"}},
-			{pos={x=0,y=0,z=1},support={x=0,y=-1,z=1},item="default:stone",node={name="default:stone"}},
+			-- Fill the center before closing the final side. Otherwise all four
+			-- walls enclose the work cell and the villager's only standing places
+			-- are on top of a wall, which native ground pathing cannot reach.
 			{pos={x=0,y=0,z=0},support={x=0,y=-1,z=0},item="default:water_source",node={name="default:water_source"}},
+			{pos={x=0,y=0,z=1},support={x=0,y=-1,z=1},item="default:stone",node={name="default:stone"}},
 		}})
 	end
 end) end
@@ -116,7 +119,10 @@ local function plan_cistern(village)
 		end
 	end
 	if #fields == 0 then
-		for _, offset in ipairs({{5,0},{-5,0},{0,5},{0,-5},{5,5},{-5,5},{5,-5},{-5,-5}}) do
+		-- Keep irrigation infrastructure clear of the starter furnace and
+		-- its work positions. The closer offsets let an idle builder stand in
+		-- the cistern's first placement cell and permanently block the project.
+		for _, offset in ipairs({{8,0},{-8,0},{0,8},{0,-8},{8,8},{-8,8},{8,-8},{-8,-8}}) do
 			candidates[#candidates + 1] = {x=village.meeting.x+offset[1],
 				y=village.meeting.y,z=village.meeting.z+offset[2]}
 		end
@@ -140,6 +146,13 @@ local function plan_cistern(village)
 			for _, project in pairs(updated.projects or {}) do
 				if not project.complete then
 					return nil, "project " .. tostring(project.id) .. " is already under construction"
+				end
+			end
+			if updated and api.start_bootstrap_clearance and api.get_template_bounds then
+				local bounds = api.get_template_bounds("bootstrap_cistern", 0)
+				if bounds and api.start_bootstrap_clearance(village.id, pos,
+						"bootstrap_cistern", bounds) then
+					return nil, "cistern site clearance queued"
 				end
 			end
 		end
@@ -204,7 +217,7 @@ local function plan_field(village)
 		return
 	end
 	for _, area in ipairs(areas) do if area.kind == "field" then return end end
-	if #areas >= 8 or not api.default_wheat_irrigation_near then return end
+	if #areas >= (api.MAX_RESOURCE_AREAS or 32) or not api.default_wheat_irrigation_near then return end
 	local cursor = village.bootstrap_field_cursor or 0
 	local anchor = village.meeting
 	for _, project in pairs(village.projects or {}) do
@@ -239,7 +252,11 @@ local function plan_field(village)
 				village.stockpile.z >= minp.z and village.stockpile.z <= maxp.z) then free = false end
 		for _, area in ipairs(areas) do
 			if area.max.x >= minp.x and area.min.x <= maxp.x and area.max.z >= minp.z and
-					area.min.z <= maxp.z and area.max.y >= pos.y and area.min.y <= pos.y+1 then
+					area.min.z <= maxp.z and area.max.y >= pos.y and area.min.y <= pos.y+1 and
+					-- A quarry survey can cover the starter's only irrigated dirt.
+					-- Its gather planner filters for stone, so do not forbid farming
+					-- that soil merely because both authorized regions overlap.
+					not (area.kind == "stone" and core.get_item_group(node.name,"soil") == 1) then
 				free = false; break
 			end
 		end
@@ -252,17 +269,18 @@ local function plan_field(village)
 					project.origin.z+bounds.min_z <= maxp.z and project.origin.y+bounds.max_y >= pos.y and
 					project.origin.y+bounds.min_y <= pos.y+1 then free = false; break end
 		end
-		local safe_cover = air and air.name ~= "air" and api.is_bootstrap_clearable and
-			api.is_bootstrap_clearable(air) and core.registered_nodes[air.name] and
-			core.registered_nodes[air.name].buildable_to and
-			not core.registered_nodes[air.name].walkable
-		if free and node and air and (air.name == "air" or safe_cover) and
+		-- Natural turf is a solid dirt node, not buildable-to flora. Treat any
+		-- safe, diggable node above suitable soil as clearance work so ordinary
+		-- grass-covered ground does not leave bootstrap farming permanently idle.
+		local clearable_cover = air and air.name ~= "air" and
+			api.is_bootstrap_clearable and api.is_bootstrap_clearable(air)
+		if free and node and air and (air.name == "air" or clearable_cover) and
 				core.get_item_group(node.name, "soil") == 1 and
 				api.inside_village(village, pos) and not core.is_protected(pos, "") and
 				not core.is_protected(pos, village.setup_actor) and
 				not core.is_protected(above, "") and not core.is_protected(above, village.setup_actor) and
 				api.default_wheat_irrigation_near(pos) then
-			if safe_cover then
+			if clearable_cover then
 				local standing = api.find_standing(above, village.setup_actor)
 				if not standing then break end
 				local area = {id=FIELD_CLEAR_AREA,kind="field_clearance",actor=village.setup_actor,
@@ -302,7 +320,7 @@ end
 
 function api.plan_bootstrap_food(id)
 	local village = api._load(id)
-	if not village or not village.stockpile_start or village.alarm or
+	if not village or village.alarm or
 			type(village.setup_actor) ~= "string" then return end
 	plan_field(village)
 	village = api._load(id)

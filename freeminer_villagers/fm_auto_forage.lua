@@ -1,6 +1,7 @@
 -- Discover a small, accessible wild-food area when the village needs meals.
 local api = freeminer_villagers
 local next_scan = {}
+local last_diagnostic = {}
 -- Search the plots nearest the meeting point first, then work outward.
 local scan_offsets = {-12,12,-36,36}
 local fallback_foods = {
@@ -9,11 +10,34 @@ local fallback_foods = {
 	["flowers:mushroom_brown"] = "flowers:mushroom_brown",
 }
 
+local function forage_reachable(village, pos)
+	if api.inside_village(village, pos) then return true end
+	-- Extend work authority only around a nearby, reachable food source. This
+	-- lets a small starter footprint use wild food just beyond its initial plot
+	-- while the registered forage area keeps the extension explicit and bounded.
+	for _, anchor in ipairs({village.meeting, village.stockpile}) do
+		if anchor then
+			local dx, dy, dz = pos.x-anchor.x, pos.y-anchor.y, pos.z-anchor.z
+			if dx*dx+dz*dz <= 48*48 and math.abs(dy) <= 12 then return true end
+		end
+	end
+	return false
+end
+
 function api.plan_auto_forage(id)
 	local village = api._load(id)
-	if not village or not village.stockpile_start or village.alarm or
+	if not village or village.alarm or
 			type(core.find_nodes_in_area) ~= "function" then return end
 	local actor = village.setup_actor or ""
+	local function diagnostic(reason, detail)
+		if type(core.log) ~= "function" then return end
+		local now = core.get_us_time() / 1000000
+		if now < (last_diagnostic[id] or 0) then return end
+		last_diagnostic[id] = now + 30
+		core.log("action", "[fm_villagers] event=food_forage_survey village=" ..
+			tostring(id) .. " result=" .. tostring(reason) ..
+			(detail and " detail=" .. tostring(detail) or ""))
+	end
 	local reserve = api.get_food_reserve(id, actor, api._meal_values, 3)
 	local recruit_reserve = (math.max(1,reserve and reserve.residents or 0)+1)*3
 	-- Treat an unreadable reserve as a reason to find food, not as evidence that
@@ -60,23 +84,40 @@ function api.plan_auto_forage(id)
 		if resource_demand[drop] then add_node(node,drop) end
 	end
 	table.sort(names)
-	if #names == 0 then return end
+	if #names == 0 then
+		diagnostic("no_registered_food_nodes", "food_needed=" .. tostring(food_needed))
+		return
+	end
 	local previous
 	for _, area in ipairs(village.resource_areas or {}) do
-		if area.kind == "wild_food" then
-			if area.id ~= "auto_forage" then return end
+		if area.kind == "wild_food" and area.id ~= "idle_gather" then
+			if area.id ~= "auto_forage" then
+				diagnostic("other_food_area_registered", area.id)
+				return
+			end
 			previous = area
 		end
 	end
 	if previous then
-		for _,job in ipairs(village.jobs or {}) do if job.area_id==previous.id then return end end
-	elseif #(village.resource_areas or {}) >= 8 then return end
+		for _,job in ipairs(village.jobs or {}) do
+			if job.area_id==previous.id then
+				diagnostic("existing_forage_job", "area=" .. previous.id)
+				return
+			end
+		end
+	elseif #(village.resource_areas or {}) >= (api.MAX_RESOURCE_AREAS or 32) then
+		diagnostic("resource_area_limit", tostring(#village.resource_areas))
+		return
+	end
 	local now = core.get_us_time()/1000000
 	if now < (next_scan[id] or 0) then return end
 	next_scan[id] = now + 15
 	local p = village.meeting
 	local origin = api.find_standing(village.stockpile,actor)
-	if not origin then return end
+	if not origin then
+		diagnostic("no_stockpile_standing_position")
+		return
+	end
 	local cursor=village.forage_scan_cursor
 	if type(cursor)~="number" or cursor%1~=0 or cursor<1 or
 			cursor>#scan_offsets*#scan_offsets then cursor=1 end
@@ -108,7 +149,7 @@ function api.plan_auto_forage(id)
 		local drop = node and foods[node.name]
 		local def = node and core.registered_nodes[node.name]
 		if drop ~= candidate.drop or not def or type(def.on_dig) ~= "function" or
-				not api.inside_village(village,pos) or core.is_protected(pos,actor) or
+				not forage_reachable(village,pos) or core.is_protected(pos,actor) or
 				core.is_protected(pos,"") then return false end
 		local a=core.get_node_or_nil(stand)
 		local b=core.get_node_or_nil({x=stand.x,y=stand.y-1,z=stand.z})
@@ -116,7 +157,7 @@ function api.plan_auto_forage(id)
 		local bd=b and core.registered_nodes[b.name]
 		return a and a.name=="air" and c and c.name=="air" and bd and bd.walkable and
 			api.is_stable_build_support(b,bd,{x=stand.x,y=stand.y-1,z=stand.z}) and
-			api.inside_village(village,stand) and not core.is_protected(stand,actor) and
+			forage_reachable(village,stand) and not core.is_protected(stand,actor) and
 			not core.is_protected(stand,"")
 	end
 	local function commit_candidate(candidate)
@@ -206,7 +247,7 @@ function api.plan_auto_forage(id)
 		local node=core.get_node_or_nil(pos)
 		local drop=node and foods[node.name]
 		local def=node and core.registered_nodes[node.name]
-		if drop and def and type(def.on_dig)=="function" and api.inside_village(village,pos) and
+		if drop and def and type(def.on_dig)=="function" and forage_reachable(village,pos) and
 				not core.is_protected(pos,actor) and not core.is_protected(pos,"") then
 			for _,d in ipairs({{1,0},{-1,0},{0,1},{0,-1}}) do
 				local stand={x=pos.x+d[1],y=pos.y,z=pos.z+d[2]}
@@ -216,22 +257,36 @@ function api.plan_auto_forage(id)
 				local bd=b and core.registered_nodes[b.name]
 				if a and a.name=="air" and c and c.name=="air" and bd and bd.walkable and
 						api.is_stable_build_support(b,bd,{x=stand.x,y=stand.y-1,z=stand.z}) and
-						api.inside_village(village,stand) and not core.is_protected(stand,actor) and
-					not core.is_protected(stand,"") then
+						forage_reachable(village,stand) and not core.is_protected(stand,actor) and
+						not core.is_protected(stand,"") then
 					local candidate = {pos=pos, drop=drop, stand=stand}
 					if not can_check_path then
 						local _, result = commit_candidate(candidate)
+						diagnostic(result and "site_registered" or "candidate_rejected",
+							"node=" .. tostring(pos.x) .. "," .. tostring(pos.y) .. "," ..
+							tostring(pos.z) .. " drop=" .. drop)
 						return result
 					end
 					path_candidates[#path_candidates + 1] = candidate
 					if not can_batch_paths or #path_candidates >= 16 then
 						local stop, result = resolve_path_candidates()
-						if stop then return result end
+						if stop then
+							diagnostic(result and "site_registered" or "candidate_rejected",
+								"matches=" .. tostring(#matches))
+							return result
+						end
 					end
 				end
 			end
 		end
 	end
 	local stop, result = resolve_path_candidates()
-	if stop then return result end
+	if stop then
+		diagnostic(result and "site_registered" or "candidate_rejected",
+			"matches=" .. tostring(#matches))
+		return result
+	end
+	diagnostic("no_reachable_food", "matches=" .. tostring(#matches) ..
+		" route_candidates=" .. tostring(#path_candidates) ..
+		" food_nodes=" .. tostring(#names) .. " names=" .. table.concat(names, ","))
 end

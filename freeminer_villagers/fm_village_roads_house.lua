@@ -3,8 +3,10 @@ return function(api, helpers)
 local same_area = helpers.same_area
 local request_road_stock = helpers.request_road_stock
 local release_pending_house_plot = helpers.release_pending_house_plot
+local find_road_link = helpers.find_road_link
 local ROAD_ITEM = helpers.ROAD_ITEM
 local STAIR_ITEM = helpers.STAIR_ITEM
+local COBBLE_ITEM = "default:cobble"
 
 function api.find_house_road_link(village, house_origin, actor)
 	if not api._position(house_origin) then return nil, "invalid house link" end
@@ -34,25 +36,51 @@ function api.start_house_road_link(village_id, house_template, house_origin, act
 	local link, err = api.find_house_road_link(village, house_origin, actor)
 	if not link then return nil, err end
 	if not link.template then return nil, "road link template unavailable" end
-	if #(village.resource_areas or {}) >= 8 then return nil, "resource area limit reached" end
+	if #(village.resource_areas or {}) >= (api.MAX_RESOURCE_AREAS or 32) then return nil, "resource area limit reached" end
 	local stacks = api.get_stockpile(village_id, actor)
-	local stock = {[ROAD_ITEM] = 0, [STAIR_ITEM] = 0}
+	local stock = {[ROAD_ITEM] = 0, [STAIR_ITEM] = 0, [COBBLE_ITEM] = 0}
 	for _, value in ipairs(stacks or {}) do
 		local stack = ItemStack(value)
 		local name = stack:get_name()
 		if stock[name] ~= nil then stock[name] = stock[name] + stack:get_count() end
 	end
 	local template, item, rotation, road_param2 = link.template, ROAD_ITEM, link.rotation, 0
+	local template_definition = link.template_definition
 	if link.stair_template and stock[STAIR_ITEM] >= #link.cells then
 		template, item, rotation, road_param2 = link.stair_template, STAIR_ITEM, 0,
 			link.stair_param2
+	elseif stock[ROAD_ITEM] < #link.cells and api.create_flexible_road_template then
+		local template_error, road_item
+		template, template_definition, road_item, template_error =
+			api.create_flexible_road_template(link, stock)
+		if template then
+			item, rotation, road_param2 = road_item, 0, 0
+		else
+			if template_error and not template_error:find("insufficient", 1, true) then
+				return nil, template_error
+			end
+			request_road_stock(village, link.stair_template and STAIR_ITEM or ROAD_ITEM,
+				#link.cells)
+			request_road_stock(village, COBBLE_ITEM, #link.cells)
+			return nil, "insufficient gravel or matching stairs for road link"
+		end
 	elseif stock[ROAD_ITEM] < #link.cells then
 		request_road_stock(village, link.stair_template and STAIR_ITEM or ROAD_ITEM,
 			#link.cells)
+		request_road_stock(village, COBBLE_ITEM, #link.cells)
 		return nil, "insufficient gravel or matching stairs for road link"
 	end
 	local project_id = tostring(village.next_project or 1)
-	local job_id = api.add_build_project(village_id, template,
+	local road_surfaces
+	if type(template) == "string" and template:match("^road_flexible_") and template_definition then
+		road_surfaces = {}
+		for index, cell in ipairs(link.cells) do
+			local expected = template_definition.steps[index].node
+			road_surfaces[cell.x..":"..cell.y..":"..cell.z] = {
+				name=expected.name,param2=expected.param2 or 0}
+		end
+	end
+	local job_id, project_error = api.add_build_project(village_id, template,
 		link.origin, actor, rotation, function(record, created_project_id)
 			local current = record.pending_house_plot
 			local still_clearance = replace_clearance and current and
@@ -67,13 +95,14 @@ function api.start_house_road_link(village_id, house_template, house_origin, act
 			project_id = created_project_id, cells = api._copy(link.cells),
 			entrance = api._copy(link.entrance), source_road = api._copy(link.source_road),
 			area = api._copy(link.area), road_item = item, road_param2 = road_param2,
+			road_surfaces = road_surfaces,
 			sector_id = sector and sector.id,
 			for_existing_residents = replace_clearance and
 				current.for_existing_residents or nil,
 		}
 		return true
-	end, nil, link.template_definition)
-	if not job_id then return nil, "road link project could not start" end
+	end, nil, template_definition)
+	if not job_id then return nil, project_error or "road link project could not start" end
 	return job_id
 end
 
@@ -99,8 +128,11 @@ function api.advance_house_road_link(village_id)
 	end
 	for _, cell in ipairs(pending.cells or {}) do
 		local node = api.is_safe_node_position(cell) and core.get_node_or_nil(cell)
-		if not node or node.name ~= (pending.road_item or ROAD_ITEM) or
-				(node.param2 or 0) ~= (pending.road_param2 or 0) or
+		local expected = pending.road_surfaces and
+			pending.road_surfaces[cell.x..":"..cell.y..":"..cell.z] or
+			{name=pending.road_item or ROAD_ITEM,param2=pending.road_param2 or 0}
+		if not node or node.name ~= expected.name or
+				(node.param2 or 0) ~= (expected.param2 or 0) or
 				core.is_protected(cell, pending.actor) or core.is_protected(cell, "") then
 			return release_pending_house_plot(village,
 					"completed road link changed; plot reservation released")
@@ -122,7 +154,7 @@ function api.advance_house_road_link(village_id)
 		end
 	end
 	if not area_found then
-		if #areas >= 8 then return nil, "resource area limit reached" end
+		if #areas >= (api.MAX_RESOURCE_AREAS or 32) then return nil, "resource area limit reached" end
 		areas[#areas + 1] = api._copy(pending.area)
 	end
 	if not area_found or area_mismatch then
@@ -156,6 +188,10 @@ function api.advance_house_road_link(village_id)
 	if sector then
 		sector.road_ready = true
 		sector.road_project_id = pending.project_id
+		sector.road_cells = api._copy(pending.cells)
+		sector.road_surfaces = api._copy(pending.road_surfaces)
+		sector.road_entrance = api._copy(pending.entrance)
+		sector.actor = api._copy(pending.actor)
 	end
 	if not api._save(village) then
 		return nil, "completed road readiness could not be saved"

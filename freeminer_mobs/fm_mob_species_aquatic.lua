@@ -39,10 +39,7 @@ return function(core, common_properties, fish_food_nodes, fish_food_regrowth,
 				spawn_max_temperature = spawn_max_temperature or 45,
 				water_cold_below = water_cold_below, water_cold_damage_rate = 0.1,
 				water_hot_above = water_hot_above, water_hot_damage_rate = 0.1,
-				on_death = function(self)
-					local pos = self.object:get_pos()
-					if pos then core.add_item(pos, "freeminer_mobs:raw_fish") end
-				end,
+				death_drops = {"freeminer_mobs:raw_fish"},
 			})
 		end
 
@@ -118,15 +115,7 @@ return function(core, common_properties, fish_food_nodes, fish_food_regrowth,
 			hunt_reach = 1.5, hunt_damage = 3, hunt_interval = 2, hunt_duration = 20,
 			hunt_leash = 24,
 			hunt_players = core.settings:get_bool("fm_shark_hunt_players", false),
-			can_hunt_player = function(self, object)
-				local pos = object and object:get_pos()
-				if not pos then return false end
-				local node = core.get_node_or_nil(pos)
-				local def = node and core.registered_nodes[node.name]
-				return def ~= nil and node.name ~= "ignore" and not def.walkable and
-						(def.liquidtype or "none") ~= "none" and
-						(def.groups and (def.groups.water or 0) > 0)
-			end,
+			hunt_player_habitat = "water",
 			spawn_min_temperature = 0, spawn_max_temperature = 100,
 		})
 

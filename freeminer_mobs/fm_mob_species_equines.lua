@@ -1,5 +1,5 @@
 -- Native horse profile used for best-effort legacy horse conversion.
-return function(core, feed_from_player, common_properties, grazer_food_items,
+return function(core, common_properties, grazer_food_items,
 		cow_food_nodes, cow_food_top_only, cow_food_regrowth)
 	core.register_native_mob("freeminer:horse", {
 		initial_properties = common_properties({
@@ -55,8 +55,6 @@ return function(core, feed_from_player, common_properties, grazer_food_items,
 		animation_run_start = 75,
 		animation_run_end = 100,
 		animation_run_fps = 45,
-		on_rightclick = function(self, clicker)
-			feed_from_player(self, clicker)
-		end,
+		feed_on_rightclick = true,
 	})
 end

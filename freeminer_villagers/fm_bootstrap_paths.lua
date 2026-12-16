@@ -35,7 +35,7 @@ local function register_road(village, project)
 	local found = false
 	for _, area in ipairs(areas) do if area.id == "bootstrap_road" then found = true; break end end
 	if not found then
-		if #areas >= 8 then return false end
+        if #areas >= (api.MAX_RESOURCE_AREAS or 32) then return false end
 		areas[#areas+1] = {id="bootstrap_road",kind="road",actor=actor,
 			min={x=origin.x,y=origin.y+1,z=origin.z},
 			max={x=origin.x+3,y=origin.y+2,z=origin.z}}
@@ -61,9 +61,32 @@ end
 
 function api.plan_bootstrap_paths(id)
 	local village = api._load(id)
-	if not village or not village.stockpile_start or village.alarm or
+	if not village or village.alarm or
 			type(village.setup_actor) ~= "string" then return end
 	local path = project_for(village, "starter_path")
+	-- Register an already completed starter road before deferring optional path
+	-- work. A house grade or service-path plan may itself need this road as its
+	-- reachable anchor; waiting for those plans first deadlocks both chains.
+	if path and path.complete then
+		local registered, register_error = register_road(village, path)
+		if not registered then return nil, register_error or "starter road registration failed" end
+		village = api._load(id)
+		if not village then return nil, "village disappeared after road registration" end
+		path = project_for(village, "starter_path")
+	end
+	if village.pending_house_plot or village.grade_plan or village.bootstrap_clearance or
+			village.room_extension then
+		return
+	end
+	-- A pending resource service path has already committed the village to a
+	-- specific access route and its material budget. Do not start the optional
+	-- starter road in parallel and spend gravel that the field or quarry link
+	-- needs to finish.
+	for _, path in pairs(village.service_paths or {}) do
+		if type(path) == "table" and not path.ready and not path.blocked then
+			return
+		end
+	end
 	if not path then
 		local p = village.meeting
 		return try_project(village, "starter_path", {
@@ -71,7 +94,7 @@ function api.plan_bootstrap_paths(id)
 			{x=p.x-4,y=p.y,z=p.z-2}, {x=p.x+1,y=p.y,z=p.z+2},
 		})
 	end
-	if not path.complete or not register_road(village, path) then return end
+	if not path.complete then return end
 	village = api._load(id)
 	if project_for(village, "starter_lighting") then return end
 	local p = path.origin

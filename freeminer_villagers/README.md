@@ -78,6 +78,13 @@ adapters.
   route, and at most 16 other village records are checked; another village's
   configured boundary is authoritative.
 - Automatic sector search is enabled by `fm_village_auto_sectors` (default
+  `true`). Each admitted sector also gets a durable `sector:<id>` goal coordinating
+  a shared road, four house slots and recruitment population. Project admission
+  records sector/slot ownership atomically. Road and habitable-bed witnesses are
+  rechecked live, so damaged access invalidates dependent goal results rather than
+  creating duplicate work. `/village_goal <village> [sector-id] [page]` inspects
+  phases, receipts and blockers; `/village_goal <village> - [page]` lists goals.
+- Automatic sector search is enabled by `fm_village_auto_sectors` (default
   `true`). The village planner checks up to four deterministic neighboring
   candidates per pass around a loaded village with a setup actor, and persists
   its scan cursor. A successful candidate still goes through the same admission
@@ -159,6 +166,17 @@ adapters.
   supported roadside torch at a time from real stockpile inventory. Broken
   registered fixtures use the ordinary repair pipeline and remain classified as
   lighting work while waiting, preventing duplicate maintenance placements.
+- Flexible registered material policies can substitute ordinary, safe,
+  placeable regular-cube blocks by exact item or item group. Starter houses and
+  attached rooms support masonry/wood-group alternatives, including mixed
+  palettes. Once admitted, each project saves its resolved per-cell materials;
+  repairs and reloads never re-substitute them. Native bounded terrain proposals
+  compare foundation levels and can fill up to three nodes with 16 total edits,
+  while a wider deterministic site scan moves unsuitable houses. Every native
+  proposal is revalidated by the existing Lua protection, support and approach
+  gates. House roads can likewise mix regular-cube stone/gravel alternatives and
+  verify their exact per-cell expected surfaces. See
+  [Flexible village construction](../../../doc/fm_village_building.md).
 - Civilian shelter, guard interception, ordinary punch attacks, line-of-sight
   and leash checks, cooldowns and job resumption after a quiet period. Idle
   guards rotate through at most six meeting, entrance or field-side patrol
@@ -583,6 +601,10 @@ lua mods/freeminer/freeminer_villagers/tests/test_field_expansion.lua
 lua mods/freeminer/freeminer_villagers/tests/test_guard_patrol.lua
 lua mods/freeminer/freeminer_villagers/tests/test_lighting.lua
 lua mods/freeminer/freeminer_villagers/tests/test_grade_safety.lua
+lua mods/freeminer/freeminer_villagers/tests/test_flexible_build.lua
+lua mods/freeminer/freeminer_villagers/tests/test_flexible_sites.lua
+lua mods/freeminer/freeminer_villagers/tests/test_goal_house_target.lua
+lua mods/freeminer/freeminer_villagers/tests/test_sector_goals.lua
 lua mods/freeminer/freeminer_villagers/tests/test_auto_village.lua
 ```
 

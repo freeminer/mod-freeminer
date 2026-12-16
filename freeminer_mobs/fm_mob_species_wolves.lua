@@ -1,6 +1,6 @@
 -- Wolves and their cold-climate variant.
 return function(core, mob_texture, common_properties, wolf_food_items,
-		wolf_lua_prey, feed_from_player, classify_lua_mob)
+		wolf_lua_prey)
 -- Wolves hunt and retaliate only at night, return to their home by day, and
 -- use a low-density natural rule with a bounded regional population.
 core.register_native_mob("freeminer:wolf", {
@@ -56,16 +56,8 @@ core.register_native_mob("freeminer:wolf", {
 		"freeminer:snow_hare", "freeminer:dune_hare",
 		"freeminer:cliff_goat"},
 	hunt_lua_entities = wolf_lua_prey,
-	can_hunt_lua = function(self, object, entity)
-		local classification = entity and classify_lua_mob(entity.name, entity)
-		return classification ~= nil and classification.is_framework_animal and
-				entity.tamed ~= true and
-				(entity.owner == nil or entity.owner == "") or false
-	end,
 	hunt_players = core.settings:get_bool("fm_wolf_hunt_players", false),
-	can_hunt_player = function(self, object)
-		return true
-	end,
+	hunt_player_habitat = "any",
 	hunt_radius = 12,
 	hunt_reach = 1.5,
 	hunt_damage = 3,
@@ -100,9 +92,7 @@ core.register_native_mob("freeminer:wolf", {
 	knockback_enabled = true,
 	knockback_scale = 1,
 	wander = true,
-	on_rightclick = function(self, clicker)
-		feed_from_player(self, clicker)
-	end,
+	feed_on_rightclick = true,
 })
 
 -- Reuse wolf behavior while limiting this cold-climate variant to snowy regions.

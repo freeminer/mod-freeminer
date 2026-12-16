@@ -6,13 +6,20 @@ ItemStack = function(value)
 		get_count=function() return tonumber(count) or (name and 1 or 0) end,
 		is_empty=function() return not name end}
 end
-core = {get_modpath=function() return "default" end, registered_items={}}
+core = {get_modpath=function(name)
+	return name=="freeminer_villagers" and "mods/freeminer/freeminer_villagers" or "default"
+end, registered_items={}}
 freeminer_villagers = {
 	register_job_handler=function() end,
 	_load=function() return {setup_actor="v"} end,
 	get_stock_shortages=function() return {} end,
 	get_build_bill=function() return {{actor="v",["default:stone"]=2}} end,
 	get_stockpile=function() return stock end,
+	find_unreserved_stockpile_slot=function(_,_,name)
+		for index,value in ipairs(stock) do
+			if ItemStack(value):get_name()==name then return index,value end
+		end
+	end,
 	get_stockpile_slot_locks=function() return {} end,
 	queue_default_cooking_recipe=function(_, input, output)
 		requested={input,output}; return 7

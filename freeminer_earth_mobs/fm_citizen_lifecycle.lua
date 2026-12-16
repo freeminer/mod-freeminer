@@ -157,42 +157,28 @@ local wildlife_species = {
 	"freeminer:reed_bird", "freeminer:gull", "freeminer:reed_fish",
 	"freeminer:clownfish",
 }
-core.register_on_mods_loaded(function()
-	for _, species in ipairs(wildlife_species) do
-		local definition = core.registered_native_mobs and
-			core.registered_native_mobs[species]
-		if definition then
-			local previous_deactivate = definition.on_deactivate
-			local warning_logged = false
-			definition.on_deactivate = function(self, removal)
-				if removal and self.object and
-						type(self.object.get_guid) == "function" then
-					local guid_ok, guid = pcall(self.object.get_guid, self.object)
-					if guid_ok and type(guid) == "string" and
-							#guid > 0 and #guid <= 128 then
-						local guid_key = "wildlife_guid:" .. guid
-						local marker_key = read_spawn_record(guid_key)
-						if type(marker_key) == "string" and
-								#marker_key <= 512 and
-								marker_key:match("^wildlife:[%w_]+:") and
-								not marker_key:find("[%c]") and
-								read_spawn_record(marker_key) == "active:" .. guid then
-							local now = math.floor(core.get_gametime and
-								core.get_gametime() or os.time())
-							if write_spawn_record(marker_key,
-									"missing:" .. tostring(now)) then
-								write_spawn_record(guid_key, "")
-							elseif not warning_logged then
-								warning_logged = true
-								core.log("warning", "[freeminer_earth_mobs] could not " ..
-									"retire removed wildlife marker for " .. species)
-							end
-						end
-					end
-				end
-				if previous_deactivate then previous_deactivate(self, removal) end
-			end
-		end
+local wildlife_species_set = {}
+for _, species in ipairs(wildlife_species) do wildlife_species_set[species] = true end
+local wildlife_removal_warning_logged = {}
+core.register_on_native_mob_deactivate(function(_, species, guid, removal)
+	if not removal or not wildlife_species_set[species] or type(guid) ~= "string" or
+			#guid == 0 or #guid > 128 then
+		return
+	end
+	local guid_key = "wildlife_guid:" .. guid
+	local marker_key = read_spawn_record(guid_key)
+	if type(marker_key) ~= "string" or #marker_key > 512 or
+			not marker_key:match("^wildlife:[%w_]+:") or marker_key:find("[%c]") or
+			read_spawn_record(marker_key) ~= "active:" .. guid then
+		return
+	end
+	local now = math.floor(core.get_gametime and core.get_gametime() or os.time())
+	if write_spawn_record(marker_key, "missing:" .. tostring(now)) then
+		write_spawn_record(guid_key, "")
+	elseif not wildlife_removal_warning_logged[species] then
+		wildlife_removal_warning_logged[species] = true
+		core.log("warning", "[freeminer_earth_mobs] could not retire removed wildlife " ..
+				"marker for " .. species)
 	end
 end)
 

@@ -1,9 +1,9 @@
 -- Natural spawning scheduler and its rolling runtime counters.
 return function(core, deps)
 	local state = deps.state
-	local recent_state = deps.recent_state
 	local get_us_time = core.get_us_time or function() return 0 end
-	core.register_globalstep(function(dtime)
+	local periodic = type(core.register_native_periodic_step) == "function"
+	local function run_cycle(dtime)
 	if #deps.spawn_rules == 0 or not deps.natural_spawning_enabled() then
 		return
 	end
@@ -13,19 +13,16 @@ return function(core, deps)
 	if not deps.spawn_storage.ensure_markers_loaded(now) then return end
 	deps.spawn_storage.prune_markers(now)
 	if not deps.spawn_storage.markers_loaded() then return end
-	state.elapsed = state.elapsed + math.min(dtime, 1)
-	if state.elapsed < 10 then
-		return
+	if not periodic then
+		state.elapsed = state.elapsed + math.min(dtime, 1)
+		if state.elapsed < 10 then return end
+		state.elapsed = state.elapsed % 10
+	else
+		state.elapsed = 0
 	end
-	state.elapsed = state.elapsed % 10
 	state.cycle = state.cycle + 1
 	deps.spawn_storage.prune_cooldowns(now)
-	for key, expires in pairs(recent_state.blocks) do
-		if expires < state.cycle then
-			recent_state.blocks[key] = nil
-			recent_state.count = math.max(0, recent_state.count - 1)
-		end
-	end
+	deps.prune_recent_spawn_blocks(state.cycle)
 	local player_positions = {}
 	for _, player in ipairs(core.get_connected_players()) do
 		local pos = player:get_pos()
@@ -48,8 +45,13 @@ return function(core, deps)
 	local block_limit = math.min(1024, math.max(128, attempt_budget * 64))
 	local probe_budget = {used=0, limit=probe_limit, block_checks=0,
 		block_limit=block_limit}
-	local seen_blocks = {}
 	local climate_cache = {}
+	if type(core.native_mob_spawn_climate_context) == "function" then
+		local ok, context = pcall(core.native_mob_spawn_climate_context)
+		if ok and type(context) == "userdata" then
+			climate_cache = context
+		end
+	end
 	local cycle_started_us = get_us_time()
 	local evaluation_time_us = 0
 	for _ = 1, attempt_budget do
@@ -59,14 +61,16 @@ return function(core, deps)
 		local name, rule = deps.choose_rule()
 		if name then
 			local block, block_player_pos, reservation_block = deps.next_spawn_block(
-				player_pos, seen_blocks, name, probe_budget, state.cycle,
+				player_pos, name, probe_budget, state.cycle,
 				player_positions, rule)
 			if block_player_pos then player_pos = block_player_pos end
 			if not deps.spawn_storage.markers_loaded() then break end
 			local spawned_group, desired_group = 0, 0
 			local marker_started = false
-			reason = probe_budget.block_budget_exhausted and
-				"block_scan_budget" or "no_candidate_block"
+			reason = probe_budget.native_unavailable and
+				"native_block_scan_unavailable" or
+				(probe_budget.block_budget_exhausted and
+					"block_scan_budget" or "no_candidate_block")
 			if block then
 				reservation_block = reservation_block or block
 				if not deps.spawn_storage.begin_marker(
@@ -101,7 +105,7 @@ return function(core, deps)
 									deps.spawn_storage.forget_marker_position(
 										name, reservation_block, position)
 								end
-							end)
+								end)
 						evaluation_time_us = evaluation_time_us +
 							(get_us_time() - evaluation_started_us)
 						if not success then
@@ -177,7 +181,8 @@ return function(core, deps)
 		state.attempts = state.attempts + 1
 		if not deps.spawn_storage.markers_loaded() then break end
 		if population_detail and population_detail:find("world_active=", 1, true) then break end
-		if reason == "cycle_probe_budget" or probe_budget.block_budget_exhausted then break end
+		if reason == "cycle_probe_budget" or probe_budget.block_budget_exhausted or
+				probe_budget.native_unavailable then break end
 	end
 	state.cycle_time_ms = (get_us_time() - cycle_started_us) / 1000
 	state.cycle_time_max_ms = math.max(state.cycle_time_max_ms, state.cycle_time_ms)
@@ -194,7 +199,11 @@ return function(core, deps)
 	if probe_budget.block_budget_exhausted and state.block_budget_exhaustions < 2147483647 then
 		state.block_budget_exhaustions = state.block_budget_exhaustions + 1
 	end
-end)
+	end
+	if periodic then
+		periodic = core.register_native_periodic_step(10, run_cycle, 1) == true
+	end
+	if not periodic then core.register_globalstep(run_cycle) end
 
 	return {
 		state = state,

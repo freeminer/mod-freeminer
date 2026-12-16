@@ -1,5 +1,5 @@
 -- Mob species registration module.
-return function(core, feed_from_player, common_properties, grazer_food_items, cow_food_nodes, cow_food_top_only, cow_food_regrowth)
+return function(core, common_properties, grazer_food_items, cow_food_nodes, cow_food_top_only, cow_food_regrowth)
 	-- A rocky-gully grazer reuses the rat's bounded den search and short-range
 	-- foraging, but responds only to configured predators and human approach.
 	local rock_hyrax = table.copy(core.registered_native_mobs["freeminer:rat"])
@@ -51,15 +51,8 @@ return function(core, feed_from_player, common_properties, grazer_food_items, co
 	rock_hyrax.brain_model = ""
 	rock_hyrax.brain_inherit = false
 	rock_hyrax.brain_mutation_chance = 0
-	rock_hyrax.on_rightclick = function(self, clicker)
-		if feed_from_player(self, clicker) then
-			return
-		end
-		if clicker and clicker:is_player() then
-			core.chat_send_player(clicker:get_player_name(),
-					"The rock hyrax retreats toward its shelter.")
-		end
-	end
+	rock_hyrax.feed_on_rightclick = true
+	rock_hyrax.rightclick_message = "The rock hyrax retreats toward its shelter."
 	core.register_native_mob("freeminer:rock_hyrax", rock_hyrax)
 
 	core.register_native_mob("freeminer:cow", {
@@ -136,19 +129,11 @@ return function(core, feed_from_player, common_properties, grazer_food_items, co
 				},
 		knockback_enabled = true, knockback_scale = 1.2, flee_players = true,
 		flee_species = {"freeminer:wolf", "freeminer:snow_wolf"}, flee_radius = 4,
-		on_alarm = function(self) local pos = self.object and self.object
-				: get_pos() if pos then core.sound_play("fm_mob_cow_alarm",
-						  {
-								  pos = pos,
-								  gain = 0.35,
-								  max_hear_distance = 20,
-						  },
-						  true) end end,
+		alarm_sound = "fm_mob_cow_alarm",
 		weight = 8, wander = true, growth_seconds = 1200, growth_initial_scale = 0.5,
 		parent_follow_distance = 4,
-		on_rightclick = function(self, clicker) feed_from_player(self, clicker) end,
-		on_death = function(self) local pos = self.object
-				: get_pos() if pos then core.add_item(pos, "freeminer_mobs:raw_beef") end end,
+		feed_on_rightclick = true,
+		death_drops = {"freeminer_mobs:raw_beef"},
 	})
 
 	-- Savanna grazers share cow behavior while using dry-country forage and habitat.

@@ -8,7 +8,11 @@ local function copy(t)
 	if type(t) ~= "table" then return t end
 	local c = {}; for k,v in pairs(t) do c[k]=copy(v) end; return c
 end
-core = {}
+core = {
+	get_modpath=function() return "mods/freeminer/freeminer_villagers" end,
+	registered_nodes={},
+	get_item_group=function() return 0 end,
+}
 freeminer_villagers = {
 	_copy=copy, _load=function() return village end,
 	_save=function() saved=saved+1; return true end,

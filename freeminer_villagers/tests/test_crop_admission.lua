@@ -55,7 +55,8 @@ local api={
 	end,
 }
 freeminer_villagers=api
-core={get_modpath=function() return "tests/default" end,register_on_mods_loaded=function() end,
+core={get_modpath=function() return "mods/freeminer/freeminer_villagers" end,
+	register_on_mods_loaded=function() end,
 	get_node_or_nil=function(p) return {name=p.y==0 and "farming:soil_wet" or "farming:wheat_8",param2=0} end,
 }
 dofile("mods/freeminer/freeminer_villagers/fm_default_production.lua")
@@ -70,4 +71,60 @@ local job=assert(api.queue_wheat_harvest("town","crops",{x=1,y=0,z=1},true))
 assert(job.id=="harvest" and job.managed_adapter=="wheat" and job.sapling_name=="farming:seed_wheat")
 assert(job.work_pos.x==1 and job.work_pos.y==1 and job.work_pos.z==1)
 assert(seed_checks==1 and #village.jobs==1)
+
+-- Bootstrap field clearance jobs retain the supporting soil in the village
+-- plan rather than copying it to job.field_soil. The managed adapter must use
+-- that saved coordinate so a natural dirt cover can actually be removed.
+local soil={x=4,y=0,z=0}
+local cover={x=4,y=1,z=0}
+local clearance={id="field_clear",kind="field_clearance",actor="alice",
+	min=cover,max=cover}
+local flora_job={id="clear_dirt",kind="gather",area_id="field_clear",
+	work_pos=cover,target={x=5,y=1,z=0},expected={name="default:dirt",param2=0},
+	actor="alice",managed_adapter="field_flora"}
+village.resource_areas={clearance}
+village.bootstrap_field_clearance={area_id="field_clear",soil=soil,
+	cover="default:dirt"}
+village.jobs={flora_job}
+village.residents={worker={inventory={}}}
+api.get_resident_carry=function() return {stack="",transfer=nil} end
+api.resident_inventory_deliverable_count=function() return 0 end
+api.resident_inventory_pending_delivery_count=function() return 0 end
+api.resident_inventory_has_free_slot=function() return true end
+api.check_gather_job=function() return flora_job end
+api.area_for=function(current,id)
+	for _,area in ipairs(current.resource_areas or {}) do
+		if area.id==id then return area end
+	end
+end
+api.in_approved_area=function() return clearance end
+api.is_safe_node_position=function() return true end
+api.inside_village=function() return true end
+api.near=function(a,b,radius)
+	local dx,dy,dz=a.x-b.x,a.y-b.y,a.z-b.z
+	return dx*dx+dy*dy+dz*dz<=(radius or 0)^2
+end
+api.is_bootstrap_clearable=function(node) return node.name=="default:dirt" end
+api.worker_dig_tool=function() return {available=true,time=1,source="wielded"} end
+api.line_to_node_clear=function() return false end
+core.registered_nodes={ ["default:dirt"]={walkable=true} }
+core.get_node_or_nil=function(pos)
+	return {name=pos.y==0 and "farming:soil_wet" or
+		pos.y==1 and "default:dirt" or "air",param2=0}
+end
+core.get_item_group=function(name,group)
+	return name=="farming:soil_wet" and group=="soil" and 1 or 0
+end
+core.is_protected=function() return false end
+core.get_us_time=function() return 1000000 end
+core.log=function() end
+local object={get_pos=function() return {x=5,y=1,z=0} end,
+	get_wielded_item=function()
+		return {is_empty=function() return true end,
+			to_string=function() return "default:pick_wood" end}
+	end}
+local cleared=api.perform_managed_harvest(flora_job,object,"town","worker",
+	{job_id="clear_dirt",token=1})
+assert(cleared=="wait",
+	"bootstrap field dirt should pass managed validation before its dig timer starts")
 print("crop boundary and valid harvest admission checks passed")

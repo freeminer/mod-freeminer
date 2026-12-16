@@ -94,7 +94,8 @@ function api.recover_unleased_job_assignments(village, active)
 					job.kind == "plant_wheat" or job.kind == "plant_crop"
 				local planting_seed = job.kind == "replant" and job.sapling or
 					job.kind == "plant_crop" and job.seed_name or "farming:seed_wheat"
-				local stale_planting = planting_job and job.seed_before and carried == ""
+				local stale_planting = planting_job and job.plant_phase ~= "committed" and
+					job.seed_before and carried == ""
 				local planted = false
 				if stale_planting and job.work_pos and planting_seed then
 					local seed_mod, plant_name = planting_seed:match("^([%w_-]+):seed_([%w_-]+)$")

@@ -1,5 +1,5 @@
 -- Run from the repository root with lua.
-local village = {id="v",stockpile_start=true,setup_actor="village",meeting={x=0,y=1,z=0},
+local village = {id="v",stockpile_start=false,setup_actor="village",meeting={x=0,y=1,z=0},
 	resource_areas={},projects={}}
 local admitted = 0
 core = {
@@ -21,6 +21,16 @@ freeminer_villagers = {
 }
 dofile("mods/freeminer/freeminer_villagers/fm_bootstrap_paths.lua")
 local plan = freeminer_villagers.plan_bootstrap_paths
+village.pending_house_plot = {template="starter_house"}
+plan("v")
+assert(admitted == 0 and not village.projects.starter_path,
+	"bootstrap road must wait while a house plot depends on a surveyed approach")
+village.pending_house_plot = nil
+village.service_paths = {field={project_id="9",ready=false,blocked=false}}
+plan("v")
+assert(admitted == 0 and not village.projects.starter_path,
+	"bootstrap road must wait while a resource service path owns the material budget")
+village.service_paths = {}
 plan("v")
 assert(admitted == 1 and village.projects.starter_path)
 plan("v")
@@ -32,9 +42,22 @@ village.projects.starter_path = nil
 plan("v")
 local road = assert(village.projects.starter_path)
 assert(admitted == 2 and not road.complete)
--- Lighting still waits for this road to be finished and registered.
+-- A completed road must register even when a pending house needs to claim it
+-- as its access anchor. The pending plan still blocks optional lighting work.
 road.complete = true
 village.projects.bootstrap_furnace = nil
+village.pending_house_plot = {template="starter_house"}
+plan("v")
+assert(admitted == 2 and #village.resource_areas == 1 and
+	village.resource_areas[1].kind == "road" and not village.projects.starter_lighting,
+	"completed starter road must register before a house grade can finish")
+village.pending_house_plot = nil
+village.service_paths = {field={project_id="9",ready=false,blocked=false}}
+plan("v")
+assert(admitted == 2 and #village.resource_areas == 1 and
+	not village.projects.starter_lighting,
+	"pending resource routes may defer lighting but must retain the registered road")
+village.service_paths = {}
 plan("v")
 assert(admitted == 3 and village.projects.starter_lighting)
 assert(#village.resource_areas == 1 and village.resource_areas[1].kind == "road")

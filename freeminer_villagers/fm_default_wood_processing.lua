@@ -40,20 +40,76 @@ return function(api, copy, trunks, trees_for_planks, production_tools,
 				break
 			end
 		end
+		-- A plank/build bill creates demand for logs even when the stockpile has
+		-- no explicit raw-tree target. Survey registered wood areas for the tree
+		-- itself so visible timber can satisfy that production chain.
+		local survey_needed = copy(needed)
+		if lumber_needed and tree then survey_needed[tree] = true end
+		local function within_wood_work_radius(pos)
+			if api.inside_village(village, pos) then return true end
+			for _, anchor in ipairs({village.meeting, village.stockpile}) do
+				if anchor then
+					local dx, dy, dz = pos.x-anchor.x, pos.y-anchor.y, pos.z-anchor.z
+					if dx*dx+dz*dz <= 48*48 and math.abs(dy) <= 12 then return true end
+				end
+			end
+			return false
+		end
 		local function add_auto_woodlot()
 			if village.alarm or not api.find_auto_woodlot or not tree or not lumber_needed or
-					#(village.resource_areas or {}) >= 8 then return false end
+					#(village.resource_areas or {}) >= (api.MAX_RESOURCE_AREAS or 32) then return false end
 			local now = core.get_us_time() / 1000000
 			if now < (next_woodlot_search[id] or 0) then return false end
 			next_woodlot_search[id] = now + 10
 			local actor = village.setup_actor or ""
-			local candidate = api.find_auto_woodlot(village.meeting, actor, tree, true)
+			local function clear_of_construction(minp, maxp)
+				for _, project in pairs(village.projects or {}) do
+					if not project.complete and project.origin then
+						local bounds = api.get_template_bounds(project.template,
+							project.rotation or 0, project.template_definition)
+						if bounds and minp.x <= project.origin.x + bounds.max_x + 2 and
+								maxp.x >= project.origin.x + bounds.min_x - 2 and
+								minp.y <= project.origin.y + bounds.max_y and
+								maxp.y >= project.origin.y + bounds.min_y - 1 and
+								minp.z <= project.origin.z + bounds.max_z + 2 and
+								maxp.z >= project.origin.z + bounds.min_z - 2 then
+							return false
+						end
+					end
+				end
+				return true
+			end
+			-- Advance the bounded 8,192-cell survey across planner passes. A full
+			-- 48-node radius is intentionally split across ticks to avoid one
+			-- expensive terrain scan blocking every villager.
+			local candidate = api.find_auto_woodlot(village.meeting, actor, tree, true,
+				clear_of_construction)
 			core.log("action", "[fm_villagers] event=woodlot_survey village=" .. id ..
 				" tree=" .. tree .. " found=" .. tostring(candidate ~= nil) ..
 				" area_count=" .. #(village.resource_areas or {}))
 			if not candidate or candidate.item ~= tree or not candidate.sapling or
-					not api.inside_village(village, candidate.min) or
-					not api.inside_village(village, candidate.max) then return false end
+					not within_wood_work_radius(candidate.min) or
+					not within_wood_work_radius(candidate.max) then return false end
+			local planting_slot
+			if candidate.plant_pos then
+				planting_slot = api.find_unreserved_stockpile_slot(id, actor, candidate.sapling)
+				if not planting_slot then return false end
+			end
+			local areas = copy(village.resource_areas or {})
+			for index, area in ipairs(areas) do
+				if area.kind == "wood" and area.min.x == candidate.min.x and
+						area.max.x == candidate.max.x and area.min.z == candidate.min.z and
+						area.max.z == candidate.max.z and
+						candidate.min.y >= area.min.y and candidate.min.y <= area.max.y then
+					-- A harvested woodlot can contain a replanted sapling. Extend
+					-- its registered survey column to cover the trunk it will grow,
+					-- instead of rejecting the sapling as an overlapping resource.
+					area.min.y = math.min(area.min.y, candidate.min.y)
+					area.max.y = math.max(area.max.y, candidate.max.y)
+					if not api.set_resource_areas(id, areas) then return false end
+					return true
+				end
+			end
 			for _, area in ipairs(village.resource_areas or {}) do
 				if candidate.min.x <= area.max.x and
 						candidate.max.x >= area.min.x and candidate.min.y <= area.max.y and
@@ -62,7 +118,6 @@ return function(api, copy, trunks, trees_for_planks, production_tools,
 					return false
 				end
 			end
-			local areas = copy(village.resource_areas or {})
 			local suffix = 1
 			local area_id = "auto_woodlot"
 			while api.area_for(village, area_id) do
@@ -70,6 +125,8 @@ return function(api, copy, trunks, trees_for_planks, production_tools,
 				area_id = "auto_woodlot_" .. suffix
 			end
 			candidate.id = area_id
+			local planting_pos = candidate.plant_pos
+			candidate.plant_pos = nil
 			areas[#areas + 1] = candidate
 			if not api.set_resource_areas(id, areas) then return false end
 			local targets = copy(village.stock_targets or {})
@@ -77,16 +134,39 @@ return function(api, copy, trunks, trees_for_planks, production_tools,
 			if api.find_unreserved_stockpile_slot(id, actor, candidate.sapling) then
 				targets[candidate.sapling] = {base=2, per_resident=0}
 			end
-			if api.set_stock_targets(id, targets) then return true, area_id end
-			api.set_resource_areas(id, village.resource_areas or {})
-			return false
+			if not api.set_stock_targets(id, targets) then
+				api.set_resource_areas(id, village.resource_areas or {})
+				return false
+			end
+			if planting_pos then
+				local resident_id
+				for resident_key, resident in pairs(village.residents or {}) do
+					if resident.role == "lumberjack" and
+							(not resident_id or resident_key < resident_id) then
+						resident_id = resident_key
+					end
+				end
+				local planted, plant_error = api.queue_seed_task(id, actor,
+					planting_pos, candidate.sapling, area_id, resident_id)
+				if not planted then
+					api.set_resource_areas(id, village.resource_areas or {})
+					api.set_stock_targets(id, village.stock_targets or {})
+					core.log("action", "[fm_villagers] event=woodlot_plant_wait village=" .. id ..
+						" reason=" .. tostring(plant_error))
+					return false
+				end
+				core.log("action", "[fm_villagers] event=woodlot_plant_queued village=" .. id ..
+					" job=" .. tostring(planted) .. " resident=" .. tostring(resident_id) ..
+					" sapling=" .. candidate.sapling .. " pos=" .. core.pos_to_string(planting_pos))
+			end
+			return true, area_id
 		end
 		if not has_wood_area and add_auto_woodlot() then return true end
 		local wood_areas_empty, wood_scan_complete = true, true
 		for _,area in ipairs(village.resource_areas or {}) do
-			if area.kind=="wood" and next(needed) then
+			if area.kind=="wood" and next(survey_needed) then
 				local names={}
-				for name in pairs(needed) do
+				for name in pairs(survey_needed) do
 					names[#names+1]=name
 				end
 				table.sort(names)
@@ -144,6 +224,56 @@ return function(api, copy, trunks, trees_for_planks, production_tools,
 		if wood_areas_empty and wood_scan_complete and add_auto_woodlot() then return true end
 	end
 
+	function api.processing_conflicts_with_build(job,id)
+		if type(job)~="table" or job.kind~="process" or type(job.inputs)~="table" then
+			return false
+		end
+		local village=api._load(id)
+		if not village then return false end
+		local stock=api.get_stockpile(id,village.setup_actor or "") or {}
+		local locks=api.get_stockpile_slot_locks(id,village.setup_actor or "") or {}
+		local available={}
+		for index,value in ipairs(stock) do
+			if not locks[index] then
+				local stack=ItemStack(value)
+				if not stack:is_empty() then
+					local name=stack:get_name()
+					available[name]=(available[name] or 0)+stack:get_count()
+				end
+			end
+		end
+		for _,bill in ipairs(api.get_build_bill(id) or {}) do
+			if bill.actor==village.setup_actor then
+				for output,count in pairs(bill) do
+					if output~="actor" and output~="project" and type(count)=="number" and
+							count>0 and not api.find_unreserved_stockpile_slot(id,bill.actor,output) then
+						for _,inputs in ipairs(production_tools.recipes_for_output(output,village) or {}) do
+							local has_partial=false
+							for name,amount in pairs(inputs) do
+								if (available[name] or 0)>0 and (available[name] or 0)<amount then
+									has_partial=true
+									if (job.inputs[name] or 0)>0 then return true end
+								end
+							end
+							if has_partial then break end
+						end
+					end
+				end
+			end
+		end
+		return false
+	end
+
+	local function builder_has_material(village, id, job)
+		if not api.build_material_available then return false end
+		for resident_id in pairs(village.residents or {}) do
+			if (not job.resident or job.resident == resident_id) and
+					(not job.assigned_resident or job.assigned_resident == resident_id) and
+					api.build_material_available(job, id, resident_id) then return true end
+		end
+		return false
+	end
+
 	function api.plan_material_processing(id)
 		local village=api._load(id)
 		if not village or village.alarm then return end
@@ -164,6 +294,28 @@ return function(api, copy, trunks, trees_for_planks, production_tools,
 			end
 		end
 		local function add_target(name,count,depth,visiting,include_item,preferred_recipe)
+			if visiting[name] then return end
+			local options=production_tools.recipes_for_output(name,village)
+			local function cyclic_recipe(inputs)
+				for input_name in pairs(inputs) do
+					if visiting[input_name] then return true end
+				end
+				return false
+			end
+			-- A recipe path that immediately consumes one of its own ancestors
+			-- creates shortages for both sides of the conversion (for example,
+			-- cobble <-> cobble slabs). Do not publish that cyclic ingredient as
+			-- another job target.
+			if depth > 0 and options and #options > 0 then
+				local has_acyclic_option = false
+				for _, inputs in ipairs(options) do
+					if not cyclic_recipe(inputs) then
+						has_acyclic_option = true
+						break
+					end
+				end
+				if not has_acyclic_option then return end
+			end
 			if include_item then
 				job_targets[name]=(job_targets[name] or 0)+count
 			end
@@ -176,11 +328,11 @@ return function(api, copy, trunks, trees_for_planks, production_tools,
 					job_targets["farming:seed_cotton"] or 0,1)
 			end
 			if missing<=0 or depth>=6 or visiting[name] then return end
-			local options=production_tools.recipes_for_output(name,village)
 			if not options then return end
 			local preferred=village.building_wood
 			local selected
-			if preferred_recipe and api.find_processing_recipe(
+			if preferred_recipe and not cyclic_recipe(preferred_recipe) and
+					api.find_processing_recipe(
 					preferred_recipe,name,1) then
 				selected=preferred_recipe
 			end
@@ -190,14 +342,18 @@ return function(api, copy, trunks, trees_for_planks, production_tools,
 				for input_name in pairs(inputs) do
 					if input_name==preferred then preferred_input=true; break end
 				end
-				if (preferred_input or
+				if not cyclic_recipe(inputs) and (preferred_input or
 						name=="default:torch" or name=="stairs:stair_cobble") and
 					api.find_processing_recipe(inputs,name,1) then
 					selected=inputs
 					break
 				end
 			end
-			selected=selected or options[1]
+			if not selected then
+				for _, inputs in ipairs(options) do
+					if not cyclic_recipe(inputs) then selected=inputs; break end
+				end
+			end
 			if not selected then return end
 			visiting[name]=true
 			-- Furnace input recipes omit their fuel. Keep an accepted wood fuel in
@@ -239,6 +395,9 @@ return function(api, copy, trunks, trees_for_planks, production_tools,
 		if api.next_pickaxe_upgrade then
 			pick_upgrade,pick_recipe=api.next_pickaxe_upgrade(id)
 		end
+		local pick_needed=pick_upgrade and api.has_usable_pickaxe and
+			not api.has_usable_pickaxe(id)
+		local pick_recipe_ready=pick_needed and type(pick_recipe)=="table"
 		if pick_upgrade then
 			-- Keep the tool itself in the shortage list as well as expanding its
 			-- recipe ingredients. Without this target, the gathered ingredients can
@@ -246,14 +405,14 @@ return function(api, copy, trunks, trees_for_planks, production_tools,
 			add_target(pick_upgrade,1,0,{},true,pick_recipe)
 		end
 		local axe_upgrade,axe_recipe
-		if api.next_axe_upgrade then
+		if not pick_needed and api.next_axe_upgrade then
 			axe_upgrade,axe_recipe=api.next_axe_upgrade(id)
 		end
 		if axe_upgrade then
 			add_target(axe_upgrade,1,0,{},true,axe_recipe)
 		end
 		local shovel_upgrade,shovel_recipe
-		if api.next_shovel_upgrade then
+		if not pick_needed and api.next_shovel_upgrade then
 			shovel_upgrade,shovel_recipe=api.next_shovel_upgrade(id)
 		end
 		if shovel_upgrade then
@@ -353,8 +512,7 @@ return function(api, copy, trunks, trees_for_planks, production_tools,
 			for _,bill in ipairs(village and build_bills or {}) do
 				if bill.actor==village.setup_actor then
 					for output in pairs(bill) do
-						if output~="actor" and output~="project" and
-								not api.find_unreserved_stockpile_slot(id,bill.actor,output) then
+						if output~="actor" and output~="project" then
 							for _,producer in ipairs(village.jobs or {}) do
 								local produced=producer.kind=="process" and producer.output or
 									producer.kind=="cook" and producer.output
@@ -363,7 +521,14 @@ return function(api, copy, trunks, trees_for_planks, production_tools,
 									for _,build in ipairs(village.jobs or {}) do
 										if build.kind=="build" and build.item==output and
 											build.actor==bill.actor and not build.build_item then
-											api.link_existing_job_prerequisite(id,build.id,producer.id)
+											if builder_has_material(village,id,build) or
+													api.find_unreserved_stockpile_slot(id,bill.actor,output) then
+												if api.unlink_existing_job_prerequisite then
+													api.unlink_existing_job_prerequisite(id,build.id,producer.id)
+												end
+											else
+												api.link_existing_job_prerequisite(id,build.id,producer.id)
+											end
 										end
 									end
 								end
@@ -409,6 +574,59 @@ return function(api, copy, trunks, trees_for_planks, production_tools,
 				available[name]=(available[name] or 0)+stack:get_count()
 			end
 		end
+		-- Turn ingredients into the item blocking an active construction step
+		-- before optional tools or building stock consume those same ingredients.
+		-- Otherwise cobble for a starter furnace can be spent on stairs forever.
+		local build_dependency_waiting=false
+		for _,bill in ipairs(build_bills) do
+			if bill.actor==village.setup_actor then
+				for output,count in pairs(bill) do
+					local supplied = false
+					for _,job in ipairs(village.jobs or {}) do
+						if job.kind == "build" and tostring(job.project) == tostring(bill.project) and
+								job.item == output and builder_has_material(village,id,job) then
+							supplied = true
+							break
+						end
+					end
+					if output~="actor" and output~="project" and type(count)=="number" and
+							count>0 and not supplied and
+							not api.find_unreserved_stockpile_slot(id,bill.actor,output) then
+						local options=production_tools.recipes_for_output(output,village) or {}
+						local has_partial_ingredients=false
+						for _,inputs in ipairs(options) do
+							local enough,has_ingredient=true,false
+							for name,amount in pairs(inputs) do
+								local have=available[name] or 0
+								if have>0 then has_ingredient=true end
+								if have<amount then enough=false end
+							end
+							if enough then
+								local recipe=api.find_processing_recipe(inputs,output)
+								local process_id=recipe and api.queue_processing(id,bill.actor,recipe)
+								if process_id then
+									local current=api._load(id)
+									for _,job in ipairs(current and current.jobs or {}) do
+										if job.kind=="build" and job.actor==bill.actor and
+											job.item==output and not job.build_item then
+											api.link_existing_job_prerequisite(id,job.id,process_id)
+										end
+									end
+									return process_id
+								end
+							elseif has_ingredient then
+								has_partial_ingredients=true
+							end
+						end
+						if has_partial_ingredients then build_dependency_waiting=true end
+					end
+				end
+			end
+		end
+		-- Keep partial ingredients available for the missing part of the active
+		-- build recipe. The gather planners can source what is still short; making
+		-- optional stairs or tools from the partial pile would reset that progress.
+		if build_dependency_waiting then return nil end
 		-- Stone bricks and cisterns may need smooth stone, while mining yields
 		-- cobble. Satisfy the actual build bill before replenishing optional stock.
 		if (available["default:cobble"] or 0) > 0 and api.queue_default_cooking_recipe then
@@ -427,7 +645,7 @@ return function(api, copy, trunks, trees_for_planks, production_tools,
 		}
 		for _,recipe in ipairs(smelting) do
 			local input,output=recipe[1],recipe[2]
-			if (available[input] or 0)>0 and core.registered_items[output] then
+			if not pick_needed and (available[input] or 0)>0 and core.registered_items[output] then
 				for _,shortage in ipairs(shortages) do
 					if shortage.name==output and
 						(shortage.pending_transfers or 0)==0 and unmet_stock(shortage)>0 and
@@ -438,12 +656,50 @@ return function(api, copy, trunks, trees_for_planks, production_tools,
 				end
 			end
 		end
+		-- A mine cannot replenish its stone reserve without a working pickaxe.
+		-- Once the village has none, reserve the exact available recipe inputs
+		-- for a replacement pick before crafting optional axes, shovels, or stairs.
+		if pick_recipe_ready and pick_upgrade then
+			local enough=true
+			for input,count in pairs(pick_recipe) do
+				if (available[input] or 0)<count then enough=false;break end
+			end
+			if enough then
+				local recipe=api.find_processing_recipe(pick_recipe,pick_upgrade)
+				if recipe then
+					local process_id=api.queue_processing(id,village.setup_actor or "",recipe)
+					if process_id then return process_id end
+				end
+			end
+		end
 		for _,shortage in ipairs(shortages) do
-			local sources=production_tools.recipes_for_output(shortage.name,village)
+			if pick_recipe_ready and shortage.name~=pick_upgrade and
+					not pick_recipe[shortage.name] then
+				local sources=production_tools.recipes_for_output(shortage.name,village) or {}
+				local consumes_pick_material=false
+				for _,inputs in ipairs(sources) do
+					for input in pairs(inputs) do
+						if pick_recipe[input] then consumes_pick_material=true;break end
+					end
+					if consumes_pick_material then break end
+				end
+				if consumes_pick_material then shortage=nil end
+			end
+			local sources=shortage and production_tools.recipes_for_output(shortage.name,village)
 			if sources and (shortage.pending_transfers or 0)==0 and
 					unmet_stock(shortage)>0 then
 				for _,inputs in ipairs(sources) do
-					local ingredients_available=true
+					local pick_material_conflict=false
+					if pick_needed and pick_recipe and shortage.name~=pick_upgrade and
+						not pick_recipe[shortage.name] then
+						for input in pairs(inputs) do
+							if pick_recipe[input] then
+								pick_material_conflict=true
+								break
+							end
+						end
+					end
+					local ingredients_available=not pick_material_conflict
 					for name,count in pairs(inputs) do
 						if (available[name] or 0)<count then ingredients_available=false;break end
 					end
@@ -455,7 +711,7 @@ return function(api, copy, trunks, trees_for_planks, production_tools,
 								local current=api._load(id)
 								for _,job in ipairs(current and current.jobs or {}) do
 									if job.kind=="build" and job.actor==(village.setup_actor or "") and
-										job.item==shortage.name then
+										job.item==shortage.name and not builder_has_material(current,id,job) then
 										api.link_existing_job_prerequisite(id,job.id,process_id)
 									end
 								end

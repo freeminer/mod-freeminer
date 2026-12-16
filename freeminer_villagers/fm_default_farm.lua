@@ -289,7 +289,15 @@ local function queue_crop_seed_pickup(village_id, resident_id, actor, seed_name)
 	if not village or #village.jobs >= 512 or village.next_job > 2147483647 then return nil end
 	local resident = village.residents[resident_id]
 	if not resident then return nil end
-	local job = {kind="fetch_crop_seed", target=api._copy(village.stockpile),
+	local standing
+	if api.find_standing then
+		standing = api.find_standing(village.stockpile, actor)
+	else
+		standing = api._copy(village.stockpile)
+	end
+	if not standing then return nil end
+	local job = {kind="fetch_crop_seed", target=api._copy(standing),
+		stock_target=api._copy(standing),
 		priority=72, role=resident.role, resident=resident_id, actor=actor,
 		seed_name=seed_name, reach=1.9, planned=true}
 	local id = api.append_job_saved(village, job)
@@ -563,8 +571,21 @@ end
 function api.plan_default_wheat(village_id)
 	local village, err = api.get(village_id)
 	if not village then return nil, err end
-	if village.stockpile_start and api.acknowledge_wheat_plant then
+	local transfer_pending = false
+	for resident_id, resident in pairs(village.residents or {}) do
+		if resident.transfer and api.resolve_transfer then
+			api.resolve_transfer(village_id, resident_id,
+				resident.transfer.actor or village.setup_actor or "")
+			transfer_pending = true
+		end
+	end
+	if transfer_pending then
+		village, err = api.get(village_id)
+		if not village then return nil, err end
+	end
+	if api.acknowledge_wheat_plant then
 		-- A verified committed planting no longer needs a manual command.
+		-- This applies to every village, not only stockpile-start villages.
 		-- Prepared or conflicting records stay intact for inspection.
 		for _, job in ipairs(village.jobs) do
 			if job.kind == "plant_wheat" and job.plant_phase == "committed" then
@@ -577,27 +598,57 @@ function api.plan_default_wheat(village_id)
 	end
 	local assigned = {}
 	local hoe_pickup_pending = false
+	local hoe_pickup_job_id, hoe_pickup_resident
+	local planting_job_pending = false
 	for _, job in ipairs(village.jobs) do
 		if job.kind == "fetch_tool" and is_farming_hoe(job.tool) then
 			hoe_pickup_pending = true
+			if not hoe_pickup_job_id then
+				hoe_pickup_job_id, hoe_pickup_resident = job.id, job.resident
+			end
 		end
 		local committed_plant = job.kind == "plant_wheat" and job.plant_phase == "committed"
 		if not committed_plant and not job.returning_seed and (job.kind == "plant_wheat" or job.kind == "fetch_wheat_seed" or
-				is_farming_replant(job) or job.kind == "prepare_soil" or
+				is_farming_replant(job) or
 				job.kind == "plant_crop" or job.kind == "fetch_crop_seed" or
 				job.managed_adapter == "wheat" or job.managed_adapter == "crop") then
-			return nil, "wheat work already queued"
+			planting_job_pending = true
 		end
 		if job.resident and not committed_plant then assigned[job.resident] = true end
 	end
+	if planting_job_pending then return nil, "wheat planting work already queued" end
 	local seed_available = false
+	local seed_worker_id
+	local unreserved_seed_count = 0
+	local stockpile_seeds, seed_locks = api.get_stockpile(village_id,
+		village.setup_actor or ""), api.get_stockpile_slot_locks(village_id,
+		village.setup_actor or "")
+	if stockpile_seeds and seed_locks then
+		for index, value in ipairs(stockpile_seeds) do
+			local stack = ItemStack(value)
+			if not seed_locks[index] and stack:get_name() == "farming:seed_wheat" then
+				unreserved_seed_count = unreserved_seed_count + stack:get_count()
+			end
+		end
+	end
 	for id, resident in pairs(village.residents) do
 		if not assigned[id] and not api.is_resident_busy(village_id, id) and
 				api.get_active_resident(village_id, id) and not resident.transfer and
 				resident.carried and resident.carried ~= "" then
 			local stack = ItemStack(resident.carried or "")
 			if stack:get_name() == "farming:seed_wheat" and stack:get_count() == 1 then
-				seed_available = true; break
+				seed_available = true
+				seed_worker_id = id
+				break
+			end
+		end
+	end
+	if hoe_pickup_job_id and not hoe_pickup_resident then
+		for _, worker in ipairs(api._active_workers or {}) do
+			if worker.village == village_id and worker.travel and
+					worker.travel.job and worker.travel.job.id == hoe_pickup_job_id then
+				hoe_pickup_resident = worker.resident
+				break
 			end
 		end
 	end
@@ -610,6 +661,7 @@ function api.plan_default_wheat(village_id)
 	if state.index > #fields then state = {index=1, cursor=0} end
 	cursors[village_id] = state
 	local area = fields[state.index]
+	local area_index, survey_cursor = state.index, state.cursor
 	local signature = table.concat({area.id, area.actor, area.min.x, area.min.y, area.min.z,
 			area.max.x, area.max.y, area.max.z}, ":")
 	if state.signature ~= signature then
@@ -622,12 +674,40 @@ function api.plan_default_wheat(village_id)
 	end
 	state.cursor = survey.next_cursor or 0
 	if not survey.next_cursor then state.index = state.index % #fields + 1 end
+	local site_diagnostic = {
+		"area=" .. tostring(area.id),
+		"examined=" .. tostring(survey.examined),
+		"empty=" .. tostring(#(survey.empty or {})),
+		"plantable=" .. tostring(#(survey.plantable or {})),
+		"next=" .. tostring(survey.next_cursor),
+	}
+	local first_rejection
 	for _, entry in ipairs(survey.plantable) do
 		local soil = entry.soil
-		for _, offset in ipairs({{1,0}, {-1,0}, {0,1}, {0,-1}}) do
-			local standing = {x=soil.x+offset[1], y=soil.y+1, z=soil.z+offset[2]}
-			if not api.is_plant_site_avoided(village_id, soil) and
-					api.inspect_default_wheat_plant_site(village_id, area.id, soil, standing) then
+		local crop = {x=soil.x,y=soil.y+1,z=soil.z}
+		local candidates = api.find_standing_candidates and
+			api.find_standing_candidates(crop, area.actor, 2, function(standing)
+				return api.inspect_default_wheat_plant_site(
+					village_id, area.id, soil, standing) ~= nil
+			end, 2) or {}
+		if #candidates == 0 then
+			local adjacent = {{1,0}, {-1,0}, {0,1}, {0,-1}}
+			for _, offset in ipairs(adjacent) do
+				local standing = {x=soil.x+offset[1], y=soil.y+1, z=soil.z+offset[2]}
+				local site, site_error = api.inspect_default_wheat_plant_site(
+					village_id, area.id, soil, standing)
+				if site then candidates[#candidates+1] = standing
+				else first_rejection = first_rejection or
+					core.pos_to_string(soil) .. ":" .. tostring(site_error) end
+			end
+		end
+		local standing = candidates[1]
+		if seed_available and seed_worker_id and api.find_reachable_candidate then
+			local object = api.get_active_resident(village_id, seed_worker_id)
+			standing = object and api.find_reachable_candidate(
+				object:get_pos(), candidates, 1, 1) or nil
+		end
+		if not api.is_plant_site_avoided(village_id, soil) and standing then
 				if seed_available then
 					local id = api.queue_wheat_plant(village_id, area.id, soil, standing, true)
 					if id then return id end
@@ -645,7 +725,11 @@ function api.plan_default_wheat(village_id)
 					if not has_seed then return nil, "no seed in stockpile" end
 					local ids = {}
 					for id, resident in pairs(village.residents) do
-						if not assigned[id] and not api.is_resident_busy(village_id, id) and not resident.transfer and
+						-- A queued resident-bound continuation waits behind the
+						-- resident's current lease. Requiring an idle resident here
+						-- can starve planting forever when the only farmer is busy
+						-- doing the soil preparation that makes this tile plantable.
+						if not resident.transfer and
 								(not resident.carried or resident.carried == "") and
 								api.get_active_resident(village_id, id) then ids[#ids+1] = id end
 					end
@@ -655,10 +739,35 @@ function api.plan_default_wheat(village_id)
 						if a_farmer ~= b_farmer then return a_farmer end
 						return a < b
 					end)
-					if ids[1] then return api.queue_wheat_seed_pickup(village_id, ids[1], area.actor) end
+					-- A mature wheat plant is the reliable way to replenish seed.
+					-- Keep one unreserved seed back so harvesting can reserve it and
+					-- avoid the deadlock where every seed is planted and ripe wheat
+					-- cannot be harvested because no replant seed remains.
+					if ids[1] and unreserved_seed_count > 1 then
+				-- Queue the field action before the pickup. The worker must already
+				-- have a seed-using continuation when the fetch completes, or the
+				-- idle-cargo handler can send the seed straight back to storage.
+				local plant_id = api.queue_wheat_plant(village_id, area.id,
+					soil, standing, true, ids[1])
+				if plant_id then
+					local pickup_id = api.queue_wheat_seed_pickup(village_id,
+						ids[1], area.actor, plant_id)
+					if not pickup_id then
+						if api.retire_job_prerequisite then
+							api.retire_job_prerequisite(village_id, plant_id, "plant_wheat")
+						end
+						return nil, "could not queue seed for planned wheat planting"
+					end
+							-- Keep the selected field and survey page current while its
+							-- seed-fetch prerequisite runs. Otherwise the worker returns
+							-- with a seed after the cursor has moved on, then delivers it
+							-- unused and repeats the fetch forever.
+							state.index, state.cursor = area_index, survey_cursor
+					return plant_id
+						end
+					end
 					return nil, "no available worker"
 				end
-			end
 		end
 	end
 	local seed_in_stock = seed_available
@@ -674,8 +783,8 @@ function api.plan_default_wheat(village_id)
 			end
 		end
 	end
+	local hoe_in_stock = false
 	if seed_in_stock and api.best_stockpile_hoe then
-		local hoe_in_stock = false
 		local stacks = api.get_stockpile(village_id, area.actor)
 		local locks = api.get_stockpile_slot_locks(village_id, area.actor)
 		if stacks and locks then
@@ -685,12 +794,16 @@ function api.plan_default_wheat(village_id)
 				end
 			end
 		end
-		for _, resident in pairs(village.residents or {}) do
+		for id, resident in pairs(village.residents or {}) do
 			for _, value in ipairs(resident.inventory or {}) do
 				if is_farming_hoe(value) then
 					hoe_in_stock = true
 					break
 				end
+			end
+			local object = id and api.get_active_resident(village_id, id)
+			if object and is_farming_hoe(object:get_wielded_item()) then
+				hoe_in_stock = true
 			end
 			if hoe_in_stock then break end
 		end
@@ -701,11 +814,15 @@ function api.plan_default_wheat(village_id)
 			return nil, till_error
 		end
 		state.till_cursor = till.next_cursor or 0
+		site_diagnostic[#site_diagnostic + 1] = "tillable=" ..
+			tostring(#(till.tillable or {}))
 		local workers = {}
 		for id, resident in pairs(village.residents) do
 			local object = api.get_active_resident(village_id, id)
-			if object and not assigned[id] and not api.is_resident_busy(village_id, id) and
-					not resident.transfer then
+			-- Queue the next farming step against a resident even while they
+			-- finish another leased job. Resident-bound jobs wait for that lease
+			-- to end, preventing gather work from starving the food chain.
+			if object and not resident.transfer then
 				workers[#workers + 1] = {id=id, resident=resident, object=object}
 			end
 		end
@@ -721,6 +838,12 @@ function api.plan_default_wheat(village_id)
 			end
 			local ah, bh = has_hoe(a), has_hoe(b)
 			if ah ~= bh then return ah end
+			local ab = api.is_resident_busy(village_id, a.id)
+			local bb = api.is_resident_busy(village_id, b.id)
+			if ab ~= bb then return not ab end
+			local ac = a.resident.carried and a.resident.carried ~= ""
+			local bc = b.resident.carried and b.resident.carried ~= ""
+			if ac ~= bc then return not ac end
 			local af, bf = a.resident.role == "farmer", b.resident.role == "farmer"
 			if af ~= bf then return af end
 			return a.id < b.id
@@ -728,12 +851,30 @@ function api.plan_default_wheat(village_id)
 		for _, entry in ipairs(till.tillable) do
 			local soil = entry.soil
 			local crop_pos = {x=soil.x, y=soil.y+1, z=soil.z}
-			if api.is_default_crop_climate_suitable("farming:seed_wheat", crop_pos) and
-					not api.is_till_site_avoided(village_id, soil) then
-				local standing = api.find_standing(soil, area.actor)
-				if standing and api.line_to_node_clear(standing, soil) then
+			local climate_ok, climate_error =
+				api.is_default_crop_climate_suitable("farming:seed_wheat", crop_pos)
+			if not climate_ok then first_rejection = first_rejection or
+				core.pos_to_string(soil) .. ":" .. tostring(climate_error) end
+			if climate_ok and not api.is_till_site_avoided(village_id, soil) then
+				local standing_candidates = api.find_standing_candidates and
+				api.find_standing_candidates(crop_pos, area.actor, 2, function(_, feet)
+					return feet.name == "air"
+				end, 2) or {}
+			local crop_target = {x=soil.x, y=soil.y+1, z=soil.z}
+				local clear_candidates = {}
+				for _, candidate in ipairs(standing_candidates) do
+					if api.line_to_node_clear(candidate, crop_target) then
+						clear_candidates[#clear_candidates + 1] = candidate
+					end
+				end
+			if #clear_candidates > 0 then
 					for _, worker in ipairs(workers) do
+						local standing = api.find_reachable_candidate and
+							api.find_reachable_candidate(worker.object:get_pos(),
+								clear_candidates, 1, 1)
+						if standing then
 						local wield = worker.object:get_wielded_item()
+						local carried = ItemStack(worker.resident.carried or "")
 						local has_inventory_hoe = false
 						for _, value in ipairs(worker.resident.inventory or {}) do
 							if is_farming_hoe(value) then
@@ -743,29 +884,65 @@ function api.plan_default_wheat(village_id)
 						end
 						if is_farming_hoe(wield) then
 							local id = api.queue_wheat_till(
-									village_id, area.id, soil, true, worker.id)
+									village_id, area.id, soil, true, worker.id, standing)
 							if id then return id end
 						elseif has_inventory_hoe then
 							local id = api.queue_wheat_till(
-								village_id, area.id, soil, true, worker.id)
+								village_id, area.id, soil, true, worker.id, standing)
 							if id then return id end
+						elseif carried:is_empty() and hoe_pickup_pending and
+								worker.id == hoe_pickup_resident and hoe_pickup_job_id and
+								type(api.link_existing_job_prerequisite) == "function" and
+								type(api.retire_job_prerequisite) == "function" then
+							-- Queue tilling behind the active hoe-fetch job. The same
+							-- resident equips the hoe, then continues directly to the field.
+							local id = api.queue_wheat_till(
+								village_id, area.id, soil, true, worker.id, standing)
+							if id then
+								local linked, link_error = api.link_existing_job_prerequisite(
+									village_id, id, hoe_pickup_job_id)
+								if linked then return id end
+								api.retire_job_prerequisite(village_id, id, "prepare_soil")
+								first_rejection = first_rejection or
+									core.pos_to_string(soil) .. ":" .. tostring(link_error)
+							end
 						else
-							local carried = ItemStack(worker.resident.carried or "")
 							if wield:is_empty() and is_farming_hoe(carried) and
 									carried:get_count() == 1 then
 								api.equip_carried_tool(village_id, worker.id, area.actor)
 								return nil, "equipping farmer's hoe"
 							elseif carried:is_empty() and not hoe_pickup_pending and hoe_in_stock then
 								local id = api.queue_tool_pickup(
-										village_id, worker.id, area.actor,
-										api.best_stockpile_hoe(village_id, area.actor))
+										village_id, nil, area.actor,
+										api.best_stockpile_hoe(village_id, area.actor), 100)
 								if id then return id end
 							end
 						end
+						end
 					end
+				else
+					first_rejection = first_rejection or core.pos_to_string(soil) ..
+						":no clear standing position"
 				end
 			end
 		end
 	end
-	return nil, "no suitable planting site"
+	local seed_in_stock = false
+	local stock = api.get_stockpile(village_id, area.actor) or {}
+	for _, value in ipairs(stock) do
+		if ItemStack(value):get_name() == "farming:seed_wheat" then
+			seed_in_stock = true
+			break
+		end
+	end
+	local workers = 0
+	for id, resident in pairs(village.residents or {}) do
+		if api.get_active_resident(village_id, id) and not resident.transfer and
+				not api.is_resident_busy(village_id, id) then workers = workers + 1 end
+	end
+	site_diagnostic[#site_diagnostic + 1] = "seed=" .. tostring(seed_in_stock)
+	site_diagnostic[#site_diagnostic + 1] = "hoe=" .. tostring(hoe_in_stock)
+	site_diagnostic[#site_diagnostic + 1] = "workers=" .. tostring(workers)
+	site_diagnostic[#site_diagnostic + 1] = "reject=" .. tostring(first_rejection)
+	return nil, "no suitable planting site (" .. table.concat(site_diagnostic, " ") .. ")"
 end

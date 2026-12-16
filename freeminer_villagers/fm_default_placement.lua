@@ -61,9 +61,9 @@ function api.place_default_wheat_seed(stack, object, pointed)
 	local seed_callback = type(farming) == "table" and farming.place_seed
 	if type(seed_callback) ~= "function" then return nil end
 	local worker = native_worker(object)
-	if not worker then return seed_callback(stack,object,pointed,"farming:seed_wheat") end
+	if not worker then return seed_callback(stack,object,pointed,"farming:wheat_1") end
 	return with_native_logging(worker,"farming:seed_wheat",seed_callback,
-		stack,object,pointed,"farming:seed_wheat")
+		stack,object,pointed,"farming:wheat_1")
 end
 
 function api.place_registered_farming_seed(stack, object, pointed)
@@ -80,7 +80,10 @@ function api.place_registered_farming_seed(stack, object, pointed)
 		return nil
 	end
 	local callback = farming_mod.place_seed
-	local plant = modname .. ":" .. plantname
+	-- Farming's placement callback adds the exact node name passed here. The
+	-- harvest item (for example farming:wheat) is a craftitem, so seed planting
+	-- must begin at the first registered growth node.
+	local plant = modname .. ":" .. plantname .. "_1"
 	local worker = native_worker(object)
 	if not worker then return callback(stack, object, pointed, plant) end
 	return with_native_logging(worker, name, callback, stack, object, pointed, plant)

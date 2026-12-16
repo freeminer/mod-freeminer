@@ -72,6 +72,9 @@ function api.recover_embedded_resident(worker)
 	-- exact surface. Without tolerance, flat ground is mistaken for a pit.
 	local foot_y = math.floor(pos.y + box[2] + 0.5 + 0.001)
 	local last_failure, task, trapped, failed_drop_waiting = nil, nil, false, false
+	local planned_quarry_tread, actual_trapped, quarry_route_stalled
+	local raised_hole_sides = 0
+	local shallow_pit, movement_task, stalled_pit = false, false, false
 	local function trapped_in_one_node_hole()
 		local current_floor_pos = {x=center.x,y=foot_y-1,z=center.z}
 		local current_floor = api.is_safe_node_position(current_floor_pos) and
@@ -81,7 +84,6 @@ function api.recover_embedded_resident(worker)
 				not api.is_stable_build_support(current_floor,current_def,current_floor_pos) then
 			return false
 		end
-		local raised_sides = 0
 		for _, direction in ipairs({{1,0},{-1,0},{0,1},{0,-1}}) do
 			local floor = {x=center.x+direction[1],y=foot_y,z=center.z+direction[2]}
 			local feet = {x=floor.x,y=foot_y+1,z=floor.z}
@@ -97,10 +99,10 @@ function api.recover_embedded_resident(worker)
 					not core.is_protected(floor,actor) and not core.is_protected(floor,"") and
 					not core.is_protected(feet,actor) and not core.is_protected(feet,"") and
 					not core.is_protected(head,actor) and not core.is_protected(head,"") then
-				raised_sides = raised_sides + 1
+				raised_hole_sides = raised_hole_sides + 1
 			end
 		end
-		return raised_sides == 4
+		return raised_hole_sides == 4
 	end
 	if not embedded then
 		if type(core.get_native_mob_scalar) == "function" then
@@ -112,6 +114,81 @@ function api.recover_embedded_resident(worker)
 		end
 		task = core.get_native_mob_task_status and core.get_native_mob_task_status(object)
 		trapped = trapped_in_one_node_hole()
+		shallow_pit = raised_hole_sides >= 3
+		actual_trapped = trapped
+		quarry_route_stalled =
+			type(worker.quarry_route_blocked_at) == "number" and
+			now - worker.quarry_route_blocked_at >= 20
+		if quarry_route_stalled and now >= (worker.quarry_route_recovery_log_at or 0) then
+			worker.quarry_route_recovery_log_at = now + 30
+			core.log("action", "[fm_villagers] event=quarry_route_recovery village=" ..
+				tostring(worker.village) .. " resident=" .. tostring(worker.resident) ..
+				" position=" .. tostring(pos.x) .. "," .. tostring(pos.y) .. "," ..
+				tostring(pos.z) ..
+				" actual_hole=" .. tostring(actual_trapped) ..
+				" raised_sides=" .. tostring(raised_hole_sides) ..
+				" task=" .. tostring(task) .. " embedded=" .. tostring(embedded))
+		end
+		planned_quarry_tread = trapped and api.quarry_descent_safe_tread and
+			api.quarry_descent_safe_tread(village, center)
+		-- A still-valid saved stair plan must not keep a villager in the mine
+		-- after its verified route has repeatedly failed. Rescue it after 20
+		-- seconds even when it is idle and the pit geometry is not fully enclosed.
+		if quarry_route_stalled then
+			trapped = true
+			planned_quarry_tread = false
+		end
+		if planned_quarry_tread then
+			local travel_job = worker.travel and worker.travel.job
+			local active_quarry_job = travel_job and travel_job.kind == "gather" and
+				travel_job.area_id == api.quarry_descent_area_id
+			if travel_job and travel_job.kind == "deliver" then
+				for _, job in ipairs(village.jobs or {}) do
+					if job.kind == "gather" and job.area_id == api.quarry_descent_area_id and
+						job.harvest_phase == "harvested" and job.resident == worker.resident then
+						active_quarry_job = true
+						break
+					end
+				end
+			end
+			if active_quarry_job then
+				trapped = false
+				shallow_pit = false
+			end
+			if active_quarry_job then
+				worker.quarry_tread_wait_pos = nil
+				worker.quarry_tread_wait_since = nil
+			else
+				local wait_pos = worker.quarry_tread_wait_pos
+				if not wait_pos or not api.near(wait_pos, center, 0.1) then
+					worker.quarry_tread_wait_pos = {x=center.x,y=center.y,z=center.z}
+					worker.quarry_tread_wait_since = now
+				end
+				if now - (worker.quarry_tread_wait_since or now) < 15 then
+					trapped = false
+				end
+			end
+		else
+			worker.quarry_tread_wait_pos = nil
+			worker.quarry_tread_wait_since = nil
+		end
+		-- Try a player-like dig from inside the pit or at the blocked quarry
+		-- stair before teleport recovery. Release the failed route lease so the
+		-- resident can travel to and execute this high-priority clearance job.
+		if (not worker.travel or worker.travel.job.managed_adapter ~= "quarry_escape") and
+				(trapped or (shallow_pit and worker.travel ~= nil) or quarry_route_stalled) and
+				api.plan_quarry_escape_clearance then
+			local escape = api.plan_quarry_escape_clearance(worker.village,
+				worker.resident, object, center)
+			if escape then
+				if worker.travel and api.end_travel then
+					api.end_travel(worker.travel, false)
+					worker.travel = nil
+				end
+				worker.last_recovery_reason = nil
+				return false
+			end
+		end
 		failed_drop_waiting = worker.travel and
 			worker.unreachable_drop_job == worker.travel.job.id and
 			type(worker.unreachable_drop_since) == "number" and
@@ -128,7 +205,9 @@ function api.recover_embedded_resident(worker)
 		-- itself prove that an idle resident is stuck. Require an active native
 		-- movement owned by this worker, direct collision/trap evidence, or a
 		-- harvested drop that has no reachable pickup approach.
-		local movement_task = worker.travel ~= nil and task ~= nil and task ~= "arrived"
+		movement_task = worker.travel ~= nil and task ~= nil and task ~= "arrived"
+		stalled_pit = shallow_pit and movement_task and
+			worker.stranded_since and now - worker.stranded_since >= 15
 		local evidence = trapped or movement_task or failed_drop_waiting
 		if (task == "arrived" and not trapped and not failed_drop_waiting) or not evidence then
 			worker.stranded_since, worker.stranded_pos = nil, nil
@@ -145,27 +224,61 @@ function api.recover_embedded_resident(worker)
 		-- the generic stalled-travel timeout below.
 		if not trapped and not failed_drop_waiting and
 				now-(worker.stranded_since or now) < 15 then return false end
+		if worker.travel and worker.travel.job.managed_adapter ~= "stuck_path_cut" and
+				api.plan_stuck_path_cut then
+			local feet={x=center.x,y=foot_y,z=center.z}
+			local queued=api.plan_stuck_path_cut(worker,feet)
+			if queued and api.end_travel(worker.travel,false) then
+				worker.travel=nil
+				worker.stranded_since,worker.stranded_pos=nil,nil
+				return false
+			end
+		end
+	end
+	local preferred_landing
+	local rejection_counts, rejection_samples = {}, {}
+	local function rejected(reason, feet, floor, head)
+		rejection_counts[reason] = (rejection_counts[reason] or 0) + 1
+		if #rejection_samples < 6 and feet and floor and head then
+			local function describe(pos)
+				local node = core.get_node_or_nil(pos)
+				local def = node and core.registered_nodes[node.name]
+				return core.pos_to_string(pos) .. "=" .. tostring(node and node.name) .. ":" ..
+					tostring(def and def.walkable) .. ":" .. tostring(def and def.liquidtype)
+			end
+			rejection_samples[#rejection_samples + 1] = reason .. "[" .. describe(feet) .. ";" ..
+				describe(floor) .. ";" .. describe(head) .. "]"
+		end
+		return nil
 	end
 	local function candidate(feet, allow_water)
 		local floor = {x=feet.x,y=feet.y-1,z=feet.z}
 		local head = {x=feet.x,y=feet.y+1,z=feet.z}
+		local function fail(reason) return rejected(reason, feet, floor, head) end
 		if not api.is_safe_node_position(floor) or not api.is_safe_node_position(head) or
-				not api.inside_village(village, feet) then return nil end
+				not api.inside_village(village, feet) then return fail("outside_village") end
 		for _, p in ipairs({floor,feet,head}) do
-			if core.is_protected(p, actor) or core.is_protected(p, "") then return nil end
+			if core.is_protected(p, actor) or core.is_protected(p, "") then
+				return fail("protected")
+			end
 		end
 		local a,b,c = core.get_node_or_nil(feet),core.get_node_or_nil(floor),core.get_node_or_nil(head)
 		local ad,bd,cd = a and core.registered_nodes[a.name],b and core.registered_nodes[b.name],
 				c and core.registered_nodes[c.name]
-		if not ad or not bd or not cd or a.name == "ignore" or b.name == "ignore" or
-				c.name == "ignore" or ad.walkable or cd.walkable or not bd.walkable or
-				(ad.damage_per_second or 0) > 0 or (bd.damage_per_second or 0) > 0 or
-				(cd.damage_per_second or 0) > 0 or
-				not api.is_stable_build_support(b,bd,floor) or
-				(cd.liquidtype or "none") ~= "none" then return nil end
+		if not ad or not bd or not cd then return fail("unloaded_or_unknown_definition") end
+		if a.name == "ignore" or b.name == "ignore" or c.name == "ignore" then
+			return fail("unloaded")
+		end
+		if ad.walkable or cd.walkable then return fail("solid_feet_or_head") end
+		if not bd.walkable or not api.is_stable_build_support(b,bd,floor) then
+			return fail("unstable_floor")
+		end
+		if (ad.damage_per_second or 0) > 0 or (bd.damage_per_second or 0) > 0 or
+				(cd.damage_per_second or 0) > 0 then return fail("damaging_node") end
+		if (cd.liquidtype or "none") ~= "none" then return fail("liquid_head") end
 		local water = (ad.liquidtype or "none") ~= "none"
-		if water and (not allow_water or core.get_item_group(a.name,"water") <= 0 or
-				core.get_item_group(a.name,"lava") > 0) then return nil end
+		if water and (not allow_water or not api.is_shallow_standing_water or
+				not api.is_shallow_standing_water(a,b,c,feet)) then return fail("liquid_feet") end
 		local supported = false
 		for _, ground in ipairs(core.get_node_boxes("collision_box", floor, b) or {}) do
 			if ground[1] <= box[1] and ground[3] <= box[3] and
@@ -173,29 +286,79 @@ function api.recover_embedded_resident(worker)
 				supported = true; break
 			end
 		end
-		if not supported then return nil end
+		if not supported then return fail("non_full_support") end
 		local target = {x=feet.x,y=feet.y-0.5-box[2],z=feet.z}
+		if preferred_landing and
+				(target.x-preferred_landing.x)^2+(target.y-preferred_landing.y)^2+
+				(target.z-preferred_landing.z)^2 > 0.000001 then return fail("other_preferred_landing") end
 		for _, previous in ipairs(recovery_targets) do
 			if (target.x-previous.x)^2+(target.y-previous.y)^2+
 					(target.z-previous.z)^2 < 0.04 then
 				-- Don't cycle between adjacent landings that each leave the
 				-- resident unable to move. Recent locations expire, and moving
 				-- away from the recovery area clears the history.
-				return nil
+				return fail("recent_landing")
 			end
 		end
 		if api.object_intersects_box({min={x=target.x+box[1],y=target.y+box[2],z=target.z+box[3]},
-				max={x=target.x+box[4],y=target.y+box[5],z=target.z+box[6]}}, object) then return nil end
+				max={x=target.x+box[4],y=target.y+box[5],z=target.z+box[6]}}, object) then
+			return fail("object_collision")
+		end
 		return target
+	end
+	-- A full resident collision box can overlap two wall levels. Include ledge
+	-- tops above the head-height wall; a one-node vertical search misses them.
+	-- A safe cell inside an isolated quarry or flooded cut is not a useful
+	-- recovery destination. Prefer the first geometrically valid landing that
+	-- reconnects to the active worksite or the stockpile, with a small bounded
+	-- probe budget. If no route is found, retain the nearest-safe-cell fallback.
+	if type(core.native_mob_has_ground_path) == "function" then
+		local destinations = {}
+		local destination = worker.travel and worker.travel.job and
+			worker.travel.job.target or village.stockpile or village.meeting
+		if destination then destinations[#destinations + 1] = destination end
+		if village.stockpile and (not destination or destination.x ~= village.stockpile.x or
+				destination.y ~= village.stockpile.y or destination.z ~= village.stockpile.z) then
+			destinations[#destinations + 1] = village.stockpile
+		end
+		local checked, probes = {}, 0
+		for _, allow_water in ipairs({false,true}) do
+			for radius=1,8 do
+				for x=-radius,radius do for z=-radius,radius do
+					if not preferred_landing and probes < 4 and
+							math.max(math.abs(x),math.abs(z)) == radius then
+						for _, dy in ipairs({0,1,2,-1,-2}) do
+							local target = candidate({x=center.x+x,y=foot_y+dy,
+								z=center.z+z},allow_water)
+							local key_id = target and (target.x .. ":" .. target.y .. ":" .. target.z)
+							if key_id and not checked[key_id] then
+								checked[key_id] = true
+								probes = probes + 1
+								for _, goal in ipairs(destinations) do
+									local ok, reachable = pcall(core.native_mob_has_ground_path,
+										target, goal, 1, 2)
+									if ok and reachable == true then
+										preferred_landing = target
+										break
+									end
+								end
+								if preferred_landing or probes >= 4 then break end
+							end
+						end
+					end
+				end end
+			end
+		end
 	end
 	for _, allow_water in ipairs({false,true}) do
 		for radius=1,8 do
 			for x=-radius,radius do for z=-radius,radius do
 				if math.max(math.abs(x),math.abs(z)) == radius then
-					for _, dy in ipairs({0,1,-1}) do
+					for _, dy in ipairs({0,1,2,-1,-2}) do
 						local target = candidate({x=center.x+x,y=foot_y+dy,z=center.z+z},allow_water)
 						if target then
-							if trapped or failed_drop_waiting then
+							if (actual_trapped and not planned_quarry_tread) or
+								failed_drop_waiting or stalled_pit then
 								worker.last_recovery_hole = {x=center.x,y=foot_y,z=center.z}
 							end
 							-- A stranded worker's old destination can lead straight back
@@ -213,15 +376,45 @@ function api.recover_embedded_resident(worker)
 							worker.stranded_since, worker.stranded_pos = nil, nil
 							worker.unreachable_drop_job = nil
 							worker.unreachable_drop_since = nil
+							worker.quarry_route_blocked_at = nil
+							worker.quarry_route_blocked_pos = nil
 							worker.last_recovery_reason = embedded and "embedded" or
-								(trapped or failed_drop_waiting) and "one_node_hole" or "stuck_position"
+								(actual_trapped and planned_quarry_tread) and "quarry_tread_stalled" or
+								(actual_trapped or failed_drop_waiting or stalled_pit) and "one_node_hole" or
+								quarry_route_stalled and "quarry_route_stalled" or
+								"stuck_position"
+							-- A cut cannot be planned from unsafe footing because there is
+							-- no valid place to stand beside the obstruction. Retry from
+							-- the safe landing we just found before releasing the blocked
+							-- route, so the resident can clear its way toward useful work.
+							if worker.travel and
+								worker.travel.job.managed_adapter ~= "stuck_path_cut" and
+								api.plan_stuck_path_cut then
+								local landed_feet = {
+									x=math.floor(target.x+0.5),
+									y=math.floor(target.y+box[2]+0.5+0.001),
+									z=math.floor(target.z+0.5),
+								}
+								local cut_job = api.plan_stuck_path_cut(worker, landed_feet)
+								if cut_job and api.end_travel(worker.travel, false) then
+									local failed_job = worker.travel.job.id
+									worker.travel = nil
+									worker.last_recovery_reason = nil
+									core.log("action", "[fm_villagers] event=stuck_path_cut_after_recovery village=" ..
+										tostring(worker.village) .. " resident=" ..
+										tostring(worker.resident) .. " failed_job=" ..
+										tostring(failed_job) .. " clear_job=" .. tostring(cut_job) ..
+										" stand=" .. core.pos_to_string(landed_feet))
+								end
+							end
 							core.log("action", "[fm_villagers] event=resident_recovered village=" ..
 								worker.village .. " resident=" .. worker.resident ..
-						" reason=" .. worker.last_recovery_reason ..
+								" reason=" .. tostring(worker.last_recovery_reason) ..
 								" from=" .. pos.x .. "," .. pos.y .. "," .. pos.z ..
 								" to=" .. target.x .. "," .. target.y .. "," .. target.z ..
 								" last_failure=" .. tostring(last_failure) ..
 								" task=" .. tostring(task) ..
+								" route_checked=" .. tostring(preferred_landing ~= nil) ..
 								" active_travel=" .. tostring(worker.travel ~= nil))
 							return true
 						end
@@ -232,11 +425,18 @@ function api.recover_embedded_resident(worker)
 	end
 	if now >= (worker.recovery_failure_log_at or 0) then
 		worker.recovery_failure_log_at = now + 30
+		local reasons = {}
+		for reason, count in pairs(rejection_counts) do
+			reasons[#reasons + 1] = reason .. "=" .. count
+		end
+		table.sort(reasons)
 		core.log("warning", "[fm_villagers] event=resident_recovery_blocked village=" ..
 			tostring(worker.village) .. " resident=" .. tostring(worker.resident) ..
 			" reason=no_safe_landing embedded=" .. tostring(embedded) ..
 			" one_node_hole=" .. tostring(trapped) ..
-			" position=" .. pos.x .. "," .. pos.y .. "," .. pos.z)
+			" position=" .. pos.x .. "," .. pos.y .. "," .. pos.z ..
+			" rejected=" .. table.concat(reasons, ",") ..
+			" samples=" .. table.concat(rejection_samples, " | "))
 	end
 	return false
 end

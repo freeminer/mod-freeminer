@@ -89,11 +89,14 @@ function api.queue_tree(village_id,area_id,base,planned)
 		local pos={x=base.x,y=base.y+y,z=base.z}
 		local above=core.get_node_or_nil(pos)
 		if above and above.name==node.name then
-			if #cells>=3 then return nil,"only small trees are supported" end
+			if #cells>=4 then return nil,"tree exceeds supported height" end
 			cells[#cells+1]=pos
 		end
 	end
-	local cut=cells[#cells]
+	-- Start at the lowest accessible trunk cell. Cutting top-down asks a
+	-- ground-level worker to ray through the lower logs, so line-of-sight stays
+	-- blocked and the lumber job can retry forever.
+	local cut=cells[1]
 	if planned and api.is_gather_site_avoided(village_id,cut) then return nil,"tree temporarily avoided" end
 	local standing=api.find_standing(cut,area.actor,2)
 	if not standing then return nil end
@@ -180,7 +183,8 @@ function api.queue_registered_crop_harvest(village_id, area_id, soil, crop_name,
 			sapling_reservation={index=seed_index,name=seed,count=1}})
 end
 
-function api.queue_wheat_till(village_id, area_id, soil, planned, resident_id)
+function api.queue_wheat_till(village_id, area_id, soil, planned, resident_id,
+		preferred_standing)
 	local village = api._load(village_id)
 	local area = village and api.area_for(village, area_id)
 	if not area or area.kind ~= "field" or not api.in_approved_area(village, soil, area_id) or
@@ -206,12 +210,27 @@ function api.queue_wheat_till(village_id, area_id, soil, planned, resident_id)
 			return nil, "soil preparation already queued"
 		end
 	end
-	local standing = api.find_standing(soil, area.actor, nil, clear_field_feet)
-	if not standing or not api.line_to_node_clear(standing, soil) then
+	local standing = preferred_standing
+	if standing then
+		local feet = core.get_node_or_nil(standing)
+		local floor = core.get_node_or_nil({x=standing.x,y=standing.y-1,z=standing.z})
+		local floor_def = floor and core.registered_nodes[floor.name]
+		if not feet or not floor or not clear_field_feet(standing, feet) or
+				not floor_def or not floor_def.walkable or
+				core.is_protected(standing, area.actor) or
+				core.is_protected(standing, "") then
+			standing = nil
+		end
+	end
+	standing = standing or api.find_standing(soil, area.actor, nil, clear_field_feet)
+	-- Hoe targeting uses Farming's pointed node above the soil; the ray from
+	-- eye height can pass beside the soil block while still reaching that crop
+	-- cell. Match the execution handler's line-of-sight check to the crop cell.
+	if not standing or not api.line_to_node_clear(standing, crop) then
 		return nil, "no clear standing position"
 	end
 	local id, err = api.append_job_saved(village, {kind="prepare_soil", role="farmer",
-		priority=55, target=standing, work_pos=api._copy(soil), area_id=area_id,
+		priority=planned and 100 or 55, target=standing, work_pos=api._copy(soil), area_id=area_id,
 		expected={name=node.name, param2=node.param2 or 0}, actor=area.actor,
 		reach=1.5, planned=planned == true, resident=resident_id})
 	if not id then return nil, err end
@@ -454,12 +473,14 @@ local function successors(job)
 		return api.path_repair_cut_successors and
 			api.path_repair_cut_successors(job) or {}
 	end
+	if job.managed_adapter=="stuck_path_cut" then return {} end
 	if job.managed_adapter=="grade" or job.managed_adapter=="bootstrap_flora" or
 			job.managed_adapter=="field_flora" or
 			job.managed_adapter=="room_extension" or job.managed_adapter=="snow" or
 			job.managed_adapter=="perimeter_dismantle" or
 			job.managed_adapter=="quarry_overburden" or
-			job.managed_adapter=="quarry_descent" then return {} end
+			job.managed_adapter=="quarry_descent" or
+			job.managed_adapter=="quarry_descent_clearance" then return {} end
 	if job.managed_adapter=="wheat" or job.managed_adapter=="crop" then
 		return {{kind="replant",target=copy(job.target),
 			work_pos={x=job.work_pos.x,y=job.work_pos.y-1,z=job.work_pos.z},
@@ -472,26 +493,30 @@ local function successors(job)
 	local remaining = {}
 	for _, cell in ipairs(job.tree_cells or {}) do
 		if not base or cell.y < base.y then base = cell end
-		if cell.y < job.work_pos.y then remaining[#remaining+1] = copy(cell) end
+		local current = cell.x == job.work_pos.x and cell.y == job.work_pos.y and
+			cell.z == job.work_pos.z
+		local node = not current and core.get_node_or_nil(cell)
+		if not current and node and node.name == job.expected.name then
+			remaining[#remaining+1] = copy(cell)
+		end
 	end
 	if not base then return nil,"tree base unavailable" end
-	table.sort(remaining, function(a,b) return a.y>b.y end)
+	table.sort(remaining, function(a,b) return a.y<b.y end)
 	if #remaining > 0 then
-		local cell = remaining[1]
-		local standing=api.find_standing(cell,job.actor,2)
+		local cell=remaining[1]
+		local standing=api.find_standing(cell,job.actor,3)
 		local node=core.get_node_or_nil(cell)
-		if not standing or not node or node.name~=job.expected.name then return nil,"tree changed" end
+		if not standing or not node or node.name~=job.expected.name then
+			return nil,"tree changed"
+		end
 		local cut=api._copy(job)
 		cut.id,cut.harvest_phase,cut.harvest_resident,cut.resident=nil,nil,nil,nil
 		cut.work_pos,cut.target,cut.tree_cells,cut.tree_base=copy(cell),standing,remaining,copy(base)
 		cut.expected={name=node.name,param2=node.param2 or 0}
-		-- Payloads can settle against a remaining trunk while their original
-		-- standing cell is too low to reach them. Finish that compact timber
-		-- transaction ahead of unrelated stockpile work; later cuts clear the
-		-- obstruction through the same protected harvest and drop safeguards.
+		-- A higher cut settles payloads against the remaining trunk. Finish
+		-- that compact timber transaction ahead of unrelated stockpile work.
 		cut.priority=95
 		return {cut}
-
 	end
 	return {{kind="replant",target=api.find_standing(base,job.actor) or copy(job.target),
 		work_pos=copy(base),expected={name="air",param2=0},sapling=trunks[job.expected.name],
@@ -499,7 +524,43 @@ local function successors(job)
 		actor=job.actor,area_id=job.area_id,role="lumberjack",priority=70}}
 end
 
+function api.validate_quarry_overburden_cut(village_id,job)
+	local soil = {
+		["default:dirt"] = true,
+		["default:dirt_with_grass"] = true,
+		["default:dirt_with_dry_grass"] = true,
+		["default:dirt_with_snow"] = true,
+	}
+	local village=api._load(village_id)
+	local area=village and api.area_for(village,job and job.area_id)
+	local pos=job and job.work_pos
+	if not village or not area or area.kind~="stone" or
+			area.actor~=village.setup_actor or job.actor~=village.setup_actor or
+			not pos or not job.expected or not soil[job.expected.name] or
+			not api.in_approved_area(village,pos,job.area_id) then return false end
+	local above=core.get_node_or_nil({x=pos.x,y=pos.y+1,z=pos.z})
+	if not above or above.name~="air" then return false end
+	local cursor={x=pos.x,y=pos.y-1,z=pos.z}
+	for _=1,8 do
+		local node=core.get_node_or_nil(cursor)
+		if not node then return false end
+		if node.name=="default:stone" then
+			return not core.is_protected(pos,job.actor) and
+				not core.is_protected(pos,"") and
+				not core.is_protected(cursor,job.actor) and
+				not core.is_protected(cursor,"")
+		end
+		if not soil[node.name] or core.is_protected(cursor,job.actor) or
+				core.is_protected(cursor,"") then return false end
+		cursor={x=cursor.x,y=cursor.y-1,z=cursor.z}
+	end
+	return false
+end
+
 local function snow_job_is_valid(village_id,job)
+	if job.managed_adapter=="stuck_path_cut" then
+		return api.stuck_path_cut_valid and api.stuck_path_cut_valid(village_id,job) or false
+	end
 	if job.managed_adapter=="path_repair_cut" then
 		return api.path_repair_cut_valid and api.path_repair_cut_valid(village_id,job) or false
 	end
@@ -539,42 +600,20 @@ local function snow_job_is_valid(village_id,job)
 	if job.managed_adapter=="quarry_descent" then
 		return api.validate_quarry_descent_cut(village_id, job)
 	end
+	if job.managed_adapter=="quarry_descent_clearance" then
+		return api.validate_quarry_descent_clearance(village_id, job)
+	end
+	if job.managed_adapter=="quarry_escape" then
+		return api.validate_quarry_escape(village_id,job)
+	end
 	if job.managed_adapter=="quarry_overburden" then
-		local soil = {
-			["default:dirt"] = true,
-			["default:dirt_with_grass"] = true,
-			["default:dirt_with_dry_grass"] = true,
-			["default:dirt_with_snow"] = true,
-		}
-		local village=api._load(village_id)
-		local area=village and api.area_for(village,job.area_id)
-		local pos=job.work_pos
-		if not village or not area or area.kind~="stone" or
-				area.actor~=village.setup_actor or job.actor~=village.setup_actor or
-				not pos or not job.expected or not soil[job.expected.name] or
-				not api.in_approved_area(village,pos,job.area_id) then return false end
-		local above=core.get_node_or_nil({x=pos.x,y=pos.y+1,z=pos.z})
-		if not above or above.name~="air" then return false end
-		local cursor={x=pos.x,y=pos.y-1,z=pos.z}
-		for _=1,8 do
-			local node=core.get_node_or_nil(cursor)
-			if not node then return false end
-			if node.name=="default:stone" then
-				return not core.is_protected(pos,job.actor) and
-					not core.is_protected(pos,"") and
-					not core.is_protected(cursor,job.actor) and
-					not core.is_protected(cursor,"")
-			end
-			if not soil[node.name] or core.is_protected(cursor,job.actor) or
-					core.is_protected(cursor,"") then return false end
-			cursor={x=cursor.x,y=cursor.y-1,z=cursor.z}
-		end
-		return false
+		return api.validate_quarry_overburden_cut(village_id,job)
 	end
 	if job.managed_adapter=="field_flora" then
 		local village=api._load(village_id)
 		local area=village and api.area_for(village,job.area_id)
-		local soil_pos=job.field_soil
+		local bootstrap_plan=village and village.bootstrap_field_clearance
+		local soil_pos=job.field_soil or bootstrap_plan and bootstrap_plan.soil
 		local soil_pos_valid=soil_pos and api.is_safe_node_position(soil_pos)
 		local soil=soil_pos_valid and core.get_node_or_nil(soil_pos)
 		local pos=soil_pos and {x=soil_pos.x,y=soil_pos.y+1,z=soil_pos.z}
@@ -584,19 +623,19 @@ local function snow_job_is_valid(village_id,job)
 			area.id==job.area_id and (area.kind=="field_clearance" or
 				area.kind=="field") and
 			area.actor==job.actor and job.actor==village.setup_actor and
-			node and node.name==job.expected.name and def and def.buildable_to and
-			not def.walkable and core.get_item_group(node.name,"flora")>0 and
+			node and node.name==job.expected.name and def and
 			api.is_bootstrap_clearable and api.is_bootstrap_clearable(node) and
 			soil and core.get_item_group(soil.name,"soil")==1 and
 			api.inside_village(village,soil_pos) and
 			not core.is_protected(pos,job.actor) and not core.is_protected(pos,"") and
 			not core.is_protected(soil_pos,job.actor) and not core.is_protected(soil_pos,"")
 		if job.field_soil then
-			return common and area.kind=="field" and
+			return common and def.buildable_to and not def.walkable and
+				core.get_item_group(node.name,"flora")>0 and area.kind=="field" and
 				api.in_approved_area(village,soil_pos,job.area_id) and
 				api.default_wheat_irrigation_near(soil_pos)
 		end
-		local plan=village and village.bootstrap_field_clearance
+		local plan=bootstrap_plan
 		return common and plan and plan.area_id==job.area_id and
 			plan.soil and api.near(plan.soil,soil_pos,0.01) and
 			plan.cover==job.expected.name and area.kind=="field_clearance" and
@@ -677,33 +716,122 @@ end
 local function dig_with_actual_drops(job,object,node)
 	local previous = core.get_node_drops
 	local previous_minetest = type(minetest)=="table" and minetest.get_node_drops
-	local captured,seen
+	local previous_add_item = core.add_item
+	local seen
+	local actual_drops={}
 	local function get_drops(candidate,...)
 		local values = previous(candidate,...)
 		local name = type(candidate)=="table" and candidate.name or candidate
-		local pos = select(4,...) -- Fifth overall argument: node, toolname, tool, digger, pos
+		local pos = select(4,...)
 		if not seen and name==job.expected.name and type(values)=="table" and pos and
 				pos.x==job.work_pos.x and pos.y==job.work_pos.y and pos.z==job.work_pos.z then
-			captured={}
-			for index,value in ipairs(values) do captured[index]=ItemStack(value):to_string() end
 			seen=true
 		end
 		return values
 	end
 	core.get_node_drops=get_drops
+	-- Managed harvests journal their drops into resident cargo below. Avoid
+	-- creating transient item entities from inside the worker step.
+	core.add_item=function(_, item)
+		local stack=ItemStack(item)
+		if not stack:is_empty() then actual_drops[#actual_drops+1]=stack:to_string() end
+		return true
+	end
 	if type(minetest)=="table" and type(minetest.get_node_drops)=="function" then
 		minetest.get_node_drops=get_drops
 	end
 	local result = pack_results(pcall(core.node_dig,job.work_pos,node,object))
 	core.get_node_drops=previous
+	core.add_item=previous_add_item
 	if type(minetest)=="table" then minetest.get_node_drops=previous_minetest end
 	if not result[1] then error(result[2],0) end
 	if not result[2] or not seen then return false,"drop capture requires inspection" end
-	if (#captured==0 and job.managed_adapter~="bootstrap_flora" and
-			job.managed_adapter~="field_flora") or #captured>8 then
+	if (#actual_drops==0 and job.managed_adapter~="bootstrap_flora" and
+			job.managed_adapter~="field_flora") or #actual_drops>8 then
 		return false,"drop contents require inspection"
 	end
-	return true,captured
+	return true,actual_drops
+end
+
+local managed_retry_log = {}
+local function retarget_lumber_cut(job, object, village_id, resident_id, lease)
+	if job.managed_adapter ~= "lumber" or not api.find_reachable_standing or
+			not api.retarget_work then return false end
+	local origin = object:get_pos()
+	local village = api._load(village_id)
+	if not origin or not village then return false end
+	-- Migrate saved top-down tree jobs. Earlier lumber jobs target the highest
+	-- trunk cell, but the lower logs block a ground-level worker's cut ray. Move
+	-- the same leased job to the lowest still-present trunk before retrying.
+	if type(job.tree_cells) == "table" and not job.harvest_phase and
+			not job.tree_scaffold and type(lease) == "table" and
+			api.has_job_lease(village_id, resident_id, job.id, lease.token) then
+		local cells = api._copy(job.tree_cells)
+		table.sort(cells, function(a, b) return a.y < b.y end)
+		local lowest
+		for _, cell in ipairs(cells) do
+			local node = core.get_node_or_nil(cell)
+			if node and node.name == job.expected.name then
+				lowest = cell
+				break
+			end
+		end
+		if lowest and lowest.y < job.work_pos.y then
+			local node = core.get_node_or_nil(lowest)
+			local standing = node and api.find_standing(lowest, job.actor, 2)
+			if standing and api.line_to_node_clear(standing, lowest) then
+				local queued
+				for _, candidate in ipairs(village.jobs or {}) do
+					if candidate.id == job.id then queued = candidate; break end
+				end
+				if queued and api.has_job_lease(village_id, resident_id,
+						job.id, lease.token) then
+					local old_work, old_expected = api._copy(queued.work_pos),
+						api._copy(queued.expected)
+					queued.work_pos = api._copy(lowest)
+					queued.expected = {name=node.name, param2=node.param2 or 0}
+					if api._save(village) then
+						if api.retarget_work(object, standing, village_id, resident_id) then
+							job.work_pos = api._copy(lowest)
+							job.expected = api._copy(queued.expected)
+							return true
+						end
+					end
+					queued.work_pos, queued.expected = old_work, old_expected
+					if not api._save(village) then
+						core.log("error", "[freeminer_villagers] lumber cut migration " ..
+							"rollback failed village=" .. tostring(village_id) ..
+							" job=" .. tostring(job.id))
+					end
+				end
+			end
+		end
+	end
+	local old = job.target
+	local target = api.find_reachable_standing(origin, job.work_pos, job.actor,
+		2, nil, function(candidate)
+		return not (old and api.near(candidate, old, 0.01)) and
+			not core.is_protected(candidate, job.actor) and
+			not core.is_protected(candidate, "") and
+			api.resource_standing_allowed(village, job.area_id, job.work_pos,
+				candidate) and
+			api.line_to_node_clear(candidate, job.work_pos)
+	end, 1, 1, 3)
+	if not target then return false end
+	return api.retarget_work(object, target, village_id, resident_id) == true
+end
+local function managed_harvest_retry(job, village_id, resident_id, reason)
+	local now = core.get_us_time() / 1000000
+	local key = tostring(village_id) .. ":" .. tostring(job.id)
+	local previous = managed_retry_log[key]
+	if not previous or previous.reason ~= reason or now - previous.at >= 10 then
+		managed_retry_log[key] = {reason=reason, at=now}
+		core.log("action", "[fm_villagers] event=managed_harvest_retry village=" ..
+			tostring(village_id) .. " resident=" .. tostring(resident_id) ..
+			" job=" .. tostring(job.id) .. " adapter=" ..
+			tostring(job.managed_adapter) .. " reason=" .. tostring(reason))
+	end
+	return "retry"
 end
 
 function api.perform_managed_harvest(job,object,village_id,resident_id,lease)
@@ -711,26 +839,69 @@ function api.perform_managed_harvest(job,object,village_id,resident_id,lease)
 	local carry=api.get_resident_carry(village_id,resident_id)
 	if carry.transfer or carry.stack~="" then
 		if carry.transfer then api.resolve_transfer(village_id,resident_id,job.actor) end
-		return carry.transfer and "wait" or "retry"
+		return carry.transfer and "wait" or
+			managed_harvest_retry(job, village_id, resident_id, "resident cargo is occupied")
 	end
-	local checked=api.check_gather_job(village_id,resident_id,lease.job_id,lease.token)
+	local resident_village=api._load(village_id)
+	local resident=resident_village and resident_village.residents[resident_id]
+	if resident and api.resident_inventory_deliverable_count(resident)>0 and
+			not api.resident_inventory_has_free_slot(resident) then
+		if api.queue_delivery then
+			local delivery = api.queue_delivery(village_id,resident_id,
+				job.actor or resident_village.setup_actor or "",nil,true)
+			if delivery then return "retry" end
+		end
+		return managed_harvest_retry(job, village_id, resident_id,
+			"inventory delivery could not be queued")
+	end
+	local checked, check_error=api.check_gather_job(village_id,resident_id,lease.job_id,lease.token)
+	local adapter_valid = snow_job_is_valid(village_id, job)
 	local sapling_ready=(job.managed_adapter=="lumber" or
 		job.managed_adapter=="wheat" or job.managed_adapter=="crop") and
 		api.validate_sapling_job_reservation(village_id,resident_id,lease.job_id,lease.token,job.actor)
 	if not checked or checked.managed_adapter~=job.managed_adapter or
-			not snow_job_is_valid(village_id,job) or
+			not adapter_valid or
 			((job.managed_adapter=="lumber" or job.managed_adapter=="wheat" or
-				job.managed_adapter=="crop") and not sapling_ready) then return "retry" end
+				job.managed_adapter=="crop") and not sapling_ready) then
+		-- Terrain can change after managed work is planned. Retrying an adapter
+		-- whose saved target no longer validates pins the resident to a job that
+		-- can never pass inspect_resource_site again. Let its planner survey the
+		-- changed site and queue a fresh job.
+		local quarry_adapter = job.managed_adapter == "quarry_overburden" or
+			job.managed_adapter == "quarry_descent" or
+			job.managed_adapter == "quarry_descent_clearance" or
+			job.managed_adapter == "quarry_escape"
+		local path_repair_adapter = job.managed_adapter == "path_repair_cut" or
+			job.managed_adapter == "stuck_path_cut"
+		if (quarry_adapter or path_repair_adapter) and
+				(check_error == "resource changed" or not adapter_valid) then
+			core.log("action", "[fm_villagers] event=managed_harvest_superseded village=" ..
+				tostring(village_id) .. " resident=" .. tostring(resident_id) ..
+				" job=" .. tostring(lease.job_id) .. " adapter=" ..
+				tostring(job.managed_adapter) .. " reason=" ..
+				(check_error == "resource changed" and "resource changed" or
+					"managed plan no longer validates this work"))
+			return "done"
+		end
+		return managed_harvest_retry(job, village_id, resident_id,
+			"lease validation failed: " .. tostring(check_error or
+				checked and checked.managed_adapter ~= job.managed_adapter and "adapter changed" or
+				not adapter_valid and "managed adapter rejected work" or
+				"harvest precondition changed"))
+	end
 	-- Managed lumber and crop harvests use the same game-defined tool ranking
 	-- as ordinary gathering. This lets a resident use a carried axe or hoe
 	-- without treating an empty hand as an automatic failure.
 	if api.ensure_best_stockpile_dig_tool and
 			api.ensure_best_stockpile_dig_tool(checked,object,village_id,resident_id) then
-		return "retry"
+		return managed_harvest_retry(job, village_id, resident_id,
+			"waiting to equip a better tool")
 	end
 	local choice=api.worker_dig_tool and
 		api.worker_dig_tool(checked,object,village_id,resident_id)
-	if not choice or not choice.available then return "retry" end
+	if not choice or not choice.available then
+		return managed_harvest_retry(job, village_id, resident_id, "no usable dig tool")
+	end
 	local tool=object:get_wielded_item()
 	if choice.source=="inventory" then
 		local swapped=api.swap_wield_inventory_slot(village_id,resident_id,
@@ -752,9 +923,52 @@ function api.perform_managed_harvest(job,object,village_id,resident_id,lease)
 		return swapped and "wait" or "retry"
 	end
 	local def=core.registered_nodes[checked.expected.name]
-	if not def or not api.line_to_node_clear(object:get_pos(),job.work_pos) then return "retry" end
+	local clear_line=api.line_to_node_clear(object:get_pos(),job.work_pos)
+	local quarry_cut=job.managed_adapter=="quarry_descent" and
+		api.validate_quarry_descent_cut and
+		api.validate_quarry_descent_cut(village_id,job) and
+		api.near(object:get_pos(),job.work_pos,2.5)
+	local quarry_overburden=job.managed_adapter=="quarry_overburden" and
+		api.validate_quarry_overburden_cut and
+		api.validate_quarry_overburden_cut(village_id,job) and
+		api.near(object:get_pos(),job.work_pos,2.5)
+	local quarry_clearance=job.managed_adapter=="quarry_descent_clearance" and
+		api.validate_quarry_descent_clearance and
+		api.validate_quarry_descent_clearance(village_id,job) and
+		api.near(object:get_pos(),job.work_pos,2.5)
+	local quarry_escape=job.managed_adapter=="quarry_escape" and
+		api.validate_quarry_escape and api.validate_quarry_escape(village_id,job) and
+		api.near(object:get_pos(),job.work_pos,2.5)
+	-- Bootstrap field preparation intentionally removes solid dirt or other
+	-- clearable cover above a surveyed soil node. The adapter validation above
+	-- pins this cut to its saved field plan; requiring a ray through the cover
+	-- itself makes the only useful close-range approach impossible.
+	local field_clearance=job.managed_adapter=="field_flora" and not job.field_soil and
+		adapter_valid and api.near(object:get_pos(),job.work_pos,2.5)
+	local bootstrap_clearance=job.managed_adapter=="bootstrap_flora" and
+		adapter_valid and api.near(object:get_pos(),job.work_pos,2.5)
+	local path_repair_cut=job.managed_adapter=="path_repair_cut" and
+		api.path_repair_cut_valid and api.path_repair_cut_valid(village_id,job) and
+		api.near(object:get_pos(),job.work_pos,2.5)
+	if not def or (not clear_line and not quarry_cut and not quarry_overburden and
+			not quarry_clearance and not quarry_escape and not field_clearance and not bootstrap_clearance and
+			not path_repair_cut) then
+		if not clear_line and retarget_lumber_cut(job, object, village_id, resident_id,
+				lease) then
+			return "wait"
+		end
+		return managed_harvest_retry(job, village_id, resident_id,
+			"cut validation failed clear_line=" .. tostring(clear_line) ..
+			" quarry_cut=" .. tostring(quarry_cut) ..
+			" quarry_overburden=" .. tostring(quarry_overburden) ..
+			" clearance=" .. tostring(quarry_clearance) ..
+			" field_clearance=" .. tostring(field_clearance) ..
+			" bootstrap_clearance=" .. tostring(bootstrap_clearance))
+	end
 	local params={diggable=true,time=choice.time}
-	if type(params.time)~="number" or params.time<0 or params.time>30 then return "retry" end
+	if type(params.time)~="number" or params.time<0 or params.time>30 then
+		return managed_harvest_retry(job, village_id, resident_id, "invalid dig duration")
+	end
 	local now=core.get_us_time()/1000000
 	local progress=started[object]
 	if not progress or progress.token~=lease.token or progress.tool~=tool:to_string() then
@@ -766,24 +980,39 @@ function api.perform_managed_harvest(job,object,village_id,resident_id,lease)
 	local node=core.get_node_or_nil(job.work_pos)
 	local before=api._item_sources(job.work_pos)
 	if not node or not before or not snow_job_is_valid(village_id,job) or
-			not api.check_gather_job(village_id,resident_id,lease.job_id,lease.token) then return "retry" end
-	local following=successors(job)
-	if following==nil or (job.managed_adapter=="lumber" and not job.tree_cells) or
-			not api.prepare_gather_harvest(village_id,resident_id,lease.job_id,lease.token) then
-		return "retry"
+			not api.check_gather_job(village_id,resident_id,lease.job_id,lease.token) then
+		return managed_harvest_retry(job, village_id, resident_id,
+			"node, drop scan, job plan, or reach changed before dig")
+	end
+	local following, successor_error=successors(job)
+	if following==nil then
+		return managed_harvest_retry(job, village_id, resident_id,
+			"successor planning failed: " .. tostring(successor_error or "no successors"))
+	end
+	if job.managed_adapter=="lumber" and type(job.tree_cells)~="table" then
+		return managed_harvest_retry(job, village_id, resident_id,
+			"lumber job has no saved tree cells")
+	end
+	local prepared, prepare_error=api.prepare_gather_harvest(village_id,resident_id,
+		lease.job_id,lease.token)
+	if not prepared then
+		return managed_harvest_retry(job, village_id, resident_id,
+			"harvest journal preparation failed: " .. tostring(prepare_error))
 	end
 	local applied,drops=dig_with_actual_drops(job,object,node)
 	if not applied then
 		core.log("warning","[fm_villagers] harvest requires inspection village="..village_id..
 			" job="..lease.job_id.." reason="..tostring(drops))
-		return "retry"
+		return managed_harvest_retry(job, village_id, resident_id,
+			"game dig path rejected drop capture: " .. tostring(drops))
 	end
 	local dispersed, reason = api.disperse_harvest(village_id,
-			resident_id,lease,before,drops,following)
+			resident_id,lease,before,drops,following,false,true)
 	if not dispersed then
-		core.log("warning", "[fm_villagers] harvest requires inspection village=" .. village_id ..
+		core.log("warning", "[freeminer_villagers] harvest requires inspection village=" .. village_id ..
 				" job=" .. lease.job_id .. " reason=" .. tostring(reason))
-		return "retry"
+		return managed_harvest_retry(job, village_id, resident_id,
+			"harvest delivery journal failed: " .. tostring(reason))
 	end
 	return "done"
 end

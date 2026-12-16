@@ -1,5 +1,5 @@
 -- Mob species registration module.
-return function(core, feed_from_player, common_properties, grazer_food_items, cow_food_nodes, cow_food_top_only, cow_food_regrowth, wolf_food_items)
+return function(core, common_properties, grazer_food_items, cow_food_nodes, cow_food_top_only, cow_food_regrowth, wolf_food_items)
 	core.register_native_mob("freeminer:rabbit", {
 		initial_properties = common_properties({
 			hp_max = 5, physical = true, collide_with_objects = false,
@@ -23,7 +23,7 @@ return function(core, feed_from_player, common_properties, grazer_food_items, co
 		home_radius = 48,
 		spawn_max_population = 48, spawn_max_per_block = 3,
 		spawn_level_spread = 512, spawn_level_octaves = 3, spawn_level_salt = 97,
-		on_rightclick = function(self, clicker) feed_from_player(self, clicker) end,
+		feed_on_rightclick = true,
 	})
 
 	-- Explicitly spawned reproduction fixture for the one-parent birth path.
@@ -209,19 +209,10 @@ return function(core, feed_from_player, common_properties, grazer_food_items, co
 		hearing_radius = 24, hearing_species = {"freeminer:cow", "freeminer:sheep"},
 		alarm_radius = 24, alarm_strength = 1.2, alarm_threshold = 0.35,
 		alarm_interval = 2, alarm_on_impact = true, alarm_impact_speed = 6,
-		on_alarm = function(self) local pos = self.object and self.object
-				: get_pos() if pos then core.sound_play("fm_mob_sheep_alarm",
-						  {
-								  pos = pos,
-								  gain = 0.35,
-								  max_hear_distance = 20,
-						  },
-						  true) end end,
+		alarm_sound = "fm_mob_sheep_alarm",
 		wander = true, spawn_min_temperature = -10, spawn_max_temperature = 45,
-		on_rightclick = function(self, clicker) feed_from_player(self, clicker) end,
-		on_death = function(self) local pos = self.object
-				: get_pos() if pos then core.add_item(pos, "freeminer_mobs:raw_mutton")
-						  end end,
+		feed_on_rightclick = true,
+		death_drops = {"freeminer_mobs:raw_mutton"},
 	})
 
 	local highland_sheep = table.copy(core.registered_native_mobs["freeminer:sheep"])

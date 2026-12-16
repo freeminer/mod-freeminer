@@ -355,6 +355,9 @@ local function setup()
 		core.set_node({x=x,y=fixture_y,z=z},{name="default:dirt"})
 		for y=fixture_y+1,fixture_y+5 do core.set_node({x=x,y=y,z=z},{name="air"}) end
 	end end
+	-- Keep the irrigation source from draining into the ungenerated cell below
+	-- the fixture plane before the farming probe starts.
+	core.set_node({x=3,y=fixture_y-1,z=4},{name="default:dirt"})
 	core.set_node({x=3,y=fixture_y,z=4},{name="default:water_source"})
 	for _,soil in ipairs(soils) do core.set_node(soil,{name="farming:soil_wet"}) end
 	core.set_node(tree,{name="default:tree"})
@@ -594,7 +597,11 @@ core.register_globalstep(function()
 		local carry=api.get_resident_carry(id,"farmer")
 		for _,job in ipairs(village.jobs) do
 			core.log("action","VILLAGE_GROWTH_JOB_STATE id="..tostring(job.id)..
-				" kind="..tostring(job.kind).." phase="..tostring(job.harvest_phase or job.plant_phase)..
+				" kind="..tostring(job.kind).." adapter="..tostring(job.managed_adapter)..
+				" item="..tostring(job.item)..
+				" output="..tostring(job.output).." recipe="..tostring(job.recipe)..
+				" work="..tostring(job.work_pos and core.pos_to_string(job.work_pos))..
+				" phase="..tostring(job.harvest_phase or job.plant_phase or job.process_phase)..
 				" resident="..tostring(job.resident).." harvest_owner="..tostring(job.harvest_resident)..
 				" source="..tostring(job.source_guid).." drop="..tostring(job.drop_name)..
 				" carried="..tostring(carry and carry.stack)..
@@ -614,6 +621,29 @@ core.register_globalstep(function()
 		local observer_pos=observer and observer:get_pos()
 		core.log("action","VILLAGE_GROWTH_OBSERVER count="..#core.get_connected_players()..
 			" pos="..tostring(observer_pos and core.pos_to_string(observer_pos)))
+		for _, soil in ipairs(soils) do
+			local soil_node = core.get_node_or_nil(soil)
+			local crop_pos = {x=soil.x,y=soil.y+1,z=soil.z}
+			local crop_node = core.get_node_or_nil(crop_pos)
+			local light = core.get_node_light(crop_pos, 0.5)
+			local irrigated = api.default_wheat_irrigation_near(soil)
+			local climate, climate_error = api.is_default_crop_climate_suitable(
+				"farming:seed_wheat", crop_pos)
+			local rejection
+			for _, offset in ipairs({{1,0},{-1,0},{0,1},{0,-1}}) do
+				local standing = {x=soil.x+offset[1],y=soil.y+1,z=soil.z+offset[2]}
+				local site, site_error = api.inspect_default_wheat_plant_site(
+					id, "field", soil, standing)
+				if site then rejection = "accepted"; break end
+				rejection = rejection or site_error
+			end
+			core.log("action","VILLAGE_GROWTH_FIELD_CELL soil="..core.pos_to_string(soil)..
+				" node="..tostring(soil_node and soil_node.name)..
+				" crop="..tostring(crop_node and crop_node.name)..
+				" light="..tostring(light).." irrigated="..tostring(irrigated)..
+				" climate="..tostring(climate)..":"..tostring(climate_error)..
+				" reject="..tostring(rejection))
+		end
 	end
 		if now-started_at>600 then
 		core.log("warning",string.format("VILLAGE_GROWTH_STALLED wheat=%d growth=%d logs=%d fuel_burned=%d seed=%s grain=%s flour=%s fuel=%s client_joined=%s",

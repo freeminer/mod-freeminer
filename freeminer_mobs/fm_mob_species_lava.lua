@@ -99,18 +99,7 @@ return function(core, common_properties)
 		-- The native movement controller routes through lava to a checked nearby
 		-- bank before switching to ground navigation for a dry player target.
 		hunt_shore_pursuit = true,
-		can_hunt_player = function(self, object)
-			local pos = object and object:get_pos()
-			if not pos then return false end
-			local node = core.get_node_or_nil(pos)
-			local def = node and core.registered_nodes[node.name]
-			if not def or node.name == "ignore" then return false end
-			if (def.liquidtype or "none") ~= "none" and
-					core.get_item_group(node.name, "lava") > 0 then
-				return true
-			end
-			return core.find_node_near(pos, 6, "group:lava", true) ~= nil
-		end,
+		hunt_player_habitat = "lava",
 		spawn_min_level = 3,
 		spawn_max_level = 5,
 		spawn_min_temperature = 0,

@@ -1,6 +1,20 @@
 -- Incremental surveys do not emerge blocks or edit terrain. Callers may select
 -- exact node names or a bounded `group:<name>` selector from their adapter.
 local api = freeminer_villagers
+api.QUARRY_DESCENT_CLEARANCE_REACH = 2.5
+
+function api.is_food_resource(name)
+	if type(name) ~= "string" then return false end
+	if api._meal_values and api._meal_values[name] ~= nil then return true end
+	local definition = core.registered_items[name] or core.registered_nodes[name]
+	for group, value in pairs(definition and definition.groups or {}) do
+		if type(group) == "string" and (group == "food" or
+				group:match("^food_")) and type(value) == "number" and value > 0 then
+			return true
+		end
+	end
+	return false
+end
 local crop_soil_adapters = {}
 
 local function valid_crop_soil_profile(profile)
@@ -205,7 +219,9 @@ function api.survey_default_wheat_field(village_id, area_id, cursor, limit, regi
 			result.protected = result.protected + 1
 		else
 			local entry = {pos=crop_pos, soil=soil, name=node.name, param2=node.param2 or 0}
-			local light = core.get_node_light(crop_pos)
+			-- Match Farming's daytime light check so a site remains plantable
+			-- when the village planner happens to run during night.
+			local light = core.get_node_light(crop_pos, 0.5)
 			entry.light = light
 			if light == nil then
 				result.unknown_light = result.unknown_light + 1
@@ -249,29 +265,57 @@ function api.is_default_crop_climate_suitable(seed_name, crop_pos)
 	if not plant then return false, "crop definition unavailable" end
 	local crop_def = core.registered_nodes[modname .. ":" .. plantname .. "_1"]
 	if not crop_def then return false, "crop definition unavailable" end
-	local light = core.get_node_light(crop_pos)
+	-- Farming's ABM checks light at daytime. With the default time-of-day
+	-- argument, get_node_light uses the current day/night ratio and can reject
+	-- otherwise valid fields whenever a villager plans during night.
+	local light = core.get_node_light(crop_pos, 0.5)
+	-- Farming's growth ABM only rejects light below minlight; it does not
+	-- enforce maxlight. In MTG, full sunlight is LIGHT_SUN (15) while maxlight
+	-- is LIGHT_MAX (14), so an upper-bound check would reject open-air fields.
 	if type(light) ~= "number" or light ~= light or
-			light < (crop_def.minlight or 1) or
-			light > (crop_def.maxlight or 14) then
+			light < (crop_def.minlight or 1) then
 		return false, "crop outside light range"
 	end
 	if type(default) ~= "table" or not default.weather then return true end
-	if type(core.get_heat) ~= "function" or type(core.get_humidity) ~= "function" then
-		return false, "climate data unavailable"
+	-- Farming's registered plants do not define climate bounds by default.
+	-- Weather-enabled worlds should enforce only limits a crop actually sets;
+	-- requiring all four fields made ordinary wheat impossible to plant.
+	local check_heat = plant.heat_min ~= nil or plant.heat_max ~= nil
+	local check_humidity = plant.humidity_min ~= nil or plant.humidity_max ~= nil
+	if not check_heat and not check_humidity then return true end
+	local function valid_range(minimum, maximum)
+		return type(minimum) == "number" and type(maximum) == "number" and
+			minimum == minimum and maximum == maximum and
+			math.abs(minimum) < math.huge and math.abs(maximum) < math.huge and
+			minimum <= maximum
 	end
-	local heat = core.get_heat(crop_pos)
-	local humidity = core.get_humidity(crop_pos)
-	if type(heat) ~= "number" or heat ~= heat or math.abs(heat) == math.huge or
-			type(humidity) ~= "number" or humidity ~= humidity or
-			math.abs(humidity) == math.huge then
-		return false, "climate data unavailable"
+	if (check_heat and not valid_range(plant.heat_min, plant.heat_max)) or
+			(check_humidity and not valid_range(plant.humidity_min, plant.humidity_max)) then
+		return false, "invalid crop climate range"
 	end
-	if type(plant.heat_min) ~= "number" or type(plant.heat_max) ~= "number" or
-			type(plant.humidity_min) ~= "number" or
-			type(plant.humidity_max) ~= "number" or heat < plant.heat_min or
-			heat > plant.heat_max or humidity < plant.humidity_min or
-			humidity > plant.humidity_max then
-		return false, "crop outside climate range"
+	local heat, humidity
+	if check_heat then
+		if type(core.get_heat) ~= "function" then return false, "heat data unavailable" end
+		heat = core.get_heat(crop_pos)
+		if type(heat) ~= "number" or heat ~= heat or math.abs(heat) == math.huge then
+			return false, "heat data unavailable"
+		end
+		if heat < plant.heat_min or heat > plant.heat_max then
+			return false, "crop outside heat range"
+		end
+	end
+	if check_humidity then
+		if type(core.get_humidity) ~= "function" then
+			return false, "humidity data unavailable"
+		end
+		humidity = core.get_humidity(crop_pos)
+		if type(humidity) ~= "number" or humidity ~= humidity or
+				math.abs(humidity) == math.huge then
+			return false, "humidity data unavailable"
+		end
+		if humidity < plant.humidity_min or humidity > plant.humidity_max then
+			return false, "crop outside humidity range"
+		end
 	end
 	return true
 end
@@ -378,9 +422,13 @@ function api.survey_default_tillable_field(village_id, area_id, cursor, limit, s
 						core.registered_nodes[soil_def.base] and
 						core.registered_nodes[soil_def.dry] and
 						core.registered_nodes[soil_def.wet] and
-						(core.get_node_light(crop) or 0) >= min_light and
+						(core.get_node_light(crop, 0.5) or 0) >= min_light and
 						(not seed_name or api.is_default_crop_climate_suitable(seed_name, crop)) and
-						(not seed_name or api.is_registered_crop_soil_suitable(seed_name, node.name)) and
+						-- Fertility belongs to the soil produced by hoeing, not the
+						-- untouched base node. Default dirt itself lacks farming's
+						-- grassland group even though its wet soil is wheat-compatible.
+						(not seed_name or api.is_registered_crop_soil_suitable(
+							seed_name, soil_def.wet)) and
 						api.crop_soil_irrigated(soil, node.name,
 							soil_def and soil_def.adapter) then
 					result.tillable[#result.tillable + 1] = {soil=soil, name=node.name,
@@ -403,8 +451,33 @@ local function valid_pos(pos)
 	return true
 end
 
+-- A wood resource area may intentionally contain only the trunk column. The
+-- worker needs a reachable stance beside the trunk; keep the work node inside
+-- the declared area and bound the stance to the normal wood interaction reach.
+local function wood_reach_distance_sq(work, standing)
+	local dx, dy, dz = work.x - standing.x, work.y - standing.y, work.z - standing.z
+	-- A worker can reach upward from its body, rather than from its feet.
+	if dy > 0 then dy = math.max(0, dy - 1) end
+	return dx * dx + dy * dy + dz * dz
+end
+
+function api.resource_standing_allowed(village, area_id, work, standing)
+	if not valid_pos(work) or not valid_pos(standing) or
+			not api.in_approved_area(village, work, area_id) then return false end
+	if api.in_approved_area(village, standing, area_id) then return true end
+	local area = api.area_for(village, area_id)
+	if not area or area.kind ~= "wood" then
+		return false
+	end
+	local dx, dz = standing.x - work.x, standing.z - work.z
+	local horizontal_distance_sq = dx * dx + dz * dz
+	local distance_sq = wood_reach_distance_sq(work, standing)
+	return horizontal_distance_sq > 0 and distance_sq <= 5
+end
+
 -- This validates a candidate, not a route or the eventual node mutation.
-function api.inspect_resource_site(village_id, area_id, work, standing, expected)
+function api.inspect_resource_site(village_id, area_id, work, standing, expected,
+		interaction_radius)
 	local village, err = api.get(village_id)
 	if not village then return nil, err end
 	local area
@@ -413,6 +486,17 @@ function api.inspect_resource_site(village_id, area_id, work, standing, expected
 	end
 	if not area or not valid_pos(work) or not valid_pos(standing) then
 		return nil, "invalid area or position"
+	end
+	if area.kind == "wood" then
+		if not api.resource_standing_allowed(village, area_id, work, standing) then
+			return nil, "standing position outside resource area"
+		end
+	elseif area.kind ~= "stone" and area.kind ~= "field" then
+		for _, axis in ipairs({"x", "y", "z"}) do
+			if standing[axis] < area.min[axis] or standing[axis] > area.max[axis] then
+				return nil, "standing position outside resource area"
+			end
+		end
 	end
 	local bounds_work=work
 	local observed=api.is_safe_node_position(work) and core.get_node_or_nil(work)
@@ -425,6 +509,11 @@ function api.inspect_resource_site(village_id, area_id, work, standing, expected
 		bounds_work={x=work.x,y=work.y-1,z=work.z}
 	end
 	local dx, dy, dz = work.x - standing.x, work.y - standing.y, work.z - standing.z
+	local wood_dx, wood_dz = standing.x - work.x, standing.z - work.z
+	local wood_horizontal_distance_sq = wood_dx * wood_dx + wood_dz * wood_dz
+	local wood_distance_sq = wood_reach_distance_sq(work, standing)
+	local wood_standing = area.kind == "wood" and
+		wood_horizontal_distance_sq > 0 and wood_distance_sq <= 5
 	local vertical_mining = area.kind == "stone" and dx == 0 and dz == 0 and
 		(dy == 1 or dy == -1)
 	local surface_mining = vertical_mining and dy == -1 and
@@ -439,8 +528,25 @@ function api.inspect_resource_site(village_id, area_id, work, standing, expected
 			return nil, "standing position outside resource area"
 		end
 	end
+	if area.kind == "wood" and not wood_standing then
+		for _, axis in ipairs({"x", "y", "z"}) do
+			if standing[axis] < area.min[axis] or standing[axis] > area.max[axis] then
+				return nil, "standing position outside resource area"
+			end
+		end
+	end
 	local max_distance_sq = area.kind == "wood" and 5 or 4
-	if dx * dx + dy * dy + dz * dz > max_distance_sq or
+	if interaction_radius ~= nil then
+		if area.kind ~= "stone" or type(interaction_radius) ~= "number" or
+				interaction_radius ~= interaction_radius or interaction_radius < 1 or
+				interaction_radius > api.QUARRY_DESCENT_CLEARANCE_REACH then
+			return nil, "invalid interaction radius"
+		end
+		max_distance_sq = math.max(max_distance_sq, interaction_radius * interaction_radius)
+	end
+	local distance_sq = area.kind == "wood" and wood_distance_sq or
+		dx * dx + dy * dy + dz * dz
+	if distance_sq > max_distance_sq or
 			(dx * dx + dz * dz == 0 and not vertical_mining) then
 		return nil, "worksite out of reach"
 	end
@@ -470,7 +576,7 @@ function api.inspect_resource_site(village_id, area_id, work, standing, expected
 			(head_def.damage_per_second or 0) > 0 or
 			(feet_def.liquidtype and feet_def.liquidtype ~= "none" and
 				not (api.is_shallow_standing_water and
-					api.is_shallow_standing_water(feet, floor, head))) or
+					api.is_shallow_standing_water(feet, floor, head, standing))) or
 			(head_def.liquidtype and head_def.liquidtype ~= "none") or
 			(vertical_mining and (not node_def.walkable or
 				(node_def.damage_per_second or 0) > 0 or

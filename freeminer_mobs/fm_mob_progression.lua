@@ -98,5 +98,6 @@ spawn_rules = dofile(mob_modpath .. "/fm_mob_spawn_rules.lua")(
 		spawn_center = spawn_center,
 		progression_distance = progression_distance,
 		region_band = region_band,
+		progression_band_width = band_width,
 	}
 end

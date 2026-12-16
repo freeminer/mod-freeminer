@@ -483,28 +483,18 @@ local cache_identity = table.concat({"earth-anchor-cache-v9",
 		"vanilla_height=" .. setting_fingerprint(setting_value("arnis.vanilla_height")),
 		"use_3d=" .. setting_fingerprint(setting_value("arnis.use_3d"))}, "\n")
 local spawn_elapsed = 0
-local mob_route_cache = {}
-local mob_route_batch_cache = {}
-local function cancel_route_request(entry)
-	if type(entry) == "table" and type(entry.request) == "number" and
-			type(core.native_mob_cancel_ground_path_costs) == "function" then
-		pcall(core.native_mob_cancel_ground_path_costs, entry.request)
-	end
+local function create_native_route_cache_context(capacity)
+	if type(core.native_mob_route_cache_context) ~= "function" then return nil end
+	local ok, context = pcall(core.native_mob_route_cache_context, capacity)
+	return ok and type(context) == "userdata" and context or nil
 end
+local native_route_cache_context = create_native_route_cache_context(128)
+local native_single_route_cache_context = create_native_route_cache_context(512)
 local function native_mob_route_costs(origin, targets, first_reachable)
-	local function result_for_call(costs)
-		if not first_reachable then return costs end
-		for index = 1, #targets do
-			local cost = costs[index]
-			if cost == nil then return nil end
-			if cost >= 0 then return index end
-		end
-		return false
-	end
-	if first_reachable and #targets > 16 then
-		for first = 1, #targets, 16 do
+	if first_reachable and #targets > 512 then
+		for first = 1, #targets, 512 do
 			local batch = {}
-			local last = math.min(#targets, first + 15)
+			local last = math.min(#targets, first + 511)
 			for index = first, last do
 				batch[#batch + 1] = targets[index]
 			end
@@ -514,153 +504,24 @@ local function native_mob_route_costs(origin, targets, first_reachable)
 		end
 		return false
 	end
-	if type(core.native_mob_ground_path_costs) ~= "function" then
-		if type(core.native_mob_has_ground_path) ~= "function" then return nil end
-		local costs = {}
-		for index, target in ipairs(targets) do
-			local reachable, length =
-					core.native_mob_has_ground_path(origin, target, 1, 2)
-			costs[index] = reachable and length or -1
-		end
-		return result_for_call(costs)
+	if native_route_cache_context and
+		type(core.native_mob_route_cache_query) == "function" then
+		local ok, result = pcall(core.native_mob_route_cache_query,
+			native_route_cache_context, origin, targets, first_reachable == true)
+		if ok then return result end
 	end
-	local key_parts = {math.floor(origin.x + 0.5), math.floor(origin.y + 0.5),
-		math.floor(origin.z + 0.5)}
-	for _, target in ipairs(targets) do
-		key_parts[#key_parts + 1] = math.floor(target.x + 0.5)
-		key_parts[#key_parts + 1] = math.floor(target.y + 0.5)
-		key_parts[#key_parts + 1] = math.floor(target.z + 0.5)
-	end
-	local key = table.concat(key_parts, ":")
-	local now = core.get_us_time() / 1000000
-	local entry = mob_route_batch_cache[key]
-	if entry and entry.expires > now then
-		if entry.complete then return result_for_call(entry.costs) end
-		local raw_costs, status = core.native_mob_ground_path_costs(entry.request)
-		if not raw_costs then
-			if status == "pending" then return nil end
-			mob_route_batch_cache[key] = nil
-			if status == "failed" then return nil end
-		elseif type(raw_costs) ~= "table" or
-				#raw_costs ~= #entry.pending_indices then
-			mob_route_batch_cache[key] = nil
-			return nil
-		else
-			local unresolved, query_targets = {}, {}
-			for offset, target_index in ipairs(entry.pending_indices) do
-				local cost = rawget(raw_costs, offset)
-				if type(cost) ~= "number" or cost ~= cost or cost % 1 ~= 0 or
-						cost < -2 or cost > 8192 or
-						(cost >= 0 and cost % 2 ~= 0) then
-					mob_route_batch_cache[key] = nil
-					return nil
-				end
-				if cost == -2 then
-					unresolved[#unresolved + 1] = target_index
-					query_targets[#query_targets + 1] = entry.targets[target_index]
-				else
-					entry.costs[target_index] = cost == -1 and -1 or cost / 2
-				end
-			end
-			if #unresolved == 0 then
-				entry.complete = true
-				entry.request = nil
-				entry.pending_indices = nil
-				return result_for_call(entry.costs)
-			end
-			local request = core.native_mob_ground_path_costs(origin,
-				query_targets, 1, 2)
-			if type(request) ~= "number" then
-				mob_route_batch_cache[key] = nil
-				return nil
-			end
-			entry.request = request
-			entry.pending_indices = unresolved
-			return nil
-		end
-	elseif entry then
-		cancel_route_request(entry)
-		mob_route_batch_cache[key] = nil
-	end
-	local count = 0
-	for cached_key, cached in pairs(mob_route_batch_cache) do
-		if cached.expires <= now then
-			cancel_route_request(cached)
-			mob_route_batch_cache[cached_key] = nil
-		else
-			count = count + 1
-		end
-	end
-	if count >= 128 then
-		local evict_key, evict_expiry
-		for cached_key, cached in pairs(mob_route_batch_cache) do
-			if not cached.request and
-					(not evict_expiry or cached.expires < evict_expiry) then
-				evict_key, evict_expiry = cached_key, cached.expires
-			end
-		end
-		if not evict_key then return nil end
-		mob_route_batch_cache[evict_key] = nil
-	end
-	local request = core.native_mob_ground_path_costs(origin, targets, 1, 2)
-	if type(request) ~= "number" then return nil end
-	local pending_indices = {}
-	for index = 1, #targets do
-		pending_indices[index] = index
-	end
-	mob_route_batch_cache[key] = {request=request, expires=now + 30,
-		targets=targets, pending_indices=pending_indices, costs={}}
 	return nil
 end
 local function native_mob_route_ready(origin, target)
-	if type(core.native_mob_ground_path_costs) ~= "function" then
-		return core.native_mob_has_ground_path and
-				core.native_mob_has_ground_path(origin, target, 1, 2) or false
+	if native_single_route_cache_context and
+		type(core.native_mob_route_cache_query) == "function" then
+		local ok, result = pcall(core.native_mob_route_cache_query,
+			native_single_route_cache_context, origin, {target}, true)
+		if ok then return result == 1 end
 	end
-	local key = table.concat({math.floor(origin.x + 0.5), math.floor(origin.y + 0.5),
-		math.floor(origin.z + 0.5), math.floor(target.x + 0.5),
-		math.floor(target.y + 0.5), math.floor(target.z + 0.5)}, ":")
-	local now = core.get_us_time() / 1000000
-	local entry = mob_route_cache[key]
-	if entry and entry.expires > now then
-		if entry.reachable ~= nil then return entry.reachable end
-		local costs, status = core.native_mob_ground_path_costs(entry.request)
-		if costs then
-			entry.reachable = type(costs[1]) == "number" and costs[1] >= 0
-			entry.request = nil
-			return entry.reachable
-		end
-		if status == "pending" then return false end
-		mob_route_cache[key] = nil
-		if status == "failed" then return false end
-	elseif entry then
-		cancel_route_request(entry)
-		mob_route_cache[key] = nil
-	end
-	local count = 0
-	for cached_key, cached in pairs(mob_route_cache) do
-		if cached.expires <= now then
-			cancel_route_request(cached)
-			mob_route_cache[cached_key] = nil
-		else
-			count = count + 1
-		end
-	end
-	if count >= 512 then
-		local evict_key, evict_expiry
-		for cached_key, cached in pairs(mob_route_cache) do
-			if not cached.request and
-					(not evict_expiry or cached.expires < evict_expiry) then
-				evict_key, evict_expiry = cached_key, cached.expires
-			end
-		end
-		if not evict_key then return false end
-		mob_route_cache[evict_key] = nil
-	end
-	local request = core.native_mob_ground_path_costs(origin, {target}, 1, 2)
-	if type(request) ~= "number" then return false end
-	mob_route_cache[key] = {request=request, expires=now + 30}
-	return false
+	local costs = native_mob_route_costs(origin, {target})
+	return type(costs) == "table" and type(costs[1]) == "number" and
+		costs[1] >= 0 or false
 end
 local storage_delete_elapsed = 0
 local player_cursor = 0
@@ -702,6 +563,10 @@ local route_actors = {}
 local route_actor_count = 0
 function freeminer_earth_mobs.release_route_actor(object, route)
 	local query = route and route.indoor_rest_route_query
+	if query and query.native_context and
+			type(core.native_mob_route_cache_clear) == "function" then
+		pcall(core.native_mob_route_cache_clear, query.native_context)
+	end
 	if query and type(query.request) == "number" and
 			type(core.native_mob_cancel_ground_path_costs) == "function" then
 		pcall(core.native_mob_cancel_ground_path_costs, query.request)
@@ -1408,6 +1273,21 @@ function freeminer_earth_mobs.on_citizen_interact(self, clicker)
 	return true
 end
 
+if type(core.register_on_native_mob_rightclick) == "function" then
+	core.register_on_native_mob_rightclick(function(object, clicker, species, data)
+		if species ~= "freeminer:npc" or type(data) ~= "table" or
+				not data.earth_citizen then
+			return false
+		end
+		return freeminer_earth_mobs.on_citizen_interact({
+			object = object,
+			display_name = data.display_name,
+			earth_citizen = data.earth_citizen,
+			earth_home_key = data.earth_home_key,
+		}, clicker)
+	end)
+end
+
 local route_graph = dofile(core.get_modpath("freeminer_earth_mobs") ..
 	"/fm_route_graph.lua")
 local find_indoor_rest_target = dofile(core.get_modpath("freeminer_earth_mobs") ..
@@ -1554,15 +1434,10 @@ local function spawn_pedestrian(entry, anchors)
 			route_component_for(anchor.pos, anchor.route_id))
 		if not target then return false end
 	end
-	local state = core.serialize({
-		display_name = "Citizen " .. key,
-		earth_citizen = true,
-		earth_home_key = key,
-	})
 	local pending_marker = "pending:" .. tostring(now)
 	if not write_spawn_record(record_key, pending_marker) then return false end
 	local ok, object = pcall(core.add_native_mob, pos, "freeminer:npc",
-		{staticdata=state, home=anchor.pos})
+		{npc_display_name="Citizen " .. key, earth_home_key=key, home=anchor.pos})
 	if not ok then
 		-- The call may have inserted the citizen before an activation callback
 		-- threw. Keep the durable intent for the next anchor reconciliation.

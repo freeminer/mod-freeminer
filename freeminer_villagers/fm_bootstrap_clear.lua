@@ -7,6 +7,21 @@ local function plot_key(id, origin)
 	return id..":"..origin.x..":"..origin.y..":"..origin.z
 end
 
+local function clearance_drop_name(name)
+	if name == "default:stone" then return "default:cobble" end
+	local ore_drop = api.gallery_ore_drops and api.gallery_ore_drops[name]
+	if ore_drop then return ore_drop end
+	if type(core.get_node_drops) == "function" then
+		local ok, drops = pcall(core.get_node_drops, name)
+		local first = ok and type(drops) == "table" and drops[1]
+		if type(first) == "string" then
+			local item = first:match("^([^%s]+)")
+			if item and item ~= "" then return item end
+		end
+	end
+	return name
+end
+
 function api.is_bootstrap_clearable(node)
 	local def=node and core.registered_nodes[node.name]
 	local groups=def and def.groups
@@ -75,6 +90,15 @@ end
 local function finish_clearance(id, plan, actor)
 	local village = api._load(id)
 	if not village then return false end
+	if plan.template == "bootstrap_cistern" then
+		local previous = village.bootstrap_clearance
+		village.bootstrap_clearance = nil
+		if not api._save(village) then
+			village.bootstrap_clearance = previous or api._copy(plan)
+			return false
+		end
+		return true
+	end
 	local previous_pending=village.pending_house_plot
 	if plan.sector_id then
 		local sector_id, sector = api.sector_for_origin and
@@ -135,7 +159,7 @@ function api.start_bootstrap_clearance(id, origin, template, bounds, sector_id,
 			areas[#areas+1]=area
 		end
 	end
-	if #areas>=8 then return false, "village resource area limit reached" end
+	if #areas>=(api.MAX_RESOURCE_AREAS or 32) then return false, "village resource area limit reached" end
 	areas[#areas+1] = {id=AREA_ID,kind="bootstrap_clearance",actor=village.setup_actor,
 		min={x=origin.x+bounds.min_x-2,y=origin.y+bounds.min_y-1,z=origin.z+bounds.min_z-2},
 		max={x=origin.x+bounds.max_x+2,y=origin.y+bounds.max_y+2,z=origin.z+bounds.max_z+2}}
@@ -188,7 +212,24 @@ function api.advance_bootstrap_clearance(id)
 	if not plan then return false end
 	local area = api.area_for(village, plan.area_id)
 	-- Keep the resource area until all drop pickup jobs have finished.
-	for _, job in ipairs(village.jobs or {}) do if job.area_id==plan.area_id then return true end end
+	for _, job in ipairs(village.jobs or {}) do
+		if job.area_id == plan.area_id then
+			-- Older saved clearance jobs used the node name as their expected
+			-- drop. That makes stone impossible to claim: player digging turns it
+			-- into cobble, and the normal tool/drop validation rejects the mismatch.
+			if job.kind == "gather" and job.managed_adapter == "bootstrap_flora" and
+					not job.harvest_phase and job.expected and
+					type(job.expected.name) == "string" then
+				local drop_name = clearance_drop_name(job.expected.name)
+				if job.drop_name ~= drop_name then
+					local previous = job.drop_name
+					job.drop_name = drop_name
+					if not api._save(village) then job.drop_name = previous end
+				end
+			end
+			return true
+		end
+	end
 	if not area then
 		-- The area may have been released before project creation or before the
 		-- plan cleanup reached storage. Resume by finding or creating the exact
@@ -258,7 +299,8 @@ function api.advance_bootstrap_clearance(id)
 		api.append_job_saved(village, {kind="gather",role="builder",priority=50,
 			target=api._copy(standing),work_pos=api._copy(flora.pos),area_id=area.id,
 			expected={name=site.name,param2=site.param2},actor=area.actor,reach=1.6,
-			planned=true,drop_name=site.name,managed_adapter="bootstrap_flora"})
+			planned=true,drop_name=clearance_drop_name(site.name),
+			managed_adapter="bootstrap_flora"})
 		return true
 	end
 	local areas = {}

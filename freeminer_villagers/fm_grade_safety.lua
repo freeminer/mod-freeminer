@@ -43,9 +43,11 @@ function api.inspect_grade_change(pos, actor, mode, planned_support)
 	local support, support_def = mode == "keep" and current or below,
 		mode == "keep" and current_def or below_def
 	local support_is_planned=mode=="fill" and planned_support==true and
-		below.name=="air" and not core.is_protected(below_pos,actor)
+		below.name=="air" and not core.is_protected(below_pos,actor) and
+		not core.is_protected(below_pos,"")
 	if not stable_support(support, support_def) and not support_is_planned or
-			core.is_protected(support_pos, actor) then
+			core.is_protected(support_pos, actor) or core.is_protected(support_pos,"") or
+			(mode ~= "keep" and (core.is_protected(pos,actor) or core.is_protected(pos,""))) then
 		return false, "grade cell has unsafe or missing foundation support"
 	end
 	-- Fluid can spread diagonally as well as along the axes. Every neighbor is

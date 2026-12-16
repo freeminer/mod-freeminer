@@ -56,9 +56,19 @@ return function(api, trunks, trees_for_planks, copy)
 			return {{["wool:white"]=3,[wood]=3}}
 		end
 		if restock_recipes[name] then return restock_recipes[name] end
+		-- Planks should come from the corresponding log whenever the game has
+		-- that recipe. Reverse/recycling recipes can otherwise form a dependency
+		-- cycle (planks -> slabs -> planks) and starve an active construction bill.
+		local tree = trees_for_planks[name]
+		if tree and core.registered_items[tree] and
+				api.find_processing_recipe(tree, name, 1) then
+			return {{[tree]=1}}
+		end
 		local definition=core.registered_items[name]
-		if not definition or definition.type~="tool" or
-				type(core.get_all_craft_recipes)~="function" then return nil end
+		-- Build materials can be craftable nodes as well as tools (for example a
+		-- furnace). Use the game's registered normal recipes for every output and
+		-- leave unsupported methods, replacements, and group inputs filtered below.
+		if not definition or type(core.get_all_craft_recipes)~="function" then return nil end
 		local recipes=core.get_all_craft_recipes(name) or {}
 		if #recipes>64 then return nil end
 		local options={}

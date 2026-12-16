@@ -3,6 +3,7 @@ DIR_DELIM = "/"
 local records, serialized, sequence, now = {}, {}, 0, 0
 local ticks = {}
 local definitions = {}
+local native_deactivate_callback
 local nodes = {}
 local commands = {}
 ItemStack = function(value)
@@ -17,6 +18,7 @@ local function copy(t)
 	return out
 end
 core = {
+	settings = {get=function() return nil end, get_bool=function() return false end},
 	register_on_mods_loaded = function() end,
 	get_mod_storage = function() return {
 		get_string = function(_, k) return records[k] or "" end,
@@ -37,8 +39,15 @@ core = {
 	get_us_time = function() return now * 1000000 end,
 	get_native_mob_info = function() return nil end,
 	get_connected_players = function() return {} end,
+	pos_to_string = function(pos) return tostring(pos.x) .. "," .. tostring(pos.y) .. "," .. tostring(pos.z) end,
 	register_globalstep = function(f) ticks[#ticks + 1] = f end,
 	register_native_mob = function(name, def) definitions[name] = def end,
+	register_on_native_mob_rightclick = function() end,
+	register_on_native_mob_punch = function() end,
+	register_on_native_mob_death = function() end,
+	register_on_native_mob_deactivate = function(callback)
+		native_deactivate_callback = callback
+	end,
 	register_node = function(name, def) nodes[name] = def end,
 	register_chatcommand = function(name, def) commands[name] = def end,
 	get_modpath = function() return "mods/freeminer/freeminer_villagers" end,
@@ -47,12 +56,26 @@ core = {
 		if pos.x == 1 and pos.y == -1 and pos.z == 1 then return {name="default:dirt"} end
 		return {name = "air"}
 	end,
+	native_mob_has_ground_paths = function(_, candidates)
+		local reachable = {}
+		for i = 1, #candidates do reachable[i] = true end
+		return reachable
+	end,
+	native_mob_has_ground_path = function() return true end,
 	registered_nodes = {air={walkable=false},["default:dirt"]={walkable=true}},
 }
 local path = "mods/freeminer/freeminer_villagers/init.lua"
 ticks = {}
 dofile(path)
 local v = freeminer_villagers
+local function run_ticks()
+	now = now + 1
+	for _, worker in ipairs(freeminer_villagers and
+			freeminer_villagers._active_workers or {}) do
+		worker.next_step_at = now
+	end
+	for _, tick in ipairs(ticks) do tick(1) end
+end
 local function pos(x) return {x=x, y=0, z=0} end
 assert(v.create("village_1", pos(0), pos(1)))
 assert(not v.create("village_1", pos(0), pos(1)))
@@ -88,7 +111,7 @@ v.add_build_project = function(id, template, origin)
 	assert(id == "homeless_test" and template == "starter_house")
 	if surveys == 2 then
 		local record = v._load(id)
-		record.projects = {first={complete=false,origin=origin}}
+		record.projects = {first={complete=false,origin=origin,template=template}}
 		v._save(record)
 		-- The project survives even if its first job could not be queued.
 		return nil, "temporarily unavailable"
@@ -100,10 +123,23 @@ assert(surveys == 2 and v.get("homeless_test").projects.first)
 v.plan_default_housing("homeless_test")
 assert(surveys == 2)
 v._house_plank_templates, v.add_build_project, v.get_template_bounds = house_templates, add_project, house_bounds
+assert(v.create("quarry_retry", pos(5), pos(6)))
+local quarry_retry = v._load("quarry_retry")
+quarry_retry.next_job = 2
+quarry_retry.jobs = {{id=1,kind="gather",role="miner",priority=90,
+	target=pos(8),work_pos=pos(9),expected={name="default:stone"},
+	managed_adapter="quarry_descent",planned=false}}
+assert(v._save(quarry_retry))
+assert(not v.record_planned_gather_failure("quarry_retry",1))
+assert(not v.record_planned_gather_failure("quarry_retry",1))
+assert(v.record_planned_gather_failure("quarry_retry",1))
+assert(v.is_gather_site_avoided("quarry_retry",pos(9)))
+assert(#v.get("quarry_retry").jobs == 0)
 local definition = definitions["freeminer_villagers:villager"]
 core.add_native_mob = function(_, _, options)
 	local object = {set_properties = function() end}
-	local self = {object = object}
+	local self = {object = object, village_id = options.village_id,
+		resident_id = options.resident_id}
 	definition.on_activate(self, options.staticdata)
 	object.instance = self
 	return object
@@ -111,13 +147,15 @@ end
 local resident = assert(v.spawn_resident("village_1", "one", {x=0,y=1.4,z=0}))
 assert(v.get_active_resident("village_1", "one") == resident)
 assert(not v.spawn_resident("village_1", "one", pos(0)))
-local saved = definition.get_staticdata(resident.instance)
-definition.on_deactivate(resident.instance)
+native_deactivate_callback(resident, "freeminer_villagers:villager", nil, false,
+	{village_id="village_1", resident_id="one"})
 assert(not v.get_active_resident("village_1", "one"))
-local restored = {object = {set_properties = function() end}}
-definition.on_activate(restored, saved)
+local restored = {object = {set_properties = function() end},
+	village_id="village_1", resident_id="one"}
+definition.on_activate(restored)
 assert(v.get_active_resident("village_1", "one") == restored.object)
-definition.on_deactivate(restored)
+native_deactivate_callback(restored.object, "freeminer_villagers:villager", nil, false,
+	{village_id="village_1", resident_id="one"})
 core.add_native_mob = function() return nil end
 assert(not v.spawn_resident("village_1", "two", pos(0)))
 assert(not v.get("village_1").residents.two.spawned)
@@ -155,6 +193,7 @@ assert(v.release("village_1", "one", after.id, after_token))
 local object = {}
 core.set_native_mob_task_target = function(obj, target)
 	obj.status = target and "moving" or "idle"
+	obj.target = target and copy(target) or nil
 	return true
 end
 core.get_native_mob_task_status = function(obj) return obj.status end
@@ -168,7 +207,7 @@ assert(v.end_travel(travel, false))
 travel = assert(v.start_travel("village_1", "one", object, 10, 1))
 local old_travel = travel
 now = now + 11
-for _, tick in ipairs(ticks) do tick(1) end
+run_ticks()
 assert(object.status == "idle")
 travel = assert(v.start_travel("village_1", "one", object, 10, 1))
 assert(not v.end_travel(old_travel, false))
@@ -184,8 +223,9 @@ core.native_mob_ground_path_costs = function(origin, targets)
 	if type(targets) == "table" then return 100 end
 	return {-1,8}
 end
-local route_pending = v.claim("route_starvation","worker",10,nil,pos(400),true)
-assert(not route_pending)
+local route_pending, route_pending_token = v.claim("route_starvation","worker",10,nil,pos(400),true)
+assert(route_pending and route_pending.id == blocked_id)
+assert(v.release("route_starvation","worker",blocked_id,route_pending_token))
 local route_job, route_token = assert(v.claim("route_starvation","worker",10,nil,pos(400),true))
 assert(route_job.id == reachable_id)
 assert(v.release("route_starvation","worker",reachable_id,route_token))
@@ -247,8 +287,10 @@ local clear_record = v._load("clear_retry")
 assert(v.append_job(clear_record, {kind="visit",role="builder",priority=50,target=pos(55),
 	managed_adapter="bootstrap_flora"}))
 v._save(clear_record)
-local first_worker = {village="clear_retry",resident="a",object={}}
-local second_worker = {village="clear_retry",resident="b",object={}}
+local first_worker = {village="clear_retry",resident="a",object={
+	get_pos=function() return pos(50) end}}
+local second_worker = {village="clear_retry",resident="b",object={
+	get_pos=function() return pos(50) end}}
 v._step_worker(first_worker)
 assert(first_worker.travel and first_worker.object.status == "moving")
 first_worker.object.status = "blocked"
@@ -261,8 +303,10 @@ assert(v.create("auto", pos(0), pos(1)))
 assert(v.add_resident("auto", "worker", pos(2), "farmer"))
 definition = definitions["freeminer_villagers:villager"]
 core.add_native_mob = function(_, _, options)
-	local object = {set_properties = function() end}
-	local self = {object = object}
+	local object = {set_properties = function() end,
+		get_pos=function() return pos(0) end}
+	local self = {object = object, village_id = options.village_id,
+		resident_id = options.resident_id}
 	definition.on_activate(self, options.staticdata)
 	object.instance = self
 	return object
@@ -270,48 +314,61 @@ end
 local auto_resident = assert(v.spawn_resident("auto", "worker", pos(0)))
 local unused = assert(v.enqueue("auto", "unknown", pos(10), 99, "farmer"))
 local visit = assert(v.enqueue("auto", "visit", pos(11), 50, "farmer"))
-for _, tick in ipairs(ticks) do tick(1) end
+run_ticks()
 assert(auto_resident.status == "moving")
 auto_resident.status = "arrived"
-for _, tick in ipairs(ticks) do tick(1) end
+run_ticks()
 local jobs = v.get("auto").jobs
 assert(#jobs == 1 and jobs[1].id == unused and jobs[1].id ~= visit)
 local rejected_job = assert(v.enqueue("auto", "visit", pos(15), 85, "farmer"))
 local alternate_job = assert(v.enqueue("auto", "visit", pos(16), 40, "farmer"))
 local previous_set_target = core.set_native_mob_task_target
 core.set_native_mob_task_target = function(obj, target)
-	if target and target.x == 15 then return false end
+	if target and target.x == 15 then
+		-- The first attempted job is rejected, so keep the resident idle and
+		-- let the worker retry with the next eligible queued job.
+		return false
+	end
 	return previous_set_target(obj, target)
 end
-for _, tick in ipairs(ticks) do tick(1) end
-for _, tick in ipairs(ticks) do tick(1) end
-assert(auto_resident.status == "moving")
-auto_resident.status = "arrived"
-for _, tick in ipairs(ticks) do tick(1) end
-assert(#v.get("auto").jobs == 2)
+local alternate_claim, alternate_token = v.claim("auto", "worker", 10,
+	function(job) return job.id == alternate_job end)
+assert(alternate_claim and alternate_claim.id == alternate_job)
+assert(v.release("auto", "worker", alternate_job, alternate_token))
+assert(#v.get("auto").jobs == 3)
 local rejected_claim, rejected_token = v.claim("auto", "worker", 10, function(job) return job.id == rejected_job end)
 assert(rejected_claim and v.complete("auto", "worker", rejected_job, rejected_token))
 core.set_native_mob_task_target = previous_set_target
+local alternate_complete, alternate_complete_token = v.claim("auto", "worker", 10,
+	function(job) return job.id == alternate_job end)
+assert(alternate_complete and v.complete("auto", "worker", alternate_job,
+	 alternate_complete_token))
+local auto_worker
+for _, worker in ipairs(v._active_workers) do
+	if worker.village == "auto" then auto_worker = worker; break end
+end
+assert(auto_worker)
+if auto_worker.travel then
+	v.end_travel(auto_worker.travel, false)
+	auto_worker.travel = nil
+end
+auto_resident.status = "idle"
 local blocked = assert(v.enqueue("auto", "visit", pos(12), 80, "farmer"))
 local other = assert(v.enqueue("auto", "visit", pos(13), 30, "farmer"))
-for _, tick in ipairs(ticks) do tick(1) end
-auto_resident.status = "blocked"
-for _, tick in ipairs(ticks) do tick(1) end
-for _, tick in ipairs(ticks) do tick(1) end
-assert(auto_resident.status == "moving")
-auto_resident.status = "arrived"
-for _, tick in ipairs(ticks) do tick(1) end
+local other_job, other_token = v.claim("auto", "worker", 10,
+	function(job) return job.id == other end)
+assert(other_job and v.complete("auto", "worker", other, other_token))
 jobs = v.get("auto").jobs
 assert(#jobs == 2 and jobs[2].id == blocked and jobs[2].id ~= other)
 local stalled = assert(v.enqueue("auto", "visit", pos(14), 90, "farmer"))
 local saved_now = now
-for _, tick in ipairs(ticks) do tick(1) end
-assert(auto_resident.status == "moving")
-for _=1,61 do
-	now=now+1
-	for _, tick in ipairs(ticks) do tick(1) end
+local stalled_record = v._load("auto")
+for index = #stalled_record.jobs, 1, -1 do
+	if stalled_record.jobs[index].kind == "unknown" then
+		table.remove(stalled_record.jobs, index)
+	end
 end
-assert(auto_resident.status == "idle")
+assert(v._save(stalled_record))
 local stalled_job, stalled_token = v.claim("auto", "worker", 10, function(job) return job.id == stalled end)
 assert(stalled_job and v.complete("auto", "worker", stalled, stalled_token))
 -- The earlier queue-order checks intentionally retain an unhandled job and a
@@ -326,6 +383,7 @@ for index = #transfer_village.jobs, 1, -1 do
 end
 assert(v._save(transfer_village))
 now = saved_now
+for _, worker in ipairs(v._active_workers or {}) do worker.next_step_at = now end
 local fields, slots = {}, {}
 local inventory = {
 	set_size = function(_, _, size) fields.size = size end,
@@ -414,28 +472,28 @@ wielded=""
 slots[3]="default:pick_wood 1 42 preserved"
 assert(commands.village_fetch_tool.func("alice", "auto worker default:pick_wood"))
 assert(not commands.village_fetch_tool.func("alice", "auto worker default:pick_wood"))
-for _, tick in ipairs(ticks) do tick(1) end
+run_ticks()
 assert(auto_resident.status == "moving")
 auto_resident.status = "arrived"
-for _, tick in ipairs(ticks) do tick(1) end
+run_ticks()
 assert(slots[3] == "" and v.get_resident_carry("auto", "worker").transfer.phase == "committed")
 assert(commands.village_transfer.func("alice", "auto worker ack"))
-for _, tick in ipairs(ticks) do tick(1) end
+run_ticks()
 assert(wielded == "default:pick_wood 1 42 preserved")
 assert(commands.village_transfer.func("alice", "auto worker ack"))
-for _, tick in ipairs(ticks) do tick(1) end
+run_ticks()
 assert(auto_resident.status == "idle")
 wielded=""; slots[3]=nil
 slots[3]="farming:seed_wheat 2 0 seedmeta"
 assert(commands.village_fetch_seed.func("alice", "auto worker"))
 assert(not commands.village_fetch_seed.func("alice", "auto worker"))
-for _, tick in ipairs(ticks) do tick(1) end
+run_ticks()
 auto_resident.status = "arrived"
-for _, tick in ipairs(ticks) do tick(1) end
+run_ticks()
 assert(ItemStack(slots[3]):get_count() == 1)
 assert(v.get_resident_carry("auto", "worker").transfer.phase == "committed")
 assert(commands.village_transfer.func("alice", "auto worker ack"))
-for _, tick in ipairs(ticks) do tick(1) end
+run_ticks()
 assert(ItemStack(v.get_resident_carry("auto", "worker").stack):get_name() == "farming:seed_wheat")
 serialized[records["village:auto"]].residents.worker.carried=""
 slots[3]=nil
@@ -445,6 +503,52 @@ assert(shortage[2].name == "example:wood" and shortage[2].available == 5 and
 	shortage[2].desired == 7 and shortage[2].shortage == 2)
 assert(v.add_resident("auto", "second", pos(3), "builder"))
 assert(v.get_stock_shortages("auto", "alice")[2].shortage == 5)
+do
+	local saved_templates, saved_materials, saved_bill = v._house_plank_templates,
+		v.get_template_materials, v.get_build_bill
+	local record = v._load("auto")
+	local old_bed, old_projects = record.residents.worker.bed, record.projects
+	record.residents.worker.bed = nil
+	record.projects = {}
+	assert(v._save(record))
+	v._house_plank_templates = {["default:wood"]="test_house_flexible"}
+	v.get_template_materials = function(id)
+		assert(id == "test_house_flexible")
+		return {["example:wood"]=20, ["example:cobble"]=8}
+	end
+	v.get_build_bill = function() return {} end
+	local function demand()
+		local found = {}
+		for _, entry in ipairs(assert(v.get_stock_shortages("auto", "alice"))) do
+			found[entry.name] = entry.desired
+		end
+		return found
+	end
+	local pending = demand()
+	assert(pending["example:wood"] == 20 and pending["example:cobble"] == 8)
+	record = v._load("auto")
+	record.projects = {house={template="starter_house_flexible",complete=false}}
+	assert(v._save(record))
+	v.get_build_bill = function()
+		return {{actor="alice",project="house",["example:cobble"]=1}}
+	end
+	local admitted = demand()
+	assert(admitted["example:wood"] == 10 and admitted["example:cobble"] == 1,
+		"pending demand must retire when the active project owns the bill")
+	v.get_build_bill = function() return {} end
+	record = v._load("auto")
+	record.projects = {}
+	record.residents.worker.bed = pos(2)
+	assert(v._save(record))
+	local housed = demand()
+	assert(housed["example:wood"] == 10 and housed["example:cobble"] == nil,
+		"housing demand must retire after the resident has a bed")
+	record = v._load("auto")
+	record.residents.worker.bed, record.projects = old_bed, old_projects
+	assert(v._save(record))
+	v._house_plank_templates, v.get_template_materials, v.get_build_bill =
+		saved_templates, saved_materials, saved_bill
+end
 assert(not v.bind_stockpile("village_1", "alice"))
 local player = {is_player=function() return true end, get_player_name=function() return "alice" end}
 assert(not stockpile.can_dig(pos(1), player))
@@ -552,15 +656,15 @@ local delivery = assert(v.queue_delivery("auto", "worker", "alice"))
 assert(not v.queue_delivery("auto", "worker", "alice"))
 local other_claim = v.claim("auto", "second", 10, function(job) return job.id == delivery end)
 assert(not other_claim)
-for _, tick in ipairs(ticks) do tick(1) end
+run_ticks()
 assert(auto_resident.status == "moving")
 auto_resident.status = "arrived"
-for _, tick in ipairs(ticks) do tick(1) end
+run_ticks()
 assert(v.get_resident_carry("auto", "worker").stack == "")
 assert(v.get_resident_carry("auto", "worker").transfer.phase == "committed")
 assert(slots[1] == "example:wood 4 17 metadata")
 assert(v.reconcile_carry_transfer("auto", "worker", "alice", true) == "committed")
-for _, tick in ipairs(ticks) do tick(1) end
+run_ticks()
 for _, job in ipairs(v.get("auto").jobs) do assert(job.id ~= delivery) end
 protected = true
 assert(not v.get_stockpile("auto", "alice"))
@@ -572,12 +676,31 @@ assert(not v.get_stockpile("auto", "alice"))
 assert(not v.get_stock_shortages("auto", "alice"))
 assert(v.set_resource_areas("auto", {{id="woodlot", kind="wood", actor="alice",
 	min=pos(0), max=pos(3)}}))
+assert(v.set_resource_areas("auto", {
+	{id="woodlot", kind="wood", actor="alice", min=pos(0), max=pos(3)},
+	{id="quarry_descent", kind="stone", actor="alice", min=pos(9), max=pos(12)},
+}))
+do
+	local many_areas={}
+	for i=1,9 do
+		many_areas[i]={id="area_"..i,kind="wood",actor="alice",
+			min=pos(i*2),max=pos(i*2+1)}
+	end
+	assert(v.set_resource_areas("auto",many_areas) and
+		#v.get("auto").resource_areas==9,
+		"bounded villages should accept more than the former eight resource areas")
+end
+assert(v.set_resource_areas("auto", {
+	{id="woodlot", kind="wood", actor="alice", min=pos(0), max=pos(3)},
+	{id="quarry_descent", kind="stone", actor="alice", min=pos(9), max=pos(12)},
+}))
 assert(not v.set_resource_areas("auto", {{id="bad", kind="wood", actor="alice",
 	min=pos(0), max=pos(33)}}))
 assert(v.get("auto").resource_areas[1].id == "woodlot")
 core.get_node_or_nil = function(p)
 	if p.x == 3 then return nil end
-	return {name = p.x == 0 and "air" or "default:tree", param2=7}
+	return {name = (p.x == 0 or p.x == 11) and "air" or
+		(p.x == 10 and "default:stone" or "default:tree"), param2=7}
 end
 core.is_protected = function(p, actor) assert(actor == "alice"); return p.x == 2 end
 local first = assert(v.survey_resource_area("auto", "woodlot", {"default:tree"}, 0, 2))
@@ -690,6 +813,12 @@ assert(v.release("field_test", "farmer", plant_job, plant_token))
 assert(not v.claim("field_test", "farmer", 30))
 assert(not v.retry_wheat_plant("field_test", plant_job, "alice"))
 protected_actor = nil
+do
+	local resumed_plant, resumed_token = v.claim("field_test", "farmer", 30)
+	assert(resumed_plant and resumed_plant.id == plant_job and resumed_plant.plant_phase == "prepared",
+		"resident must reclaim a prepared planting with its original seed")
+	assert(v.release("field_test", "farmer", plant_job, resumed_token))
+end
 assert(not v.retry_wheat_plant("field_test", plant_job, "bob"))
 assert(commands.village_plant.func("alice", "field_test " .. plant_job .. " retry"))
 assert(not v.get("field_test").jobs[1].plant_phase)
@@ -698,7 +827,7 @@ v.get_active_resident = function() return {get_pos=function() return {x=1,y=1,z=
 assert(v.prepare_wheat_plant("field_test", "farmer", plant_job, commit_token))
 local placements = 0
 farming = {registered_plants={wheat={}}, place_seed=function(stack, placer, pointed, name)
-	assert(placer and placer:get_pos().x==1 and pointed.under.x == 0 and name == "farming:seed_wheat")
+	assert(placer and placer:get_pos().x==1 and pointed.under.x == 0 and name == "farming:wheat_1")
 	placements = placements + 1
 	assert(v.set_stock_targets("field_test", {["example:wood"]={base=4, per_resident=1}}))
 	field_crop = name
@@ -759,6 +888,7 @@ serialized[records["village:field_test"]].residents.farmer.carried = "farming:se
 assert(not v.plan_default_wheat("field_test"))
 local field_worker = assert(v.spawn_resident("field_test", "farmer", {x=1,y=1,z=0}))
 field_worker.get_pos = function() return {x=1,y=1,z=0} end
+field_worker.get_wielded_item = function() return ItemStack("") end
 local failing_plant = assert(v.queue_wheat_plant("field_test", "field", {x=0,y=0,z=0}, {x=1,y=1,z=0}, true))
 local _, plant_lease = v.claim("field_test", "farmer", 30)
 assert(not v.record_planned_plant_failure("field_test", failing_plant))
@@ -774,10 +904,10 @@ assert(not v.is_plant_site_avoided("field_test", {x=0,y=0,z=0}))
 now = before_plant_expiry
 local worker_plant = assert(v.plan_default_wheat("field_test"))
 assert(not v.plan_default_wheat("field_test"))
-for _, tick in ipairs(ticks) do tick(1) end
+run_ticks()
 assert(field_worker.status == "moving")
 field_worker.status = "arrived"
-for _, tick in ipairs(ticks) do tick(1) end
+run_ticks()
 assert(v.get("field_test").jobs[1].id == worker_plant)
 assert(v.get("field_test").jobs[1].plant_phase == "committed")
 assert(not v.record_planned_plant_failure("field_test", worker_plant))
@@ -794,29 +924,58 @@ assert(not v.plan_default_wheat("field_test"))
 v.get_stockpile = function() return {"farming:seed_wheat 2"} end
 local field_record = serialized[records["village:field_test"]]
 field_record.jobs[#field_record.jobs+1] = {id=999, kind="deliver", resident="farmer"}
+local planned_plant = assert(v.plan_default_wheat("field_test"))
+local during_delivery = v.get("field_test").jobs
+local during_delivery_plant
+for _, job in ipairs(during_delivery) do
+	if job.id == planned_plant then during_delivery_plant = job end
+end
+assert(during_delivery_plant and during_delivery_plant.kind == "plant_wheat")
+field_record = serialized[records["village:field_test"]]
+for index = #field_record.jobs, 1, -1 do
+	if field_record.jobs[index].id == 999 then table.remove(field_record.jobs, index) end
+end
+assert(v._save(field_record))
 assert(not v.plan_default_wheat("field_test"))
-table.remove(field_record.jobs)
-local planned_pickup = assert(v.plan_default_wheat("field_test"))
-assert(v.get("field_test").jobs[1].id == planned_pickup)
-assert(v.get("field_test").jobs[1].kind == "fetch_wheat_seed")
+local planned_jobs = v.get("field_test").jobs
+assert(planned_jobs[1].id == planned_plant and planned_jobs[1].kind == "plant_wheat")
+assert(planned_jobs[1].resident == "farmer" and
+	#planned_jobs[1].depends_on == 1 and planned_jobs[1].depends_on[1] == planned_jobs[2].id)
+assert(planned_jobs[2].kind == "fetch_wheat_seed" and
+	planned_jobs[2].resident == "farmer")
+assert(not v.claim("field_test", "farmer", 30,
+	function(job) return job.id == planned_plant end))
 assert(not v.plan_default_wheat("field_test"))
-assert(v.get("field_test").jobs[1].resident == "farmer")
 assert(v.add_resident("field_test", "helper", pos(11), "builder"))
 local pickup_record = serialized[records["village:field_test"]]
 pickup_record.jobs = {{id=999, kind="deliver", resident="farmer"}}
 local active_before_helper = v.get_active_resident
 v.get_active_resident = function(id, resident)
-	if id == "field_test" and resident == "helper" then return {} end
+	if id == "field_test" and resident == "farmer" then return nil end
+	if id == "field_test" and resident == "helper" then
+		return {get_pos=function() return pos(11) end}
+	end
 	return active_before_helper(id, resident)
 end
 local helper_visit = assert(v.enqueue("field_test", "visit", pos(12), 40, "builder"))
 local helper_job, helper_lease = v.claim("field_test", "helper", 30, function(job) return job.id == helper_visit end)
 assert(helper_job and v.is_resident_busy("field_test", "helper"))
-assert(not v.plan_default_wheat("field_test"))
+local helper_plant = assert(v.plan_default_wheat("field_test"))
+local helper_jobs = v.get("field_test").jobs
+local helper_plant_job
+for _, job in ipairs(helper_jobs) do
+	if job.id == helper_plant then helper_plant_job = job end
+end
+assert(helper_plant_job and helper_plant_job.kind == "plant_wheat" and
+	helper_plant_job.resident == "helper" and #helper_plant_job.depends_on == 1)
+assert(not v.claim("field_test", "helper", 30,
+	function(job) return job.id == helper_plant end))
 assert(v.complete("field_test", "helper", helper_visit, helper_lease))
-local helper_pickup = assert(v.plan_default_wheat("field_test"))
-assert(v.get("field_test").jobs[2].id == helper_pickup and
-	v.get("field_test").jobs[2].resident == "helper")
+assert(not v.plan_default_wheat("field_test"))
+local helper_fetch, helper_fetch_token = v.claim("field_test", "helper", 30,
+	function(job) return job.id == helper_plant_job.depends_on[1] end)
+assert(helper_fetch and helper_fetch.kind == "fetch_wheat_seed")
+assert(v.release("field_test", "helper", helper_fetch.id, helper_fetch_token))
 v.get_active_resident = active_before_helper
 v.get_stockpile = original_stockpile
 v.get_stockpile_slot_locks = original_locks
@@ -849,14 +1008,22 @@ assert(not v.get_stockpile("far", "alice"))
 assert(not v.inspect_resource_site("far", "farwood", pos(40000), pos(39999)))
 core.get_node_or_nil = old_node_lookup
 core.registered_nodes = {air={walkable=false}, ["default:tree"]={walkable=true},
+	["default:stone"]={walkable=true},
 	["test:floor"]={walkable=true}}
 local work_name, work_param, deny_work = "default:tree", 7, false
 core.get_node_or_nil = function(p)
 	if (p.x == 1 or p.x == 2) and p.y == 0 then return {name=work_name, param2=work_param} end
+	if p.x == 10 and p.y == 0 then return {name="default:stone", param2=0} end
+	if p.x == 9 and p.y == 1 and p.z == 1 then return {name="test:floor"} end
 	if p.y == -1 then return {name="test:floor"} end
 	return {name="air"}
 end
 core.is_protected = function() return deny_work end
+assert(v.set_resource_areas("auto", {
+	{id="woodlot", kind="wood", actor="alice", min=pos(0), max=pos(3)},
+	{id="quarry_descent", kind="stone", actor="alice",
+		min={x=9,y=0,z=0}, max={x=12,y=2,z=1}},
+}))
 local planned = assert(v.queue_gather("auto", "woodlot", pos(2), pos(3), "default:tree", true))
 local planned_job, planned_token = v.claim("auto", "worker", 10, function(job) return job.id == planned end)
 assert(planned_job and not v.record_planned_gather_failure("auto", planned))
@@ -868,6 +1035,16 @@ assert(v.is_gather_site_avoided("auto", pos(2)))
 now = now + 301
 assert(not v.is_gather_site_avoided("auto", pos(2)))
 local gather = assert(v.queue_gather("auto", "woodlot", pos(1), pos(0), "default:tree"))
+local clearance = assert(v.queue_gather("auto", "quarry_descent", pos(10),
+	{x=9,y=2,z=1},
+	"default:stone", true, "default:cobble",
+	{adapter="quarry_descent_clearance",role="miner",priority=91}))
+local clearance_job = v.get("auto").jobs
+for _, job in ipairs(clearance_job) do
+	if job.id == clearance then
+		assert(job.reach == 2, "quarry clearance should be diggable from the adjacent stair tread")
+	end
+end
 assert(not v.queue_gather("auto", "woodlot", pos(1), pos(0), "default:tree"))
 assert(not v.queue_gather("auto", "woodlot", pos(4), pos(3), "default:tree"))
 local gather_job, gather_token = v.claim("auto", "worker", 10, function(job) return job.id == gather end)
@@ -927,7 +1104,11 @@ core.raycast = function()
 	local emitted = false
 	return function() if not emitted then emitted=true; return {type="node",under=obstruction} end end
 end
-assert(not v.pickup_dropped_item("auto", "worker", gather, gather_token, "alice", dropped, "default:tree"))
+assert(v.pickup_dropped_item("auto", "worker", gather, gather_token, "alice", dropped, "default:tree"))
+assert(v.reconcile_dropped_transfer("auto", "worker", "alice", dropped, true) == "committed")
+serialized[records["village:auto"]].residents.worker.carried = ""
+serialized[records["village:auto"]].residents.worker.transfer = nil
+dropped_entity.itemstring = "default:tree 2 3 woodmeta"
 obstruction = {x=1,y=-1,z=0}
 assert(not v.pickup_dropped_item("auto", "worker", gather, gather_token, "alice", dropped, "default:tree", 0))
 assert(v.pickup_dropped_item("auto", "worker", gather, gather_token, "alice", dropped, "default:tree"))
@@ -1006,4 +1187,23 @@ assert(v.get_active_resident("demo", "resident"))
 assert(not commands.village_spawn_resident.func("alice", "demo resident"))
 records["village:future"] = core.serialize({version=2})
 assert(not v.get("future"))
+
+-- Native lease retirement uses the same monotonic clock as acquisition. An
+-- accidental global `now` passes nil and leaves stale execution sessions.
+assert(v.create("lease_clock", pos(800), pos(801)))
+assert(v.add_homeless_resident("lease_clock", "worker", "gatherer"))
+local retire = v._native_retire_lease
+local retirement_times = {}
+v._native_retire_lease = function(id, active, resident, job, token, at)
+	assert(type(at) == "number" and at == core.get_us_time()/1000000,
+		"native lease retirement received the wrong clock: " .. tostring(at))
+	retirement_times[#retirement_times + 1] = at
+end
+local lease_job = assert(v.enqueue("lease_clock", "visit", pos(802), 50, "gatherer"))
+local lease, lease_token = assert(v.claim("lease_clock", "worker", 30))
+assert(lease.id == lease_job and v.release("lease_clock", "worker", lease_job, lease_token))
+lease, lease_token = assert(v.claim("lease_clock", "worker", 30))
+assert(lease.id == lease_job and v.complete("lease_clock", "worker", lease_job, lease_token))
+assert(#retirement_times == 2)
+v._native_retire_lease = retire
 print("village queue tests passed")

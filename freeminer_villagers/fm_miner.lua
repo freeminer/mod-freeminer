@@ -9,11 +9,38 @@ local quarry_soil = {
 	["default:dirt_with_snow"] = true,
 }
 local next_quarry_search = {}
+local RESERVED_RESOURCE_AREAS = 4
+local QUARRY_ADMISSION_INTERVAL = 120
 
 local function queued_quarry_overburden(village)
 	for _, job in ipairs(village.jobs or {}) do
 		if job.managed_adapter == "quarry_overburden" then return job.id end
 	end
+end
+
+local function release_unused_auto_quarries(id, village)
+	local referenced = {}
+	for _, job in ipairs(village.jobs or {}) do
+		if job.area_id then referenced[job.area_id] = true end
+	end
+	local areas, removed = {}, {}
+	for _, area in ipairs(village.resource_areas or {}) do
+		local automatic = area.kind == "stone" and
+			area.id:match("^quarry_%-?%d+_%-?%d+_%-?%d+$")
+		if automatic and not referenced[area.id] and
+				area.id ~= (village.quarry_descent and village.quarry_descent.area_id) then
+			removed[#removed + 1] = area.id
+		else
+			areas[#areas + 1] = area
+		end
+	end
+	if #removed == 0 then return village end
+	if api.set_resource_areas(id, areas) then
+		village = api.get(id) or village
+		core.log("action", "[fm_villagers] event=quarry_area_reclaimed village=" ..
+			tostring(id) .. " count=" .. tostring(#removed))
+	end
+	return village
 end
 
 local function queue_quarry_overburden(village_id, village, area)
@@ -51,17 +78,25 @@ local function queue_quarry_overburden(village_id, village, area)
 					local work = {x=x,y=top_y-1,z=z}
 					local node = core.get_node_or_nil(work)
 					local above = core.get_node_or_nil({x=x,y=work.y+1,z=z})
-					-- Remove only the uppermost exposed soil node above this stone
-					-- seam. Repeated passes peel a deep cap from the surface downward;
-					-- they never dig a vertical shaft from below the cap.
+					-- Count covered stone for diagnostics, but only expose one-node
+					-- surface caps here. Deeper seams use the supported descent job.
 					if depth > 0 then covered_stone = covered_stone + 1 end
-					if depth >= 1 and depth <= 8 and node and quarry_soil[node.name] and above and
+					-- Peel only a one-node cap from the surface. Repeating this on a
+					-- deeper column makes a narrow shaft that residents can fall into
+					-- and then fail to climb out of. The bounded quarry descent handles
+					-- deeper stone seams with supported steps and a verified return route.
+					if depth == 1 and node and quarry_soil[node.name] and above and
+							(not api.is_gather_site_avoided or
+								not api.is_gather_site_avoided(village_id, work)) and
 							above.name == "air" then
-						local standing = api.find_standing(work, area.actor)
-						if standing and api.find_reachable_standing then
-							standing = api.find_reachable_standing(origin, work, area.actor,
-								1, nil, nil, 1, 2)
-						end
+						-- Only remove a cap if the resident can actually reach its
+						-- standing tile. Meeting-adjacent-only checks stranded all
+						-- other exposed caps forever.
+						local standing = api.find_reachable_standing(origin, work,
+							area.actor, 1, nil, function(p)
+								return not core.is_protected(p, area.actor) and
+									not core.is_protected(p, "")
+							end, 1, 1, 8)
 						if standing and not core.is_protected(work, area.actor) and
 								not core.is_protected(work, "") then
 							reachable_caps = reachable_caps + 1
@@ -143,6 +178,38 @@ local function stone_dig_time(stack)
 		return nil
 	end
 	return params.time
+end
+
+local function release_stone_gathers_for_owned_pickaxe(village_id)
+	local village = api.get(village_id)
+	if not village or not api.unlink_existing_job_prerequisite then return end
+	local stone_areas, jobs = {}, {}
+	for _, area in ipairs(village.resource_areas or {}) do
+		if area.kind == "stone" then stone_areas[area.id] = true end
+	end
+	for _, job in ipairs(village.jobs or {}) do jobs[job.id] = job end
+	local released = 0
+	for _, job in ipairs(village.jobs or {}) do
+		if job.kind == "gather" and job.expected and
+				job.expected.name == "default:stone" and stone_areas[job.area_id] and
+				not job.harvest_phase then
+			for _, prerequisite_id in ipairs(job.depends_on or {}) do
+				local prerequisite = jobs[prerequisite_id]
+				local name = prerequisite and (prerequisite.kind == "fetch_tool" and
+					prerequisite.tool or prerequisite.kind == "process" and
+					ItemStack(prerequisite.output or ""):get_name())
+				if name and core.get_item_group(name, "pickaxe") > 0 and
+						api.unlink_existing_job_prerequisite(village_id, job.id,
+							prerequisite_id) then
+					released = released + 1
+				end
+			end
+		end
+	end
+	if released > 0 then
+		core.log("action", "[fm_villagers] event=mining_owned_pick_released village=" ..
+			tostring(village_id) .. " gathers=" .. tostring(released))
+	end
 end
 
 local function shovel_dig_time(stack)
@@ -264,6 +331,26 @@ function api.next_pickaxe_upgrade(village_id)
 		end
 	end
 	return nil
+end
+
+function api.has_usable_pickaxe(village_id)
+	local village = (api._load or api.get)(village_id)
+	if not village then return false end
+	local function usable(value)
+		return stone_dig_time(ItemStack(value or "")) ~= nil
+	end
+	if best_stockpile_stone_tool(village_id, village.setup_actor or "") then
+		return true
+	end
+	for resident_id, resident in pairs(village.residents or {}) do
+		if usable(resident.carried) then return true end
+		for _, value in ipairs(resident.inventory or {}) do
+			if usable(value) then return true end
+		end
+		local object = api.get_active_resident(village_id, resident_id)
+		if object and usable(object:get_wielded_item():to_string()) then return true end
+	end
+	return false
 end
 
 -- Axe recipes use the same production graph as picks. Compare registered axe
@@ -470,7 +557,6 @@ end
 function api.plan_mining_supplies(id)
 	local village = api.get(id)
 	if not village then return nil, "village unavailable" end
-	if not village.stockpile_start then return nil, "village has no stockpile-start supply plan" end
 	if village.alarm then return nil, "village alarm active" end
 	local actor = village.setup_actor or ""
 	local shortages = api.get_stock_shortages(id, actor)
@@ -537,8 +623,14 @@ function api.plan_mining_supplies(id)
 			break
 		end
 	end
+	local resource_limit = api.MAX_RESOURCE_AREAS or 32
+	local quarry_limit = math.max(1, resource_limit - RESERVED_RESOURCE_AREAS)
 	if not descent_job and not stone_job_pending and api.find_auto_quarry and
-			#(village.resource_areas or {}) < 8 then
+			#(village.resource_areas or {}) >= quarry_limit then
+		village = release_unused_auto_quarries(id, village)
+	end
+	if not descent_job and not stone_job_pending and api.find_auto_quarry and
+			#(village.resource_areas or {}) < quarry_limit then
 		local now = core.get_us_time() / 1000000
 		if now >= (next_quarry_search[id] or 0) then
 			-- Quarry surveys are intentionally incremental and bounded, so retry
@@ -553,6 +645,9 @@ function api.plan_mining_supplies(id)
 				areas[#areas + 1] = candidate
 				if api.set_resource_areas(id, areas) then
 					quarry = candidate
+					-- Give the new quarry's jobs time to run or fail before reserving
+					-- another area. Keep the shorter interval for incomplete surveys.
+					next_quarry_search[id] = now + QUARRY_ADMISSION_INTERVAL
 					core.log("action", "[fm_villagers] event=quarry_expansion village=" ..
 						tostring(id) .. " area=" .. tostring(candidate.id) .. " bounds=" ..
 						core.pos_to_string(candidate.min) .. ".." .. core.pos_to_string(candidate.max))
@@ -561,13 +656,18 @@ function api.plan_mining_supplies(id)
 		end
 	end
 	if not descent_job and not quarry then
-		return nil, #(village.resource_areas or {}) >= 8 and
+		return nil, #(village.resource_areas or {}) >= (api.MAX_RESOURCE_AREAS or 32) and
 			"no stone area and resource area limit reached" or
 			"no registered stone area; automatic quarry survey found no site yet"
 	end
-	if quarry and not descent_job then
-		local overburden_job = queue_quarry_overburden(id, village, quarry)
-		if overburden_job then return overburden_job end
+	-- Strip reachable soil above the registered stone seam even while the
+	-- descent planner has a shaft job queued. The descent job alone used to
+	-- suppress this pass, leaving every stone target fully enclosed forever.
+	for _, area in ipairs(village.resource_areas or {}) do
+		if area.kind == "stone" and area.id ~= api.quarry_descent_area_id then
+			local overburden_job = queue_quarry_overburden(id, village, area)
+			if overburden_job then return overburden_job end
+		end
 	end
 	local probe = {kind="gather", expected={name="default:stone"}, drop_name="default:cobble"}
 	local free, resident_best_time = {}, nil
@@ -606,6 +706,14 @@ function api.plan_mining_supplies(id)
 		end
 	end
 	table.sort(free)
+	if resident_best_time then
+		-- A queued tool purchase can become stale when a resident already owns a
+		-- pickaxe in its saved inventory. Release stone jobs from that obsolete
+		-- prerequisite instead of making them wait for an unnecessary recipe.
+		release_stone_gathers_for_owned_pickaxe(id)
+		link_stone_jobs(id)
+		return nil, "resident already has a usable pickaxe; waiting for gather survey"
+	end
 	local process_id, process_tool = queued_tool_job(village, "process")
 	local fetch_id, fetch_tool = queued_tool_job(village, "fetch_tool")
 	if fetch_id then
@@ -627,10 +735,6 @@ function api.plan_mining_supplies(id)
 		fetch_id=api.queue_tool_pickup(id,free[1],actor,process_tool)
 		if fetch_id then link_stone_jobs(id,fetch_id,process_id) end
 		return process_id
-	end
-	if resident_best_time then
-		link_stone_jobs(id)
-		return nil, "resident already has a usable pickaxe; waiting for gather survey"
 	end
 	if #free == 0 then return nil, "no idle resident can fetch or craft a pickaxe" end
 	local stock = api.get_stockpile(id, actor)

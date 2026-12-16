@@ -1,5 +1,5 @@
 -- Rats and cats registered before the other species groups.
-return function(core, feed_from_player, common_properties, rat_food_items,
+return function(core, common_properties, rat_food_items,
 		rat_lua_threats)
 local function rat_definition(level_salt, min_level, max_level, min_temperature,
 				  max_temperature, min_humidity) return
@@ -37,12 +37,8 @@ local function rat_definition(level_salt, min_level, max_level, min_temperature,
 	flee_lua_groups = {"animal", "mob", "monster", "npc"},
 	flee_memory = 2, footstep_hearing_radius = 18, footstep_threshold = 0.35,
 	wander = true,
-	on_rightclick = function(self, clicker) if feed_from_player (self, clicker)
-							then return end if clicker and
-					clicker
-			: is_player() then core.chat_send_player(
-					  clicker
-					  : get_player_name(), "The rat darts away when approached.") end end,
+	feed_on_rightclick = true,
+	rightclick_message = "The rat darts away when approached.",
 }
 end
 

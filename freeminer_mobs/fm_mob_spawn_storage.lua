@@ -6,6 +6,7 @@ local spawn_cooldown_count = 0
 local spawn_cooldowns_dirty = false
 local spawn_cooldown_save_elapsed = 0
 local spawn_cooldowns_loaded = false
+local spawn_cooldown_context
 local spawn_cooldown_load_warned = false
 local spawn_cooldown_save_warned = false
 local spawn_cooldown_recovery_raw
@@ -18,6 +19,7 @@ local spawn_marker_load_retry_elapsed = 5
 local spawn_marker_scan_warned = false
 local spawn_marker_recovery_raw
 local spawn_marker_recovery_ready = false
+local spawn_marker_index
 local MAX_SPAWN_MARKERS = 4096
 local MAX_SPAWN_MARKER_POSITIONS = 16
 local SPAWN_MARKER_RETRY_SECONDS = 30
@@ -25,6 +27,21 @@ local spawn_identity_cache = {}
 local spawn_identity_cache_count = 0
 local MAX_SPAWN_IDENTITY_CACHE = 4096
 local SPAWN_IDENTITY_CACHE_SECONDS = 5
+local function rebuild_spawn_marker_index()
+	spawn_marker_index = nil
+	if type(core.native_mob_spawn_marker_index) ~= "function" then return end
+	local ok, index = pcall(core.native_mob_spawn_marker_index, spawn_markers)
+	if ok and type(index) == "userdata" then spawn_marker_index = index end
+end
+local function set_spawn_marker(key, marker, sync_index)
+	spawn_markers[key] = marker
+	if sync_index ~= false and spawn_marker_index and
+			type(core.native_mob_spawn_marker_index_sync) == "function" then
+		local ok, count = pcall(core.native_mob_spawn_marker_index_sync,
+			spawn_marker_index, key, marker ~= nil)
+		if not ok or type(count) ~= "number" then spawn_marker_index = nil end
+	end
+end
 local function valid_spawn_gametime(now)
 	return type(now) == "number" and now == now and now ~= math.huge and
 		now ~= -math.huge
@@ -47,22 +64,35 @@ local function marker_has_spawn_identity(marker)
 end
 local function save_spawn_markers()
 	if not spawn_markers_loaded then return false end
-	local rows = {}
-	for key, marker in pairs(spawn_markers) do
-		local positions = {}
-		for _, pos in ipairs(marker.positions or {}) do
-			local encoded = pos.x .. "," .. pos.y .. "," .. pos.z
-			if pos.guid then encoded = encoded .. "," .. pos.guid end
-			positions[#positions + 1] = encoded
+	local raw
+	if type(core.native_mob_spawn_marker_serialize) == "function" then
+		local ok, serialized, failure = pcall(core.native_mob_spawn_marker_serialize,
+			spawn_markers)
+		if not ok or type(serialized) ~= "string" then
+			if failure == "oversized" then
+				core.log("warning", "[freeminer_mobs] spawn marker storage exceeds size limit")
+			end
+			return false
 		end
-		rows[#rows + 1] = table.concat({key, marker.state,
-			marker.created or 0, marker.cooldown or 0, marker.expires or 0,
-			marker.death_confirmed and 1 or 0,
-			marker.landmark and 1 or 0,
-			table.concat(positions, ";")}, "\t")
+		raw = serialized
+	else
+		local rows = {}
+		for key, marker in pairs(spawn_markers) do
+			local positions = {}
+			for _, pos in ipairs(marker.positions or {}) do
+				local encoded = pos.x .. "," .. pos.y .. "," .. pos.z
+				if pos.guid then encoded = encoded .. "," .. pos.guid end
+				positions[#positions + 1] = encoded
+			end
+			rows[#rows + 1] = table.concat({key, marker.state,
+				marker.created or 0, marker.cooldown or 0, marker.expires or 0,
+				marker.death_confirmed and 1 or 0,
+				marker.landmark and 1 or 0,
+				table.concat(positions, ";")}, "\t")
+		end
+		table.sort(rows)
+		raw = table.concat(rows, "\n")
 	end
-	table.sort(rows)
-	local raw = table.concat(rows, "\n")
 	if #raw > 1048576 then
 		core.log("warning", "[freeminer_mobs] spawn marker storage exceeds size limit")
 		return false
@@ -84,6 +114,7 @@ end
 local function load_spawn_markers(now)
 	if not valid_spawn_gametime(now) then return false end
 	spawn_markers = {}
+	spawn_marker_index = nil
 	spawn_marker_recovery_raw = nil
 	spawn_marker_recovery_ready = false
 	local ok, raw = pcall(mob_storage.get_string, mob_storage, "spawn_markers_v1")
@@ -98,6 +129,7 @@ local function load_spawn_markers(now)
 		spawn_marker_load_warned = false
 		spawn_marker_recovery_raw = nil
 		spawn_marker_recovery_ready = false
+		rebuild_spawn_marker_index()
 		return true
 	end
 	if #raw > 1048576 then
@@ -107,8 +139,21 @@ local function load_spawn_markers(now)
 		end
 		return false
 	end
-	local loaded, rejected, expired = 0, 0, 0
-	local seen_keys, seen_guids = {}, {}
+	local loaded, rejected, expired
+	local native_ok, native_markers, native_loaded, native_rejected, native_expired
+	if type(core.native_mob_spawn_marker_deserialize) == "function" then
+		native_ok, native_markers, native_loaded, native_rejected, native_expired =
+			pcall(core.native_mob_spawn_marker_deserialize, raw, now,
+				NATIVE_MOB_POSITION_LIMIT, NATIVE_MOB_MAPBLOCK_LIMIT)
+	end
+	if native_ok and type(native_markers) == "table" and
+			type(native_loaded) == "number" and type(native_rejected) == "number" and
+			type(native_expired) == "number" then
+		spawn_markers = native_markers
+		loaded, rejected, expired = native_loaded, native_rejected, native_expired
+	else
+		loaded, rejected, expired = 0, 0, 0
+		local seen_keys, seen_guids = {}, {}
 	for row in raw:gmatch("[^\n]+") do
 		local key, state, created_s, cooldown_s, expires_s, death_s, landmark_s, positions_s =
 			row:match("^([^\t]+)\t([^\t]+)\t([^\t]+)\t([^\t]+)\t([^\t]+)\t([01])\t([01])\t(.*)$")
@@ -208,6 +253,7 @@ local function load_spawn_markers(now)
 			rejected = rejected + 1
 		end
 	end
+	end
 	if rejected > 0 then
 		spawn_marker_recovery_raw = raw
 		spawn_marker_recovery_ready = true
@@ -220,6 +266,7 @@ local function load_spawn_markers(now)
 	end
 	spawn_marker_load_warned = false
 	spawn_markers_loaded = true
+	rebuild_spawn_marker_index()
 	if expired > 0 and not save_spawn_markers() then
 		core.log("warning", "[freeminer_mobs] could not save expired spawn marker cleanup")
 		return false
@@ -233,10 +280,6 @@ local function native_mob_identity(object)
 end
 
 local function marker_has_spawned_mob(species, marker, now)
-	if (type(core.get_native_mob_identity) ~= "function" and
-			type(core.get_native_mob_info) ~= "function") or
-			(type(core.get_objects_inside_radius) ~= "function" and
-				type(core.find_native_mob_by_guid) ~= "function") then return nil end
 	local function defer_scan(reason)
 		if not spawn_marker_scan_warned then
 			core.log("warning", "[freeminer_mobs] spawn marker recovery deferred: " ..
@@ -245,6 +288,21 @@ local function marker_has_spawned_mob(species, marker, now)
 		end
 		return nil
 	end
+	if type(core.native_mob_spawn_marker_has_identity) == "function" then
+		local ok, found, reason = pcall(core.native_mob_spawn_marker_has_identity,
+			species, marker)
+		if ok and type(found) == "boolean" then
+			spawn_marker_scan_warned = false
+			return found
+		end
+		if ok and reason == "crowded" then
+			return defer_scan("object query exceeded scan limit")
+		end
+	end
+	if (type(core.get_native_mob_identity) ~= "function" and
+		type(core.get_native_mob_info) ~= "function") or
+		(type(core.get_objects_inside_radius) ~= "function" and
+			type(core.find_native_mob_by_guid) ~= "function") then return nil end
 	for _, home in ipairs(marker.positions or {}) do
 		if home.guid and type(core.find_native_mob_by_guid) == "function" then
 			local cache_key = species .. "\0" .. home.guid
@@ -379,9 +437,9 @@ local function resolve_spawn_marker(species, block, now)
 		end
 	end
 
-	spawn_markers[key] = nil
+	set_spawn_marker(key, nil)
 	if not save_spawn_markers() then
-		spawn_markers[key] = marker
+		set_spawn_marker(key, marker)
 		return true
 	end
 	return false
@@ -389,16 +447,30 @@ end
 
 local function begin_spawn_marker(species, block, cooldown, now, landmark_cell_size)
 	local key = spawn_cooldown_key(species, block)
-	if spawn_markers[key] then return false end
-	local count = 0
-	for _ in pairs(spawn_markers) do count = count + 1 end
-	if count >= MAX_SPAWN_MARKERS then return false end
-	spawn_markers[key] = {state="pending", created=now,
+	local index_reserved = false
+	if spawn_marker_index and
+			type(core.native_mob_spawn_marker_index_reserve) == "function" then
+		local ok, reserved = pcall(core.native_mob_spawn_marker_index_reserve,
+			spawn_marker_index, key, MAX_SPAWN_MARKERS)
+		if ok and type(reserved) == "boolean" then
+			if not reserved then return false end
+			index_reserved = true
+		else
+			spawn_marker_index = nil
+		end
+	end
+	if not index_reserved then
+		if spawn_markers[key] then return false end
+		local count = 0
+		for _ in pairs(spawn_markers) do count = count + 1 end
+		if count >= MAX_SPAWN_MARKERS then return false end
+	end
+	set_spawn_marker(key, {state="pending", created=now,
 		landmark=(type(landmark_cell_size) == "number" and
 			landmark_cell_size > 0) or species == "freeminer:stone_guardian",
-		cooldown=math.max(0, cooldown or 0), positions={}}
+		cooldown=math.max(0, cooldown or 0), positions={}}, not index_reserved)
 	if save_spawn_markers() then return true end
-	spawn_markers[key] = nil
+	set_spawn_marker(key, nil)
 	return false
 end
 local function record_spawn_marker_position(species, block, position)
@@ -475,19 +547,47 @@ end
 local function prune_spawn_markers(now)
 	local changed = false
 	local removed = {}
-	for key, marker in pairs(spawn_markers) do
-		if (marker.state == "active" and marker.expires <= now and
-				(marker.death_confirmed or
-					not (marker.landmark and marker_has_spawn_identity(marker)))) or
-				(marker.state == "pending" and #(marker.positions or {}) == 0 and
-					marker.created < now - 604800) then
-			spawn_markers[key] = nil
-			removed[#removed + 1] = {key=key, marker=marker}
-			changed = true
+	local candidates
+	if type(core.native_mob_spawn_marker_prune_candidates) == "function" then
+		local ok, result = pcall(core.native_mob_spawn_marker_prune_candidates,
+			spawn_markers, now)
+		local valid = ok and type(result) == "table"
+		if valid then
+			local count = #result
+			for key, value in pairs(result) do
+				if type(key) ~= "number" or key % 1 ~= 0 or key < 1 or key > count or
+						type(value) ~= "string" then
+					valid = false
+					break
+				end
+			end
+			if valid then candidates = result end
+		end
+	end
+	if not candidates then
+		candidates = {}
+		for key in pairs(spawn_markers) do candidates[#candidates + 1] = key end
+	end
+	for _, key in ipairs(candidates) do
+		local marker = spawn_markers[key]
+		if marker then
+			local active_expired = marker.state == "active" and marker.expires <= now
+			local pending_expired = marker.state == "pending" and
+					#(marker.positions or {}) == 0 and marker.created < now - 604800
+			if (active_expired and
+					(marker.death_confirmed or
+						not (marker.landmark and marker_has_spawn_identity(marker)))) or
+					pending_expired then
+				set_spawn_marker(key, nil)
+				removed[#removed + 1] = {key=key, marker=marker}
+				changed = true
+			end
 		end
 	end
 	if changed and not save_spawn_markers() then
-		for _, entry in ipairs(removed) do spawn_markers[entry.key] = entry.marker end
+		for _, entry in ipairs(removed) do
+			set_spawn_marker(entry.key, entry.marker)
+		end
 	end
 end
 
@@ -496,6 +596,25 @@ local function retire_spawn_guid(species, guid, now)
 			type(guid) ~= "string" or guid == "" or #guid > 128 or
 			not valid_spawn_gametime(now) then
 		return false
+	end
+	if type(core.native_mob_spawn_marker_retire_guid) == "function" then
+		local ok, journal, count = pcall(core.native_mob_spawn_marker_retire_guid,
+			spawn_markers, species, guid, now, SPAWN_MARKER_RETRY_SECONDS)
+		if ok and type(journal) == "table" and type(count) == "number" and
+				count == #journal then
+			if count == 0 then return false end
+			spawn_identity_cache[species .. "\0" .. guid] = nil
+			if save_spawn_markers() then return true end
+			for _, entry in ipairs(journal) do
+				local marker = entry.marker or spawn_markers[entry.key]
+				if marker then
+					marker.state = entry.state
+					marker.death_confirmed = entry.death_confirmed
+					marker.expires = entry.expires
+				end
+			end
+			return false
+		end
 	end
 	local changed = {}
 	for key, marker in pairs(spawn_markers) do
@@ -582,29 +701,41 @@ local function load_spawn_cooldowns(now)
 	end
 	spawn_cooldown_load_warned = false
 	local loaded, rejected = 0, 0
-	local candidates = {}
-	for key, expires in next, value do
-		if type(key) == "string" and #key <= 128 and
-				type(expires) == "number" and valid_spawn_gametime(expires) then
-			if expires > now and expires <= now + 604800 then
-				candidates[#candidates + 1] = {key=key, expires=expires}
+	local native_filter = core.native_mob_spawn_cooldown_filter
+	local filter_ok, filtered, native_loaded, native_rejected = false
+	if type(native_filter) == "function" then
+		filter_ok, filtered, native_loaded, native_rejected =
+			pcall(native_filter, value, now, MAX_SPAWN_COOLDOWNS)
+	end
+	if filter_ok and type(filtered) == "table" and
+			type(native_loaded) == "number" and type(native_rejected) == "number" then
+		spawn_cooldowns = filtered
+		loaded, rejected = native_loaded, native_rejected
+	else
+		local candidates = {}
+		for key, expires in next, value do
+			if type(key) == "string" and #key <= 128 and
+					type(expires) == "number" and valid_spawn_gametime(expires) then
+				if expires > now and expires <= now + 604800 then
+					candidates[#candidates + 1] = {key=key, expires=expires}
+				else
+					rejected = rejected + 1
+				end
 			else
 				rejected = rejected + 1
 			end
-		else
-			rejected = rejected + 1
 		end
-	end
-	table.sort(candidates, function(a, b)
-		if a.expires ~= b.expires then return a.expires > b.expires end
-		return a.key < b.key
-	end)
-	for i, candidate in ipairs(candidates) do
-		if i <= MAX_SPAWN_COOLDOWNS then
-			spawn_cooldowns[candidate.key] = candidate.expires
-			loaded = loaded + 1
-		else
-			rejected = rejected + 1
+		table.sort(candidates, function(a, b)
+			if a.expires ~= b.expires then return a.expires > b.expires end
+			return a.key < b.key
+		end)
+		for i, candidate in ipairs(candidates) do
+			if i <= MAX_SPAWN_COOLDOWNS then
+				spawn_cooldowns[candidate.key] = candidate.expires
+				loaded = loaded + 1
+			else
+				rejected = rejected + 1
+			end
 		end
 	end
 	spawn_cooldown_count = loaded
@@ -619,6 +750,13 @@ local function ensure_spawn_cooldowns_loaded(now)
 	if spawn_cooldown_load_retry_elapsed < 5 then return false end
 	spawn_cooldown_load_retry_elapsed = 0
 	spawn_cooldowns_loaded = load_spawn_cooldowns(now)
+	if spawn_cooldowns_loaded and type(core.native_mob_spawn_cooldown_context) == "function" then
+		local ok, context = pcall(core.native_mob_spawn_cooldown_context,
+			spawn_cooldowns)
+		if ok and type(context) == "userdata" then
+			spawn_cooldown_context = context
+		end
+	end
 	return spawn_cooldowns_loaded
 end
 local function ensure_spawn_markers_loaded(now)
@@ -628,8 +766,25 @@ local function ensure_spawn_markers_loaded(now)
 	spawn_markers_loaded = load_spawn_markers(now)
 	return spawn_markers_loaded
 end
+local function recount_spawn_cooldowns()
+	local count = 0
+	for _ in pairs(spawn_cooldowns) do count = count + 1 end
+	spawn_cooldown_count = count
+end
 local function prune_spawn_cooldowns(now)
 	if not valid_spawn_gametime(now) then return false end
+	if spawn_cooldown_context and
+			type(core.native_mob_spawn_cooldown_prune) == "function" then
+		local ok, removed, count = pcall(core.native_mob_spawn_cooldown_prune,
+			spawn_cooldown_context, spawn_cooldowns, now)
+		if ok and type(removed) == "number" and type(count) == "number" then
+			spawn_cooldown_count = count
+			if removed > 0 then spawn_cooldowns_dirty = true end
+			return removed > 0
+		end
+		spawn_cooldown_context = nil
+		recount_spawn_cooldowns()
+	end
 	local changed = false
 	for key, expires in pairs(spawn_cooldowns) do
 		if not valid_spawn_gametime(expires) or expires <= now then
@@ -643,8 +798,21 @@ local function prune_spawn_cooldowns(now)
 end
 local function store_spawn_cooldown(species, block, seconds, now)
 	if seconds <= 0 or not valid_spawn_gametime(now) then return end
-	prune_spawn_cooldowns(now)
 	local key = spawn_cooldown_key(species, block)
+	if spawn_cooldown_context and
+			type(core.native_mob_spawn_cooldown_store) == "function" then
+		local ok, count = pcall(core.native_mob_spawn_cooldown_store,
+			spawn_cooldown_context, spawn_cooldowns, key, now + seconds, now,
+			MAX_SPAWN_COOLDOWNS)
+		if ok and type(count) == "number" then
+			spawn_cooldown_count = count
+			spawn_cooldowns_dirty = true
+			return
+		end
+		spawn_cooldown_context = nil
+		recount_spawn_cooldowns()
+	end
+	prune_spawn_cooldowns(now)
 	if spawn_cooldowns[key] == nil and spawn_cooldown_count >= MAX_SPAWN_COOLDOWNS then
 		local oldest_key, oldest_expiry
 		for existing_key, expires in pairs(spawn_cooldowns) do
@@ -666,7 +834,7 @@ local function store_spawn_cooldown(species, block, seconds, now)
 end
 -- Load on the first server step, when get_gametime() is guaranteed to be
 -- backed by the initialized environment. A failed clock read is retried.
-core.register_globalstep(function(dtime)
+local function spawn_storage_step(dtime)
 	spawn_cooldown_load_retry_elapsed = math.min(5,
 		spawn_cooldown_load_retry_elapsed + math.min(dtime, 1))
 	spawn_marker_load_retry_elapsed = math.min(5,
@@ -682,7 +850,10 @@ core.register_globalstep(function(dtime)
 	if spawn_cooldown_save_elapsed >= 60 then
 		save_spawn_cooldowns()
 	end
-end)
+end
+local periodic = type(core.register_native_periodic_step) == "function" and
+	core.register_native_periodic_step(0.25, spawn_storage_step, 1) == true
+if not periodic then core.register_globalstep(spawn_storage_step) end
 core.register_on_shutdown(save_spawn_cooldowns)
 core.register_on_shutdown(save_spawn_markers)
 
@@ -690,7 +861,21 @@ core.register_on_shutdown(save_spawn_markers)
 		valid_gametime = valid_spawn_gametime,
 		cooldown_key = spawn_cooldown_key,
 		get_cooldown = function(key) return spawn_cooldowns[key] end,
+		get_cooldown_context = function() return spawn_cooldown_context end,
+		get_cooldowns = function() return spawn_cooldowns end,
 		remove_cooldown = function(key)
+			if spawn_cooldown_context and
+					type(core.native_mob_spawn_cooldown_remove) == "function" then
+				local ok, count, removed = pcall(core.native_mob_spawn_cooldown_remove,
+					spawn_cooldown_context, spawn_cooldowns, key)
+				if ok and type(count) == "number" and type(removed) == "boolean" then
+					spawn_cooldown_count = count
+					if removed then spawn_cooldowns_dirty = true end
+					return
+				end
+				spawn_cooldown_context = nil
+				recount_spawn_cooldowns()
+			end
 			if spawn_cooldowns[key] ~= nil then
 				spawn_cooldowns[key] = nil
 				spawn_cooldown_count = math.max(0, spawn_cooldown_count - 1)
@@ -745,6 +930,14 @@ core.register_on_shutdown(save_spawn_markers)
 			spawn_cooldowns = {}
 			spawn_cooldown_count = 0
 			spawn_cooldowns_loaded = true
+			spawn_cooldown_context = nil
+			if type(core.native_mob_spawn_cooldown_context) == "function" then
+				local context_ok, context = pcall(core.native_mob_spawn_cooldown_context,
+					spawn_cooldowns)
+				if context_ok and type(context) == "userdata" then
+					spawn_cooldown_context = context
+				end
+			end
 			spawn_cooldown_recovery_raw = nil
 			spawn_cooldown_load_warned = false
 			return true, "Archived original data as " .. archive_key ..
@@ -767,8 +960,8 @@ core.register_on_shutdown(save_spawn_markers)
 		store_cooldown = store_spawn_cooldown,
 		remove_marker = function(key)
 			local previous = spawn_markers[key]
-			spawn_markers[key] = nil
-			if not save_spawn_markers() then spawn_markers[key] = previous end
+			set_spawn_marker(key, nil)
+			if not save_spawn_markers() then set_spawn_marker(key, previous) end
 		end,
 		recover_markers = function(param)
 			if param ~= "quarantine" then
@@ -806,8 +999,10 @@ core.register_on_shutdown(save_spawn_markers)
 			local accepted = 0
 			for _ in pairs(spawn_markers) do accepted = accepted + 1 end
 			spawn_markers_loaded = true
+			rebuild_spawn_marker_index()
 			if not save_spawn_markers() then
 				spawn_markers_loaded = false
+				spawn_marker_index = nil
 				return false, "Original data archived, but recovered markers could not be saved"
 			end
 			spawn_marker_recovery_raw = nil

@@ -26,7 +26,10 @@ end
 
 local function request_road_stock(village, item, needed)
 	if not core.registered_items[item] then return false end
-	local targets = copy(village.stock_targets or {})
+	-- Several road materials can be requested together; retain earlier updates
+	-- instead of rebuilding the targets from the caller's stale snapshot.
+	village = api._load(village.id) or village
+	local targets = api._copy(village.stock_targets or {})
 	local current = type(targets[item]) == "table" and targets[item] or
 		{base=0,per_resident=0}
 	local base = tonumber(current.base) or 0
@@ -71,8 +74,20 @@ local function safe_standing(pos, actor)
 end
 
 local function inside_other_area(village, pos)
+	local grade = village.grade_plan
+	local completed_grade_area = grade and grade.phase == "finish" and grade.area and
+		grade.area.id
+	if completed_grade_area then
+		for _, job in ipairs(village.jobs or {}) do
+			if job.grade_plan_id == grade.id then
+				completed_grade_area = nil
+				break
+			end
+		end
+	end
 	for _, area in ipairs(village.resource_areas or {}) do
-		if area.kind ~= "road" and pos.x >= area.min.x and pos.x <= area.max.x and
+		if area.kind ~= "road" and area.id ~= completed_grade_area and
+				pos.x >= area.min.x and pos.x <= area.max.x and
 				pos.y >= area.min.y and pos.y <= area.max.y and
 				pos.z >= area.min.z and pos.z <= area.max.z then
 			return true
@@ -160,7 +175,7 @@ local function build_template(length, rise, item, direction, param2)
 	end
 	return {version = 1, title = rise == 0 and "Gravel road link" or
 		"Graded road link", steps = steps,
-		terrain_below_nodes = terrain_below_nodes}
+		terrain_below_nodes = terrain_below_nodes, sparse_footprint = true}
 end
 
 local function build_bend_template(first_length, second_length, rise, second_sign)
@@ -189,7 +204,7 @@ local function build_bend_template(first_length, second_length, rise, second_sig
 		end
 	end
 	return {version = 1, title = "Bend road link", steps = steps,
-		terrain_below_nodes = terrain_below_nodes}
+		terrain_below_nodes = terrain_below_nodes, sparse_footprint = true}
 end
 
 local function build_two_turn_template(first_length, second_length, third_length,
@@ -224,7 +239,7 @@ local function build_two_turn_template(first_length, second_length, third_length
 		end
 	end
 	return {version = 1, title = "Two-turn road link", steps = steps,
-		terrain_below_nodes = terrain_below_nodes}
+		terrain_below_nodes = terrain_below_nodes, sparse_footprint = true}
 end
 
 local function build_switchback_template(first_length, second_length, third_length,
@@ -262,7 +277,7 @@ local function build_switchback_template(first_length, second_length, third_leng
 		end
 	end
 	return {version = 1, title = "Switchback road link", steps = steps,
-		terrain_below_nodes = terrain_below_nodes}
+		terrain_below_nodes = terrain_below_nodes, sparse_footprint = true}
 end
 
 local function switchback_template_id(first_length, second_length, third_length,
@@ -460,6 +475,14 @@ if core.registered_nodes[ROAD_ITEM] and core.registered_items[ROAD_ITEM] then
 	end
 end
 
+local function link_site_clear(village, link, actor)
+	if link.template_definition then
+		api.register_build_template(link.template, link.template_definition)
+	end
+	return api.check_build_site(village, link.template, link.origin, actor,
+		link.rotation)
+end
+
 local function find_road_link(village, entrance, actor)
 	if type(village) ~= "table" or type(village.meeting) ~= "table" then
 		return nil, "invalid village"
@@ -474,7 +497,7 @@ local function find_road_link(village, entrance, actor)
 	end
 	local roads, err = road_candidates(village, actor)
 	if not roads then return nil, err end
-	local choices = {}
+	local choices, site_error = {}, nil
 	for _, road in ipairs(roads) do
 		local dx, dz = entrance.x - road.x, entrance.z - road.z
 		local distance = math.abs(dx) + math.abs(dz)
@@ -563,7 +586,7 @@ local function find_road_link(village, entrance, actor)
 			-- Road areas are surveyed at standing height, while maintenance
 			-- also needs the road surface itself inside the registered bounds.
 			maxp.y = maxp.y + 1
-			return {
+			local link = {
 				template = template, stair_template = stair and stair.template,
 				stair_param2 = stair and stair.param2,
 				origin = cells[1], rotation = rotation, cells = cells,
@@ -571,6 +594,9 @@ local function find_road_link(village, entrance, actor)
 				area = {id = "house_road_" .. tostring(village.next_project or 1),
 					kind = "road", actor = actor, min = minp, max = maxp},
 			}
+			local site_clear, reason = link_site_clear(village, link, actor)
+			if site_clear then return link end
+			site_error = site_error or reason
 		end
 	end
 	-- Search a bounded family of two-turn detours after all shorter straight
@@ -609,7 +635,7 @@ local function find_road_link(village, entrance, actor)
 									if search_steps >= 4096 then break end
 									for _, third_sign in ipairs({-1, 1}) do
 										if search_steps >= 4096 then break end
-											search_steps = search_steps + 1
+										search_steps = search_steps + 1
 										if examined < 64 and
 												first_length + third_sign * third_length == dx and
 												second_sign * second_length == dz then
@@ -617,7 +643,11 @@ local function find_road_link(village, entrance, actor)
 											local link = make_two_turn_link(village, road, entrance,
 													actor, rotation, first_length, second_length,
 													third_length, rise, second_sign, third_sign)
-											if link then return link end
+											if link then
+												local site_clear, reason = link_site_clear(village, link, actor)
+												if site_clear then return link end
+												site_error = site_error or reason
+											end
 										end
 									end
 								end
@@ -667,7 +697,11 @@ local function find_road_link(village, entrance, actor)
 													actor, rotation, first_length, second_length,
 													third_length, fourth_length, rise,
 													second_sign, third_sign)
-												if link then return link end
+												if link then
+													local site_clear, reason = link_site_clear(village, link, actor)
+													if site_clear then return link end
+														site_error = site_error or reason
+													end
 											end
 										end
 									end
@@ -679,7 +713,8 @@ local function find_road_link(village, entrance, actor)
 			end
 		end
 	end
-	return nil, "no clear straight, one-turn, two-turn, or bounded switchback corridor within road-link limits"
+	return nil, site_error or
+		"no clear straight, one-turn, two-turn, or bounded switchback corridor within road-link limits"
 end
 
 api.find_service_road_link = find_road_link
@@ -689,6 +724,7 @@ dofile(core.get_modpath("freeminer_villagers") ..
 	same_area = same_area,
 	request_road_stock = request_road_stock,
 	release_pending_house_plot = release_pending_house_plot,
+	find_road_link = find_road_link,
 	ROAD_ITEM = ROAD_ITEM,
 	STAIR_ITEM = STAIR_ITEM,
 })

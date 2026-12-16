@@ -27,13 +27,26 @@ local function drop_names(list)
 	return result
 end
 
-function api.queue_seed_task(id, actor, pos, sapling, area_id)
+function api.queue_seed_task(id, actor, pos, sapling, area_id, resident_id)
 	local village = api._load(id)
 	if not village or type(sapling) ~= "string" or not api._valid_id(area_id) then return nil end
+	if resident_id and not village.residents[resident_id] then return nil, "resident unavailable" end
 	for _, job in ipairs(village.jobs) do
 		if job.kind == "replant" and api.near(job.work_pos, pos, 0.01) then return nil, "already queued" end
 	end
-	local standing = api.find_standing(pos, actor)
+	local standing_candidates = api.find_standing_candidates and
+		api.find_standing_candidates(pos, actor, 2) or {}
+	local clear_candidates = {}
+	for _, candidate in ipairs(standing_candidates) do
+		if not api.line_to_node_clear or api.line_to_node_clear(candidate, pos) then
+			clear_candidates[#clear_candidates + 1] = candidate
+		end
+	end
+	local origin = api.find_standing(village.stockpile, actor, 2)
+	local standing = origin and api.find_reachable_candidate and
+		api.find_reachable_candidate(origin, clear_candidates, 1, 2) or nil
+	if not standing and not api.find_reachable_candidate then standing = clear_candidates[1] end
+	if not standing and #standing_candidates == 0 then standing = api.find_standing(pos, actor) end
 	if not standing or not api.is_safe_node_position(pos) or core.is_protected(pos, actor) then
 		return nil, "invalid replanting site"
 	end
@@ -41,7 +54,8 @@ function api.queue_seed_task(id, actor, pos, sapling, area_id)
 	if not node or node.name == "ignore" then return nil, "replanting site unavailable" end
 	local jid, save_error = api.append_job_saved(village, {kind="replant", target=copy(village.stockpile),field_target=standing,work_pos=pos,
 		expected={name=node.name,param2=node.param2 or 0},sapling=sapling,actor=actor,
-		area_id=area_id,role="farmer",priority=70})
+		area_id=area_id,role="farmer",resident=resident_id,
+		assigned_resident=resident_id,priority=70})
 	if not jid then return nil, save_error end
 	return jid
 end
@@ -126,7 +140,8 @@ local function same_stack_totals(expected, actual)
 	return true
 end
 
-function api.disperse_harvest(village_id, resident_id, lease, before, drops, successors, retain_pickup)
+function api.disperse_harvest(village_id, resident_id, lease, before, drops, successors,
+		retain_pickup, direct_inventory)
 	local successor_count=successors and #successors or 0
 	local village = api._load(village_id)
 	if not village or not api.has_job_lease(village_id, resident_id, lease.job_id, lease.token) then
@@ -146,6 +161,8 @@ function api.disperse_harvest(village_id, resident_id, lease, before, drops, suc
 		copy(village.grade_plan.completed_cuts)
 	local previous_room_cuts = village.room_extension and
 		copy(village.room_extension.completed_cuts)
+	local resident = village.residents[resident_id]
+	local previous_inventory = resident and resident.inventory
 	local had_grade_cuts = village.grade_plan and
 		village.grade_plan.completed_cuts ~= nil
 	local had_room_cuts = village.room_extension and
@@ -161,15 +178,49 @@ function api.disperse_harvest(village_id, resident_id, lease, before, drops, suc
 	if not node or (node.name == job.expected.name and node.param2 == job.expected.param2) then
 		return false, "harvest was not applied"
 	end
-	local added = sources_added(before or {}, job.work_pos, drop_names(drops))
-	if not added then return false, "new drop count requires inspection" end
+	local added, inventory_after
+	if direct_inventory and not retain_pickup then
+		if not resident then return false, "harvest resident unavailable" end
+		inventory_after = copy(resident.inventory or {})
+		local slot_count = api.resident_inventory_size or 8
+		for _, value in ipairs(drops or {}) do
+			local remainder = ItemStack(value)
+			for index = 1, slot_count do
+				local stack = ItemStack(inventory_after[index] or "")
+				if not remainder:is_empty() and stack:get_name() == remainder:get_name() and
+						stack:get_count() < stack:get_stack_max() then
+					remainder = stack:add_item(remainder)
+					inventory_after[index] = stack:to_string()
+				end
+			end
+			if not remainder:is_empty() then
+				local placed = false
+				for index = 1, slot_count do
+					if ItemStack(inventory_after[index] or ""):is_empty() then
+						inventory_after[index] = remainder:to_string()
+						placed = true
+						break
+					end
+				end
+				if not placed then return false, "resident inventory full" end
+			end
+		end
+		added = {}
+	else
+		added = sources_added(before or {}, job.work_pos, drop_names(drops))
+		if not added then return false, "new drop count requires inspection" end
+	end
 	table.sort(added, function(a, b) return a.guid < b.guid end)
 	local actual = {}
 	local guarded = {}
-	for _, entry in ipairs(added) do
-		local entity = entry.object:get_luaentity()
-		if not entity then return false, "drop contents require inspection" end
-		actual[#actual + 1] = entity.itemstring
+	if direct_inventory and not retain_pickup then
+		actual = drops or {}
+	else
+		for _, entry in ipairs(added) do
+			local entity = entry.object:get_luaentity()
+			if not entity then return false, "drop contents require inspection" end
+			actual[#actual + 1] = entity.itemstring
+		end
 	end
 	if not same_stack_totals(stack_totals(drops), stack_totals(actual)) then
 		return false, "drop contents require inspection"
@@ -179,6 +230,7 @@ function api.disperse_harvest(village_id, resident_id, lease, before, drops, suc
 		return false, "delivery queue full after harvest"
 	end
 	job.harvest_phase, job.harvest_resident, job.resident = "harvested", resident_id, nil
+	if direct_inventory and not retain_pickup then resident.inventory = inventory_after end
 	job.dispersed = not retain or nil
 	job.source_guid = ""
 	if retain then
@@ -239,6 +291,9 @@ function api.disperse_harvest(village_id, resident_id, lease, before, drops, suc
 	if not api._save(village) then
 		village.jobs = previous_jobs
 		village.next_job = previous_next_job
+		if direct_inventory and not retain_pickup and resident then
+			resident.inventory = previous_inventory
+		end
 		if village.grade_plan then
 			if had_grade_cuts then
 				village.grade_plan.completed_cuts = previous_grade_cuts
@@ -265,20 +320,44 @@ function api.disperse_harvest(village_id, resident_id, lease, before, drops, suc
 	if api._track_harvest_drop then
 		for _, entry in ipairs(guarded) do api._track_harvest_drop(village_id, entry.id, entry.guid) end
 	end
+	local stock_node = village.stockpile and api.is_safe_node_position(village.stockpile) and
+		core.get_node_or_nil(village.stockpile)
+	if direct_inventory and not retain_pickup and api.queue_delivery and
+			stock_node and stock_node.name == "freeminer_villagers:stockpile" and
+			#(resident.inventory or {}) > 0 then
+		api.queue_delivery(village_id, resident_id,
+			job.actor or village.setup_actor or "", nil, true)
+	end
 	return true
 end
 
 
 
+local woodlot_retry_logged_at = {}
 api.register_job_handler("replant", function(job, object, village_id, resident_id, lease)
-	if not api.has_job_lease(village_id,resident_id,lease.job_id,lease.token) then return "retry" end
+	local function retry(reason)
+		if type(job.area_id) == "string" and job.area_id:match("^auto_woodlot") then
+			local now = core.get_us_time() / 1000000
+			if now >= (woodlot_retry_logged_at[job.id] or 0) then
+				woodlot_retry_logged_at[job.id] = now + 5
+				core.log("action", "[fm_villagers] event=woodlot_plant_retry village=" ..
+					village_id .. " job=" .. tostring(job.id) .. " resident=" .. resident_id ..
+					" reason=" .. reason .. " work=" ..
+					(job.work_pos and core.pos_to_string(job.work_pos) or "nil"))
+			end
+		end
+		return "retry"
+	end
+	if not api.has_job_lease(village_id,resident_id,lease.job_id,lease.token) then
+		return retry("lease unavailable")
+	end
 	local village=api._load(village_id)
 	local resident=village and village.residents[resident_id]
 	local current
 	for _,candidate in ipairs(village.jobs) do if candidate.id==lease.job_id and candidate.kind=="replant" then current=candidate end end
-	if not current or not resident then return "retry" end
+	if not current or not resident then return retry("job or resident unavailable") end
 	if type(current.work_pos) ~= "table" or type(current.sapling) ~= "string" then
-		return "retry"
+		return retry("invalid planting metadata")
 	end
 	local seed_mod = current.sapling:match("^([%w_-]+):seed_")
 	local planted_pos = {x=current.work_pos.x,
@@ -291,7 +370,9 @@ api.register_job_handler("replant", function(job, object, village_id, resident_i
 		not core.is_protected(planted_pos,"") then
 		return "done"
 	end
-	if current.resident and current.resident ~= resident_id then return "retry" end
+	if current.resident and current.resident ~= resident_id then
+		return retry("planting resident changed")
+	end
 	if not current.resident then
 		current.resident = resident_id
 		if not api._save(village) then
@@ -307,9 +388,17 @@ api.register_job_handler("replant", function(job, object, village_id, resident_i
 		end
 	end
 	if current.seed_before then
-		if not api.near(object:get_pos(),current.field_target,1.5) then return "retry" end
-	elseif not api.near(object:get_pos(),village.stockpile,2) then return "retry" end
-	if not api.near(object:get_pos(),current.work_pos,2.5) and current.seed_before ~= nil then return "retry" end
+		if not api.near(object:get_pos(),current.field_target,1.5) then
+			return retry("worker not at planting approach")
+		end
+	elseif not (api.stockpile_target_in_range and
+			api.stockpile_target_in_range(village.stockpile, object:get_pos()) or
+			api.near(object:get_pos(),village.stockpile,2)) then
+		return retry("worker not at stockpile")
+	end
+	if not api.near(object:get_pos(),current.work_pos,2.5) and current.seed_before ~= nil then
+		return retry("worker too far from planting site")
+	end
 	local plantname
 	if seed_mod then
 		local ignored
@@ -365,10 +454,14 @@ api.register_job_handler("replant", function(job, object, village_id, resident_i
 				core.is_protected(crop,job.actor) or not api.in_approved_area(village,current.work_pos,current.area_id) or
 				core.is_protected(current.work_pos,job.actor) or
 				core.is_protected(crop,"") or core.is_protected(current.work_pos,"") or
-				resident.carried~="" then return "retry" end
+				resident.carried~="" then
+			return retry("site changed, protected, or cargo occupied")
+		end
 		local reservation=api.get_stockpile_reservation(village_id,resident_id,lease.job_id,lease.token,job.actor)
-		if not reservation and not api.reserve_stockpile(village_id,resident_id,lease.job_id,lease.token,
-				job.actor,{[job.sapling]=1}) then return "retry" end
+		if not reservation then
+			if not api.reserve_stockpile(village_id,resident_id,lease.job_id,lease.token,
+				job.actor,{[job.sapling]=1}) then return retry("sapling stock reservation failed") end
+		end
 		if not reservation then
 			reservation=api.get_stockpile_reservation(village_id,resident_id,lease.job_id,lease.token,job.actor)
 		end
@@ -395,7 +488,9 @@ api.register_job_handler("replant", function(job, object, village_id, resident_i
 		api.retarget_worker_target(object, current.target, village_id, resident_id)
 		return "wait"
 	end
-	if resident.transfer or resident.carried~=current.seed_before then return "retry" end
+	if resident.transfer or resident.carried~=current.seed_before then
+		return retry("sapling cargo differs from prepared stack")
+	end
 	local node=core.get_node_or_nil(current.work_pos)
 	local above=core.get_node_or_nil(crop)
 	if not node or not above or node.name~=current.expected.name or
@@ -403,7 +498,10 @@ api.register_job_handler("replant", function(job, object, village_id, resident_i
 			(not farming_seed and node.param2~=(current.expected.param2 or 0)) or
 			core.is_protected(current.work_pos,job.actor) or core.is_protected(crop,job.actor) or
 			core.is_protected(current.work_pos,"") or core.is_protected(crop,"") or
-			not core.line_of_sight(object:get_pos(),crop) then return "retry" end
+			(api.line_to_node_clear and not api.line_to_node_clear(object:get_pos(),crop)) or
+			(not api.line_to_node_clear and not core.line_of_sight(object:get_pos(),crop)) then
+		return retry("planting node, clearance, protection, or line of sight changed")
+	end
 	local support={x=current.work_pos.x,y=current.work_pos.y-1,z=current.work_pos.z}
 	local stack=ItemStack(current.seed_before)
 	local previous_phase=current.plant_phase
@@ -420,7 +518,9 @@ api.register_job_handler("replant", function(job, object, village_id, resident_i
 	placed=core.get_node_or_nil(crop)
 	if not placed or (farming_seed and not is_planted_crop(placed)) or
 			(not farming_seed and placed.name~=current.sapling) or
-			(left and not left:is_empty()) then return "retry" end
+			(left and not left:is_empty()) then
+		return retry("native placement did not leave expected sapling")
+	end
 	village=api._load(village_id);resident=village.residents[resident_id]
 	for _,candidate in ipairs(village.jobs) do if candidate.id==lease.job_id then current=candidate end end
 	local previous_phase = current.plant_phase

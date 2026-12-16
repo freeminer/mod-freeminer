@@ -3,11 +3,19 @@ return function(deps)
 local api = deps.api
 local clear_returned_planting = deps.clear_returned_planting
 local copy = deps.copy
+local expire = deps.expire
 local load = deps.load
 local position = deps.position
 local same_position = deps.same_position
 local save = deps.save
 local MAX_JOBS = deps.MAX_JOBS
+
+local function stockpile_standing(village, actor)
+	if type(api.find_standing) ~= "function" then
+		return copy(village.stockpile)
+	end
+	return api.find_stockpile_standing(village.stockpile, actor)
+end
 
 -- A transfer records its expected slot before changing the mapblock. Village
 -- storage and mapblock saves are independent, so committed records remain for
@@ -197,7 +205,9 @@ function api.pickup_reserved_slot(village_id, resident_id, job_id, token, actor,
 	if not pos then return false, "resident is not active" end
 	local chest = village.stockpile
 	local dx, dy, dz = pos.x - chest.x, pos.y - chest.y, pos.z - chest.z
-	if dx * dx + dy * dy + dz * dz > 4 then return false, "stockpile out of reach" end
+	-- Delivery may use a nearby reachable stance when terrain blocks the
+	-- adjacent stockpile face. Keep the interaction within normal player reach.
+	if dx * dx + dy * dy + dz * dz > 16 then return false, "stockpile out of reach" end
 	local reserved, reserve_error = api.get_stockpile_reservation(
 			village_id, resident_id, job_id, token, actor)
 	if not reserved then return false, reserve_error end
@@ -274,8 +284,9 @@ function api.deposit_carried(village_id, resident_id, job_id, token, actor)
 	local pos = object and object:get_pos()
 	if not pos then return false, "resident is not active" end
 	local chest = village.stockpile
-	local dx, dy, dz = pos.x - chest.x, pos.y - chest.y, pos.z - chest.z
-	if dx * dx + dy * dy + dz * dz > 4 then return false, "stockpile out of reach" end
+	if not api.stockpile_target_in_range(chest, pos) then
+		return false, "stockpile out of reach"
+	end
 	local stacks, stock_error = api.get_stockpile(village_id, actor)
 	if not stacks then return false, stock_error end
 	local locks, lock_error = api.get_stockpile_slot_locks(village_id, actor)
@@ -404,7 +415,8 @@ function api.queue_delivery(village_id, resident_id, actor, source_job_id, inven
 		if not source_job then return nil, "production source unavailable" end
 	end
 	if (not resident.carried or resident.carried == "") and not resident.transfer and
-			not source_job and not (inventory_delivery and #(resident.inventory or {}) > 0) then
+			not source_job and not (inventory_delivery and
+				api.resident_inventory_deliverable_count(resident) > 0) then
 		return nil, "nothing carried"
 	end
 	local source_output = source_job and (source_job.kind == "process" and
@@ -416,6 +428,19 @@ function api.queue_delivery(village_id, resident_id, actor, source_job_id, inven
 	for _, job in ipairs(village.jobs) do
 		if job.kind == "deliver" and job.resident == resident_id then
 			if not source_job then
+				if inventory_delivery and not job.source_job_id and
+						not job.perimeter_retirement_receipt and job.actor == actor then
+					local previous_inventory_delivery = job.inventory_delivery
+					local previous_priority = job.priority
+					job.inventory_delivery = true
+					job.priority = math.max(job.priority or 0, 90)
+					if not save(village) then
+						job.inventory_delivery = previous_inventory_delivery
+						job.priority = previous_priority
+						return nil, "could not upgrade inventory delivery"
+					end
+					return job.id
+				end
 				if perimeter_retirement_receipt and not job.source_job_id and
 						job.actor == actor and
 						not job.perimeter_retirement_receipt then
@@ -468,7 +493,7 @@ function api.queue_delivery(village_id, resident_id, actor, source_job_id, inven
 	if #village.jobs >= MAX_JOBS or village.next_job > 2147483647 then
 		return nil, "job limit reached"
 	end
-	local standing = api.find_standing(village.stockpile, actor)
+	local standing = stockpile_standing(village, actor)
 	if not standing then return nil, "stockpile inaccessible" end
 	local job = {kind = "deliver", target = copy(standing),
 		priority = inventory_delivery and 90 or 60, role = resident.role,
@@ -565,7 +590,7 @@ function api.return_unplanted_seed(village_id, resident_id, job_id, actor, token
 	local next_id = village.next_job
 	if not delivery then
 		if #village.jobs >= MAX_JOBS or next_id > 2147483647 then return false end
-		local standing = api.find_standing(village.stockpile, actor)
+		local standing = stockpile_standing(village, actor)
 		if not standing then return false end
 		delivery = {id=next_id, kind="deliver", target=copy(standing), priority=60,
 			role=resident.role, resident=resident_id, actor=actor, reach=1}
@@ -618,22 +643,22 @@ api.register_job_handler("deliver", function(job, object, village_id, resident_i
 	return success and "wait" or "retry"
 end)
 
-function api.queue_tool_pickup(village_id, resident_id, actor, name)
+function api.queue_tool_pickup(village_id, resident_id, actor, name, priority)
 	local village, err = load(village_id)
 	if not village then return nil, err end
-	local resident = village.residents[resident_id]
-	if not resident then return nil, "unknown resident" end
+	local resident = resident_id and village.residents[resident_id]
+	if resident_id and not resident then return nil, "unknown resident" end
 	if type(actor) ~= "string" or #actor > 64 or type(name) ~= "string" or
 			#name > 128 or not name:match("^[%w_-]+:[%w_-]+$") or
 			not core.registered_items[name] or core.registered_items[name].type ~= "tool" then
 		return nil, "invalid tool or actor"
 	end
-	if resident.transfer or (resident.carried and resident.carried ~= "") then
+	if resident and (resident.transfer or (resident.carried and resident.carried ~= "")) then
 		return nil, "resident carrying or reconciling another item"
 	end
-	local object = api.get_active_resident(village_id, resident_id)
+	local object = resident_id and api.get_active_resident(village_id, resident_id)
 	local has_requested_tool = false
-	for _, value in ipairs(resident.inventory or {}) do
+	for _, value in ipairs(resident and resident.inventory or {}) do
 		if ItemStack(value):get_name() == name then has_requested_tool = true; break end
 	end
 	if object and not object:get_wielded_item():is_empty() then
@@ -650,15 +675,26 @@ function api.queue_tool_pickup(village_id, resident_id, actor, name)
 		end
 	end
 	for _, job in ipairs(village.jobs) do
-		if job.kind == "fetch_tool" and job.resident == resident_id then
+		if job.kind == "fetch_tool" and
+				(job.tool == name or
+					(resident_id and job.resident == resident_id)) then
 			return nil, "tool pickup already queued"
 		end
 	end
 	if #village.jobs >= MAX_JOBS or village.next_job > 2147483647 then
 		return nil, "job limit reached"
 	end
-	local job = {kind="fetch_tool", target=copy(village.stockpile),
-		priority=70, role=resident.role, resident=resident_id, actor=actor, tool=name, reach=1.9}
+	if type(priority) ~= "number" or priority ~= priority or priority % 1 ~= 0 or
+			priority < 0 or priority > 100 or math.abs(priority) == math.huge then
+		priority = 70
+	end
+	local standing = stockpile_standing(village, actor)
+	if not standing then return nil, "stockpile inaccessible" end
+	local job = {kind="fetch_tool", target=copy(standing),
+		stock_target=copy(standing),
+		priority=priority, role=resident and resident.role or "farmer",
+		resident=resident_id, actor=actor,
+		tool=name, reach=1.9}
 	return api.append_job_saved(village, job)
 end
 
@@ -734,7 +770,7 @@ end)
 
 -- Fetch a seed into durable resident carry; reconciliation is required before
 -- a field action can use it, just as for other stockpile transfers.
-function api.queue_wheat_seed_pickup(village_id, resident_id, actor)
+function api.queue_wheat_seed_pickup(village_id, resident_id, actor, parent_id)
 	local village, err = load(village_id)
 	if not village then return nil, err end
 	local resident = village.residents[resident_id]
@@ -748,11 +784,45 @@ function api.queue_wheat_seed_pickup(village_id, resident_id, actor)
 			return nil, "seed pickup already queued"
 		end
 	end
+	local parent
+	if parent_id ~= nil then
+		for _, job in ipairs(village.jobs) do
+			if job.id == parent_id and job.kind == "plant_wheat" then
+				parent = job
+				break
+			end
+		end
+		if not parent or (parent.resident and parent.resident ~= resident_id) or
+				(parent.depends_on ~= nil and type(parent.depends_on) ~= "table") or
+				#(parent.depends_on or {}) >= 16 then
+			return nil, "planting job cannot accept seed prerequisite"
+		end
+	end
 	if #village.jobs >= MAX_JOBS or village.next_job > 2147483647 then
 		return nil, "job limit reached"
 	end
-	local job = {kind="fetch_wheat_seed", target=copy(village.stockpile),
-		priority=70, role=resident.role, resident=resident_id, actor=actor, reach=1.9}
+	local standing = stockpile_standing(village, actor)
+	if not standing then return nil, "stockpile inaccessible" end
+	local job = {kind="fetch_wheat_seed", target=copy(standing),
+		stock_target=copy(standing),
+		priority=100, role=resident.role, resident=resident_id, actor=actor, reach=1.9}
+	if parent then
+		local id, append_error = api.append_job(village, job)
+		if not id then return nil, append_error end
+		local previous_resident = parent.resident
+		parent.resident = resident_id
+		parent.depends_on = parent.depends_on or {}
+		parent.depends_on[#parent.depends_on + 1] = id
+		if not save(village) then
+			table.remove(village.jobs, #village.jobs)
+			village.next_job = id
+			parent.resident = previous_resident
+			table.remove(parent.depends_on)
+			if #parent.depends_on == 0 then parent.depends_on = nil end
+			return nil, "could not save planting seed prerequisite"
+		end
+		return id
+	end
 	return api.append_job_saved(village, job)
 end
 
@@ -785,6 +855,7 @@ dofile(core.get_modpath("freeminer_villagers") ..
 	load = load,
 	save = save,
 	copy = copy,
+	expire = expire,
 	position = position,
 	same_position = same_position,
 	MAX_JOBS = MAX_JOBS,

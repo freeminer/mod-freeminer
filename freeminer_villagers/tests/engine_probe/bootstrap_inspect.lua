@@ -8,6 +8,29 @@ core.register_on_mods_loaded(function()
 			end end
 			core.after(2, function()
 			local village = api.get("bootstrap_probe")
+			for _, area in ipairs(village and village.resource_areas or {}) do
+				if area.kind == "wood" and area.min and area.max then
+					for x = area.min.x-2, area.max.x+2 do
+						for z = area.min.z-2, area.max.z+2 do
+							for y = area.min.y-1, area.max.y+4 do
+								local p = {x=x,y=y,z=z}
+								local node = core.get_node_or_nil(p)
+								if node and node.name ~= "air" then
+									core.log("action", "VILLAGE_BOOTSTRAP_INSPECT_WOOD " ..
+										area.id .. " " .. core.pos_to_string(p) .. "=" .. node.name)
+									if node.name:find("sapling", 1, true) then
+										local timer = core.get_node_timer(p)
+										core.log("action", "VILLAGE_BOOTSTRAP_INSPECT_SAPLING " ..
+											core.pos_to_string(p) .. " started=" .. tostring(timer:is_started()) ..
+											" timeout=" .. tostring(timer:get_timeout()) ..
+											" elapsed=" .. tostring(timer:get_elapsed()))
+									end
+								end
+							end
+						end
+					end
+				end
+			end
 			for _, job in ipairs(village and village.jobs or {}) do
 				if job.kind == "gather" and job.harvest_phase == "harvested" then
 					local found = {}

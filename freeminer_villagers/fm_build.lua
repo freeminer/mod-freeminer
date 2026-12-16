@@ -106,7 +106,9 @@ function api.register_build_template(name, definition)
 					#definition.terrain_below_nodes > 32)) or
 			(definition.terrain_above_nodes ~= nil and
 				(type(definition.terrain_above_nodes) ~= "table" or
-					#definition.terrain_above_nodes > 32)) then
+					#definition.terrain_above_nodes > 32)) or
+			(definition.sparse_footprint ~= nil and
+				type(definition.sparse_footprint) ~= "boolean") then
 		return false, "invalid template"
 	end
 	local steps, seen, terrain_below_nodes, terrain_above_nodes = {}, {}, {}, {}
@@ -183,7 +185,8 @@ function api.register_build_template(name, definition)
 	end
 	templates[name] = {version=1, steps=steps, anchor=copy(definition.anchor),
 		title=definition.title or name, terrain_below_nodes=terrain_below_nodes,
-		terrain_above_nodes=terrain_above_nodes}
+		terrain_above_nodes=terrain_above_nodes,
+		sparse_footprint=definition.sparse_footprint == true}
 	return true
 end
 
@@ -198,6 +201,25 @@ local function project_template(project)
 end
 
 api._project_template = project_template
+
+-- Return a copy suitable for creating a separately resolved material palette.
+-- Registered helpers below may also restore a saved one-off definition.
+function api.get_build_template_definition(id, definition)
+	if not templates[id] and type(definition) == "table" then
+		api.register_build_template(id, definition)
+	end
+	if not templates[id] then return nil end
+	local result = copy(templates[id])
+	-- Internally these are lookup sets; registration and saved project
+	-- definitions require arrays. Export a definition that can be registered.
+	for _, field in ipairs({"terrain_below_nodes", "terrain_above_nodes"}) do
+		local names = {}
+		for name in pairs(result[field] or {}) do names[#names + 1] = name end
+		table.sort(names)
+		result[field] = names
+	end
+	return result
+end
 
 
 function api.get_build_bill(id)
@@ -222,6 +244,12 @@ function api.build_material_available(job, village_id, resident_id)
 	local village = api._load(village_id)
 	local resident = village and village.residents and village.residents[resident_id]
 	if not resident or resident.transfer then return false end
+	local project = village.projects and village.projects[job.project]
+	local current_step = project and (project.next_step or project.repair_scan)
+	if not project or project.complete or type(current_step) ~= "number" or
+			job.step ~= current_step then
+		return false
+	end
 	local carried = ItemStack(resident.carried or "")
 	if not carried:is_empty() then
 		return (not job.resident or job.resident == resident_id) and
@@ -229,6 +257,10 @@ function api.build_material_available(job, village_id, resident_id)
 			(not job.build_item or job.build_item == carried:to_string())
 	end
 	if job.build_item then return false end
+	if api.resident_inventory_item_count and
+			api.resident_inventory_item_count(resident, job.item) > 0 then
+		return true
+	end
 	return api.find_unreserved_stockpile_slot(village_id, job.actor, job.item) ~= nil
 end
 
@@ -330,16 +362,27 @@ function api.queue_build(village_id, id, actor, managed_adapter)
 		standing = api.find_standing(work, actor, step.max_down)
 	end
 	if not standing then return nil, "no safe construction standing position" end
+	local expected = step.expected
 	if project.next_step then
+		local current = core.get_node_or_nil(work)
+		local current_def = current and core.registered_nodes[current.name]
+		if expected.name == "air" and current and current.name ~= "air" and
+				(current.name == "default:water_flowing" or
+					current.name == "default:river_water_flowing") and
+				current_def and current_def.buildable_to then
+			-- A source placed into an open cistern immediately flows through the
+			-- unfinished side. Let that final wall replace the resulting flow.
+			expected = {name=current.name, param2=current.param2 or 0}
+		end
 		if not validate_build_step(village, project, {work_pos=work,target=standing,
-				max_down=step.max_down}, step.expected, actor, repair) then
+				max_down=step.max_down}, expected, actor, repair) then
 			return nil, "construction site changed or protected"
 		end
 	else
 		local node = core.get_node_or_nil(work)
 		if not node then return nil, "construction site unavailable" end
 		step = copy(step)
-		step.expected = {name=node.name,param2=node.param2 or 0}
+		expected = {name=node.name,param2=node.param2 or 0}
 	end
 	for _, job in ipairs(village.jobs) do
 		if job.project == id then return nil, "project already has a job" end
@@ -352,6 +395,8 @@ function api.queue_build(village_id, id, actor, managed_adapter)
 	local housing_project=type(project.template)=="string" and
 		(project.template:match("^starter_room")~=nil or
 			project.template:match("^starter_house")~=nil)
+	local bootstrap_food_project = project.template == "bootstrap_cistern" or
+		project.template == "bootstrap_furnace"
 	local previous_repair_scan = project.repair_scan
 	project.repair_scan = nil
 	local goal_key, goal_error
@@ -364,8 +409,8 @@ function api.queue_build(village_id, id, actor, managed_adapter)
 		end
 	end
 	local jid, save_error = api.append_job_saved(village, {kind="build", role="builder",
-		priority=housing_project and 95 or 75,
-		target=copy(village.stockpile), standing=standing, work_pos=work, support=support, expected=step.expected,
+		priority=housing_project and 95 or bootstrap_food_project and 90 or 75,
+		target=copy(village.stockpile), standing=standing, work_pos=work, support=support, expected=expected,
 		item=step.item, node=step.node, actor=actor, project=id, step=repair, bed=step.bed, bed_id=step.bed_id,
 		door=step.door, max_down=step.max_down,
 		planned=true, repair=not project.next_step or nil,
@@ -417,14 +462,6 @@ function api.inspect_build(village_id, resident_id, lease)
 			(not api._perimeter_project_valid or
 				not api._perimeter_project_valid(village, project, job.work_pos,
 					job.support, job.actor)) then return nil end
-	if not api.near(pos, job.work_pos, 2.6) or not api.line_to_node_clear(pos, job.work_pos) or
-			not validate_build_step(village, project,
-				{work_pos=job.work_pos,target=job.standing or job.target,
-					max_down=job.max_down, ignore_object=object, step=job.step},
-				job.expected, job.actor, job.step) then
-
-		return nil
-	end
 	local support = core.get_node_or_nil(job.support)
 	local support_def = support and core.registered_nodes[support.name]
 	if not safe_build_support(support,support_def,job.support) or
@@ -475,28 +512,59 @@ function api.add_build_project(village_id, template_id, origin, actor, rotation,
 			if not (allow_parallel_repairs == true and p.repair) then count=count+1 end
 		end
 	end
-	if count >= 2 or total >= 4 or (village.next_project or 1) > 2147483647 then
+	local stockpile_recovery = managed_adapter == "bootstrap_stockpile" and
+		village.bootstrap_stockpile_recovery == true
+	if (not stockpile_recovery and (count >= 2 or total >= 4)) or
+			(stockpile_recovery and total >= 5) or
+			(village.next_project or 1) > 2147483647 then
 		return nil, "project limit reached"
+	end
+	local base_template = template_id
+	if api.build_template_is_flexible and api.build_template_is_flexible(template_id) then
+		local stock = api.available_build_materials(village, actor)
+		local ready, _, resolved, material_error = api.resolve_build_template_materials(
+			template_id, stock or {})
+		if not ready then return nil, material_error or "flexible material plan failed" end
+		local resolved_id
+		resolved_id, template_definition, material_error =
+			api.freeze_resolved_build_template(template_id, resolved)
+		if not resolved_id then return nil, material_error or "material template registration failed" end
+		template_id = resolved_id
+		template = templates[template_id]
 	end
 	local clear, reason = api.check_build_site(village, template_id, origin, actor, rotation)
 	if not clear then return nil, reason or "unsuitable construction plot" end
 	local id = (village.next_project or 1)
+	local target = village.goal_house_target
+	local target_matches = target and target.origin and target.origin.x == origin.x and
+		target.origin.z == origin.z and target.template == base_template
 	village.next_project = id + 1
 	village.projects = village.projects or {}
-	village.projects[tostring(id)] = {id=tostring(id),template=template_id,template_version=1,
+	village.projects[tostring(id)] = {id=tostring(id),template=template_id,
+		base_template=base_template,template_version=1,
 		origin=origin,actor=actor,rotation=rotation,next_step=1,
+		sector_id=target_matches and target.sector_id or nil,
+		sector_slot=target_matches and target.slot or nil,
+		sector_grade_retry=target_matches and target.sector_grade_retry == true or nil,
 		managed_adapter=managed_adapter}
+	local previous_goal_house_target
+	if target_matches then
+		previous_goal_house_target = village.goal_house_target
+		village.goal_house_target = nil
+	end
 	if template_definition then
 		village.projects[tostring(id)].template_definition = copy(template_definition)
 	end
 	if on_create and on_create(village, tostring(id)) == false then
 		village.projects[tostring(id)] = nil
 		village.next_project = id
+		village.goal_house_target = previous_goal_house_target
 		return nil, "project setup failed"
 	end
 	if not api._save(village) then
 		village.projects[tostring(id)] = nil
 		village.next_project = id
+		village.goal_house_target = previous_goal_house_target
 		return nil, "village storage unavailable"
 	end
 	return api.queue_build(village_id, tostring(id), actor, managed_adapter)
@@ -601,6 +669,15 @@ local function present(needed,node,pos)
 	end
 	if not node or type(needed.node) ~= "table" or
 			type(needed.node.name) ~= "string" then return false end
+	local flowing_equivalent = {
+		["default:water_source"]="default:water_flowing",
+		["default:river_water_source"]="default:river_water_flowing",
+	}
+	if flowing_equivalent[needed.node.name] == node.name then
+		-- A placed irrigation source can immediately become flowing water as it
+		-- fills an open channel. That fluid state still satisfies the water step.
+		return true
+	end
 	if needed.item == "default:torch" then
 		local expected_torch = torch_variant(needed.node.param2 or 0)
 		return expected_torch ~= nil and node.name == expected_torch and
@@ -740,6 +817,13 @@ function api.advance_build(village_id, resident_id, lease)
 	if step.bed then
 		local ok = api.install_bed(village, job.work_pos, {actor=job.actor,bed_id=step.bed_id,complete=job.step==#template.steps})
 		if not ok then return false end
+	end
+	if project.managed_adapter == "bootstrap_stockpile" then
+		if type(api.complete_bootstrap_stockpile) ~= "function" then
+			return false, "starter stockpile completion handler is unavailable"
+		end
+		local ready, setup_error = api.complete_bootstrap_stockpile(village, project, job)
+		if not ready then return false, setup_error end
 	end
 	local old_project = api._copy(project)
 	local old_job = api._copy(job)

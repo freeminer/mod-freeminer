@@ -29,12 +29,19 @@ function api.queue_gather(village_id, area_id, work, standing, expected_name, pl
 						managed.adapter ~= "grade" and
 						managed.adapter ~= "room_extension" and managed.adapter ~= "snow" and
 						managed.adapter ~= "quarry_overburden" and managed.adapter ~= "quarry_descent" and
+						managed.adapter ~= "quarry_descent_clearance" and
+						managed.adapter ~= "quarry_escape" and
+						managed.adapter ~= "stuck_path_cut" and
 						managed.adapter ~= "path_repair_cut") or
 				not valid_id(managed.role) or
 				(managed.adapter ~= "grade" and managed.adapter ~= "field_flora" and
 					managed.adapter ~= "room_extension" and
 					managed.adapter ~= "snow" and managed.adapter ~= "quarry_overburden" and
-					managed.adapter ~= "quarry_descent" and managed.adapter ~= "path_repair_cut" and
+						managed.adapter ~= "quarry_descent" and
+						managed.adapter ~= "quarry_descent_clearance" and
+						managed.adapter ~= "quarry_escape" and
+						managed.adapter ~= "stuck_path_cut" and
+						managed.adapter ~= "path_repair_cut" and
 					(type(managed.seed) ~= "string" or
 					#managed.seed > 128 or not managed.seed:match("^[%w_-]+:[%w_-]+$"))) then
 			return nil, "invalid managed gather metadata"
@@ -61,7 +68,7 @@ function api.queue_gather(village_id, area_id, work, standing, expected_name, pl
 			if type(fields) ~= "table" or type(fields.tree_key) ~= "string" or
 					#fields.tree_key == 0 or #fields.tree_key > 256 or
 					not position(fields.tree_base) or type(fields.tree_cells) ~= "table" or
-					#fields.tree_cells < 1 or #fields.tree_cells > 3 or
+					#fields.tree_cells < 1 or #fields.tree_cells > 4 or
 					type(fields.sapling_reservation) ~= "table" then
 				return nil, "invalid lumber gather metadata"
 			end
@@ -140,11 +147,20 @@ function api.queue_gather(village_id, area_id, work, standing, expected_name, pl
 			if not hole or not stockpile then return nil, "invalid path repair metadata" end
 			managed_fields.path_repair_hole = hole
 			managed_fields.path_repair_stock_target = stockpile
+		elseif managed.adapter == "quarry_escape" then
+			local hole = type(managed.fields) == "table" and position(managed.fields.hole)
+			if not hole then return nil, "invalid quarry escape metadata" end
+			managed_fields.quarry_escape_hole = hole
 		elseif managed.fields ~= nil then
 			return nil, "unexpected wheat gather metadata"
 		end
 	end
-	local site, err = api.inspect_resource_site(village_id, area_id, work, standing)
+	local interaction_radius = managed_fields and
+		(managed_fields.managed_adapter == "quarry_descent_clearance" or
+			managed_fields.managed_adapter == "quarry_escape") and
+		api.QUARRY_DESCENT_CLEARANCE_REACH or nil
+	local site, err = api.inspect_resource_site(village_id, area_id, work, standing,
+		nil, interaction_radius)
 	if not site then return nil, err end
 	if site.name ~= expected_name then return nil, "resource changed" end
 	if managed_fields and managed_fields.managed_adapter == "snow" then
@@ -188,9 +204,16 @@ function api.queue_gather(village_id, area_id, work, standing, expected_name, pl
 	if #village.jobs >= MAX_JOBS or village.next_job > 2147483647 then
 		return nil, "job limit reached"
 	end
+	-- Quarry side-clearance cuts are performed from the adjacent verified
+	-- staircase tread. The tread can be a full node from the clearance stance;
+	-- allowing that interaction radius avoids making the resident climb onto the
+	-- lip it is trying to clear.
+	local reach = managed_fields and
+		(managed_fields.managed_adapter == "quarry_descent_clearance" or
+			managed_fields.managed_adapter == "quarry_escape") and 2 or 1
 	local job = {id=village.next_job, kind="gather", role="gatherer", priority=50,
 		target=position(standing), work_pos=position(work), area_id=area_id,
-		expected={name=site.name, param2=site.param2}, actor=site.actor, reach=1,
+		expected={name=site.name, param2=site.param2}, actor=site.actor, reach=reach,
 		planned=planned == true, drop_name=drop_name or expected_name}
 	if managed_fields then
 		job.managed_adapter = managed_fields.managed_adapter
@@ -210,6 +233,7 @@ function api.queue_gather(village_id, area_id, work, standing, expected_name, pl
 		job.snow_road_expected = managed_fields.snow_road_expected
 		job.path_repair_hole = managed_fields.path_repair_hole
 		job.path_repair_stock_target = managed_fields.path_repair_stock_target
+		job.quarry_escape_hole = managed_fields.quarry_escape_hole
 	end
 	job.gallery_plan_id = gallery_plan_id
 	village.next_job = village.next_job + 1
@@ -233,8 +257,7 @@ function api.update_gather_priorities(village_id, area_id, priorities)
 	local active = expire(village_id)
 	local changed = false
 	for _, job in ipairs(village.jobs) do
-		if not active[job.id] and job.kind == "gather" and
-				job.area_id == area_id and job.expected then
+		if job.kind == "gather" and job.area_id == area_id and job.expected then
 			local priority = priorities[job.drop_name or job.expected.name]
 			if job.harvest_phase == "harvested" then
 				priority = 100
@@ -279,8 +302,12 @@ function api.refresh_need_priorities(village_id, actor)
 			local unmet = api.unmet_stock_count(shortage)
 			local desired = nonnegative_number(shortage.desired)
 			if desired < 1 then desired = math.max(1, unmet) end
-			urgency[shortage.name] = unmet > 0 and math.min(100,
+			local priority = unmet > 0 and math.min(100,
 				30 + math.ceil(70 * math.min(1, unmet / desired))) or 15
+			if api.is_food_resource and not api.is_food_resource(shortage.name) then
+				priority = math.min(80, priority)
+			end
+			urgency[shortage.name] = priority
 		end
 	end
 	if type(meals) == "table" and meals.reliable == true and
@@ -308,7 +335,8 @@ function api.refresh_need_priorities(village_id, actor)
 			job.kind == "fetch_tool" and api.is_farming_hoe and
 				api.is_farming_hoe(job.tool) or
 			job.kind == "gather" and job.managed_adapter == "wheat"
-		if not active[job.id] and (not job.resident or food_farm_job) then
+		if (not active[job.id] or job.kind == "gather") and
+				(not job.resident or food_farm_job or job.kind == "gather") then
 			local priority
 			if job.kind == "gather" and job.expected then
 				priority = urgency[job.drop_name or job.expected.name]
@@ -369,7 +397,10 @@ function api.check_gather_job(village_id, resident_id, job_id, token)
 	end
 	if not job then return nil, "gather job unavailable" end
 	local site, site_error = api.inspect_resource_site(
-			village_id, job.area_id, job.work_pos, job.target, job.expected)
+			village_id, job.area_id, job.work_pos, job.target, job.expected,
+			(job.managed_adapter == "quarry_descent_clearance" or
+				job.managed_adapter == "quarry_escape") and
+				api.QUARRY_DESCENT_CLEARANCE_REACH or nil)
 	if not site then return nil, site_error end
 	if site.actor ~= job.actor then return nil, "area policy changed" end
 	if job.gallery_plan_id and (not api.gallery_plan_target_matches or
@@ -381,6 +412,7 @@ function api.check_gather_job(village_id, resident_id, job_id, token)
 	local p = object and object:get_pos()
 	if not p then return nil, "resident is not active" end
 	local dx, dy, dz = p.x-job.work_pos.x, p.y-job.work_pos.y, p.z-job.work_pos.z
+	if job.managed_adapter == "lumber" and dy < 0 then dy = math.min(0, dy + 1) end
 	if dx*dx + dy*dy + dz*dz > 6.25 then return nil, "resident out of reach" end
 	return copy(job)
 end

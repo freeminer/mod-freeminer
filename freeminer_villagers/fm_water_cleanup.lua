@@ -19,6 +19,20 @@ local function water(node)
 	return node and (node.name == "default:water_source" or node.name == "default:water_flowing" or
 			node.name == "default:river_water_source" or node.name == "default:river_water_flowing")
 end
+local function same_pos(a,b)
+	return a and b and a.x==b.x and a.y==b.y and a.z==b.z
+end
+local function build_replaces_water(village, cleanup)
+	for _,parent in ipairs(village.jobs or {}) do
+		if parent.kind=="build" and parent.expected and water(parent.expected) and
+				same_pos(parent.work_pos,cleanup.work_pos) and
+				parent.expected.name==cleanup.expected.name then
+			for _,dependency in ipairs(parent.depends_on or {}) do
+				if dependency==cleanup.id then return parent end
+			end
+		end
+	end
+end
 local function source(node)
 	return node and (node.name == "default:water_source" or node.name == "default:river_water_source")
 end
@@ -196,13 +210,38 @@ end
 
 function api.plan_water_cleanup(id)
 	local village=api._load(id)
-	if not village or not village.stockpile_start or village.alarm or
+	if not village or village.alarm or
 			(not core.registered_items["bucket:bucket_empty"] and not core.registered_items[PAD]) then return end
 	local actor=village.setup_actor or ""
 	for _, job in ipairs(village.jobs) do
 		if job.kind=="clear_water" then
 			local node=job.work_pos and core.get_node_or_nil(job.work_pos)
 			local resident=job.resident and village.residents[job.resident]
+			if not job.cleanup_phase and node and job.expected and
+					node.name==job.expected.name and
+					(node.param2 or 0)==(job.expected.param2 or 0) and
+					build_replaces_water(village,job) and
+					not (resident and resident.transfer) then
+				if resident and (resident.carried or "")~="" then
+					local delivery=api.queue_delivery(id,job.resident,job.actor)
+					if not delivery then
+						for _,pending in ipairs((api._load(id) or {}).jobs or {}) do
+							if pending.kind=="deliver" and pending.resident==job.resident then
+								delivery=true; break
+							end
+						end
+					end
+					if not delivery then return end
+				end
+				for _,worker in ipairs(api._active_workers or {}) do
+					if worker.village==id and worker.travel and
+							worker.travel.job.id==job.id then
+						if api.end_travel and not api.end_travel(worker.travel,false) then return end
+						worker.travel=nil
+					end
+				end
+				return api.retire_job_prerequisite(id,job.id,"clear_water")
+			end
 			if not job.cleanup_phase and node and node.name~="ignore" and job.expected and
 					(node.name~=job.expected.name or (node.param2 or 0)~=job.expected.param2) and
 					not (resident and resident.transfer) then
@@ -274,9 +313,15 @@ function api.plan_water_cleanup(id)
 				end
 			end
 			local blocker
-			for _, point in ipairs({parent.work_pos, parent.standing or parent.field_target or parent.work_pos,
-					parent.target or parent.work_pos}) do
-				if water(core.get_node_or_nil(point)) then blocker=point; break end
+			local placement_water=parent.kind=="build" and parent.expected and
+				water(parent.expected) and parent.work_pos and
+				core.get_node_or_nil(parent.work_pos)
+			if not (placement_water and placement_water.name==parent.expected.name and
+					(placement_water.param2 or 0)==(parent.expected.param2 or 0)) then
+				for _, point in ipairs({parent.work_pos, parent.standing or parent.field_target or parent.work_pos,
+						parent.target or parent.work_pos}) do
+					if water(core.get_node_or_nil(point)) then blocker=point; break end
+				end
 			end
 			if not parent.build_phase and not parent.plant_phase and blocker then
 				local stock=api.find_standing(village.stockpile,actor)
@@ -445,7 +490,9 @@ api.register_job_handler("clear_water",function(_, object, village_id, resident_
 		return "retry"
 	end
 	if not job.bucket_before then
-		if not api.near(object:get_pos(),village.stockpile,2) then return "retry" end
+		if not (api.stockpile_target_in_range and
+				api.stockpile_target_in_range(village.stockpile, object:get_pos()) or
+				api.near(object:get_pos(),village.stockpile,2)) then return "retry" end
 		local held=ItemStack(resident.carried or "")
 		if held:get_name()==tool_item and held:get_count()==1 then
 			job.resident,job.bucket_before,job.target=resident_id,held:to_string(),copy(job.field_target)

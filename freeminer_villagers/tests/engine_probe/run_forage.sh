@@ -13,8 +13,18 @@ printf '%s\n' 'gameid = minetest_game' 'backend = sqlite3' 'mg_name = singlenode
 printf '%s\n' 'server_announce = false' 'fm_village_auto_spawn = false' \
 	'fm_village_forage_probe = true' 'max_forceloaded_blocks = 16' \
 	'fm_mob_far_decision_interval = 0.25' 'enable_weather = false' "port = $port" > "$world/probe.conf"
+if [[ -n "${FM_VILLAGE_FORAGE_MOB_WORKERS+x}" ]]; then
+	printf 'fm_mob_workers = %s\n' "$FM_VILLAGE_FORAGE_MOB_WORKERS" >> "$world/probe.conf"
+fi
+if [[ "${FM_VILLAGE_FORAGE_LUA_SCHEDULER:-0}" == 1 ]]; then
+	printf '%s\n' 'fm_village_forage_lua_scheduler = true' >> "$world/probe.conf"
+fi
 printf 'Running forage probe (world: %s)\n' "$world"
-timeout -k 10 220 "$root/build_-20/freeminer" --server --world "$world" --gameid minetest_game \
+server="${FM_ENGINE_BIN:-$root/build_-20/freeminer}"
+probe_timeout="${FM_VILLAGE_FORAGE_PROBE_TIMEOUT:-220}"
+server_args=(--server)
+if [[ "$(basename "$server")" == "freeminerserver" ]]; then server_args=(); fi
+timeout -k 10 "$probe_timeout" "$server" "${server_args[@]}" --world "$world" --gameid minetest_game \
 	--config "$world/probe.conf" --logfile "$world/server.log" > "$world/stdout.log" 2>&1 || {
 		tail -n 40 "$world/server.log" "$world/stdout.log"; exit 1;
 	}

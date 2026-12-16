@@ -41,6 +41,7 @@ local api = {
 		return {{id="stockpile",waypoint=copy(village.meeting)}}
 	end,
 	find_standing=function(point) return copy(point) end,
+	inside_village=function() return true end,
 	find_service_road_link=function(village,entrance,actor)
 		if opts.no_link then return nil,"path interrupted" end
 		return {source_road=copy(village.meeting),cells={copy(entrance)},area={}}
@@ -51,6 +52,7 @@ local api = {
 		return result
 	end,
 	get_stockpile_slot_locks=function(id,actor) return copy(stocks[id].locks or {}) end,
+	is_stable_build_support=function(node,def) return node and def and def.walkable end,
 	get_food_reserve=function() return {meals=12,reliable=settings.reliable~=false} end,
 	is_resident_busy=function() return settings.busy==true end,
 	get_active_resident=function() return settings.online~=false and {} or nil end,
@@ -115,7 +117,7 @@ reset()
 settings.reliable=false
 reject("sector food reserve is not healthy")
 reset()
-stocks.one.items[2]=""
+stocks.one.items[2]="farming:seed_wheat 1"
 reject("seed reserve is too low")
 reset()
 stocks.one.locks[5]=true
@@ -125,7 +127,7 @@ settings.busy=true
 reject("no available worker or population capacity")
 reset()
 records.villages.one.residents.second={role="builder"}
-reject("no available worker or population capacity")
+reject("seed reserve is too low")
 reset()
 opts.unloaded=true
 reject("sector terrain is not a loaded safe candidate")

@@ -34,6 +34,14 @@ local first = assert(api.find_standing(work, "tester", nil, function()
 end))
 assert(first.x == 1 and feet_checks == 1)
 
+-- An empty native scan is not proof that no local standing position exists.
+-- Keep the Lua node-definition scan as a fallback for adjacent safe ground.
+core.native_mob_standing_candidates = function() return {} end
+local fallback = assert(api.find_standing(work, "tester"))
+assert(fallback.x == 1 and fallback.y == -1,
+	"empty native standing results must fall back to the adjacent Lua scan")
+core.native_mob_standing_candidates = nil
+
 local origin = {x=8,y=0,z=0}
 local batch_from, batch_targets, batch_limits, batch_stop
 core.native_mob_has_ground_paths = function(from, targets, jump, drop, stop_after_first)
@@ -99,4 +107,5 @@ assert(selected == origins[2] and path_calls == 2)
 
 core.native_mob_has_ground_path = nil
 assert(not api.find_reachable_standing(origin, work, "tester"))
+
 print("standing candidate order, early stop, route batch and fallbacks passed")

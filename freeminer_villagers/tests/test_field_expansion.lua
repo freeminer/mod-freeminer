@@ -8,6 +8,7 @@ local path_batch_targets = 0
 local path_batch_positions
 local path_single_calls = 0
 core = {
+	registered_nodes={air={buildable_to=true,walkable=false}},
 	get_node_or_nil=function(pos)
 		return {name=pos.y==1 and "default:dirt" or "air",param2=0}
 	end,
@@ -63,7 +64,7 @@ freeminer_villagers = {
 dofile("mods/freeminer/freeminer_villagers/fm_field_expansion.lua")
 local api=freeminer_villagers
 local function reset(fields)
-	village={id="v",setup_actor="alice",stockpile_start=true,projects={},
+	village={id="v",setup_actor="alice",stockpile_start=false,projects={},
 		resource_areas=fields or {{id="original",kind="field",actor="alice",
 			min={x=0,y=1,z=0},max={x=3,y=1,z=0}}},food={}}
 	irrigation=true path=true protected=false
@@ -79,11 +80,10 @@ assert(not api.observe_food_reserve("v",short_food,60))
 assert(village.food.field_low_checks==2 and #village.resource_areas==1)
 local id,area=api.observe_food_reserve("v",short_food,120)
 assert(id=="field_ext_1" and area.kind=="field")
-assert(path_batches==1 and path_batch_targets==4 and path_single_calls==0)
+assert(path_batches==1 and path_batch_targets==2 and path_single_calls==0)
 assert(path_batch_positions[1].x==4 and path_batch_positions[2].x==5 and
-	path_batch_positions[3].x==6 and path_batch_positions[4].x==7 and
-	path_batch_positions[1].z==0)
-assert(area.min.x==4 and area.max.x==7 and area.min.z==0 and area.max.z==0 and
+	path_batch_positions[1].z==0 and path_batch_positions[2].z==0)
+assert(area.min.x==4 and area.max.x==5 and area.min.z==0 and area.max.z==0 and
 	#village.resource_areas==2)
 assert(village.food.field_low_checks==0 and village.field_expansions.field_ext_1.parent=="original")
 -- A healthy budget clears the deficit counter. Uncertain pending transfers
@@ -116,7 +116,7 @@ assert(not api.designate_food_field("v","original"))
 reset()
 core.native_mob_has_ground_paths=nil
 assert(api.designate_food_field("v","original"))
-assert(path_single_calls==4,"rejected batch API must retain single-route fallback")
+assert(path_single_calls==2,"rejected batch API must retain single-route fallback")
 reset({})
 assert(not api.observe_food_reserve("v",short_food,0))
 assert(not api.observe_food_reserve("v",short_food,60))

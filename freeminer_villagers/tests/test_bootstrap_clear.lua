@@ -13,9 +13,13 @@ core = {
 		["default:grass_1"]={buildable_to=true,groups={flora=1}},
 		["default:jungletree"]={walkable=true,groups={tree=1}},
 		["default:jungleleaves"]={walkable=true,groups={leaves=1}},
+		["default:stone"]={walkable=true,groups={cracky=1}},
 		["default:water_flowing"]={walkable=false,liquidtype="flowing"},
 		["test:chest"]={walkable=true}},
 	get_node_or_nil=function(p) return changed[key(p)] or {name=p.y==0 and "dirt" or "air"} end,
+	get_node_drops=function(name)
+		return name == "default:stone" and {"default:cobble"} or {name}
+	end,
 	serialize=function() return "{}" end,
 	get_us_time=function() return now*1000000 end,
 	is_protected=function() return protected end,
@@ -56,6 +60,16 @@ changed[key({x=11,y=1,z=11})] = {name="test:chest"}
 assert(not api.start_bootstrap_clearance("v", origin, "house", bounds))
 changed[key({x=11,y=1,z=11})] = nil
 assert(api.start_bootstrap_clearance("v", origin, "house", bounds))
+changed[key(flora)] = {name="default:stone"}
+assert(api.advance_bootstrap_clearance("v"))
+assert(village.jobs[1].drop_name=="default:cobble",
+	"stone clearance jobs must expect the normal stone-to-cobble drop")
+village.jobs[1].drop_name="default:stone"
+assert(api.advance_bootstrap_clearance("v") and
+	village.jobs[1].drop_name=="default:cobble",
+	"saved legacy stone clearance jobs must be repaired in place")
+village.jobs={}
+changed[key(flora)] = {name="default:grass_1"}
 assert(api.advance_bootstrap_clearance("v"))
 assert(village.jobs[1].managed_adapter=="bootstrap_flora" and village.jobs[1].role=="builder")
 local old_target=copy(village.jobs[1].target)
@@ -79,9 +93,12 @@ assert(api.advance_bootstrap_clearance("v") and #village.resource_areas==1)
 changed[key(flora)] = {name="air"}
 village.jobs = {}
 assert(api.advance_bootstrap_clearance("v"))
-assert(not village.bootstrap_clearance and #village.resource_areas==0 and created==1)
+assert(not village.bootstrap_clearance and #village.resource_areas==0 and
+	village.pending_house_plot and created==0,
+	"cleared plot should persist a handoff for the normal house planner")
 changed[key(flora)] = {name="default:jungletree"}
 changed[key({x=11,y=2,z=11})] = {name="default:jungleleaves"}
+village.pending_house_plot=nil
 assert(api.start_bootstrap_clearance("v", origin, "house", bounds))
 assert(api.advance_bootstrap_clearance("v") and village.jobs[1].expected.name=="default:jungletree")
 village.jobs={}; village.resource_areas={}; village.bootstrap_clearance=nil
@@ -95,6 +112,15 @@ village.jobs={}
 assert(api.start_bootstrap_clearance("v", origin, "house", bounds))
 village.resource_areas={}
 assert(api.advance_bootstrap_clearance("v") and not village.bootstrap_clearance)
+village.pending_house_plot=nil
+changed[key(flora)] = {name="default:grass_1"}
+assert(api.start_bootstrap_clearance("v", origin, "bootstrap_cistern", bounds))
+assert(api.advance_bootstrap_clearance("v") and #village.jobs==1)
+changed[key(flora)] = {name="air"}
+village.jobs={}
+assert(api.advance_bootstrap_clearance("v"))
+assert(not village.bootstrap_clearance and not village.pending_house_plot and
+	#village.resource_areas==0, "cistern clearance must not reserve a house plot")
 changed[key(flora)] = {name="default:grass_1"}
 assert(api.start_bootstrap_clearance("v", origin, "house", bounds))
 changed[key(flora)] = {name="default:water_flowing"}

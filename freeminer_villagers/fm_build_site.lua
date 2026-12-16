@@ -23,32 +23,37 @@ return function(api, templates, template_bounds, rotated, project_template,
 			for y = bounds.min_y, bounds.max_y do
 				for z = bounds.min_z, bounds.max_z do
 					local p = {x=origin.x+x,y=origin.y+y,z=origin.z+z}
-				if not api.is_safe_node_position(p) or not api.inside_village(village, p) or
-						core.is_protected(p, actor) or core.is_protected(p, "") then
-						return false, "construction footprint is out of bounds or protected"
-					end
-					local node = core.get_node_or_nil(p)
-					local def = node and core.registered_nodes[node.name]
-					if not node or node.name == "ignore" or not def or
-							(def.damage_per_second or 0) > 0 or
-							(def.liquidtype and def.liquidtype ~= "none") then
-						return false, "construction footprint is unloaded or unsafe"
-					end
-					if planned[key(x, y, z)] then
-						local step_index = planned[key(x, y, z)]
-						local step = template.steps[step_index]
-						local expected = step.expected or {name="air",param2=0}
-						if node.name ~= expected.name or (node.param2 or 0) ~= (expected.param2 or 0) then
-							return false, "construction cell changed"
+					local step_index = planned[key(x, y, z)]
+					if not template.sparse_footprint or step_index then
+						if not api.is_safe_node_position(p) or not api.inside_village(village, p) or
+							core.is_protected(p, actor) or core.is_protected(p, "") then
+							return false, "construction footprint is out of bounds or protected"
 						end
-					else
-						local column_top = terrain_columns[x .. ":" .. z]
-						local natural_support = column_top and y < column_top and
-							template.terrain_below_nodes[node.name]
-						local natural_clearance = column_top and y > column_top and
-							template.terrain_above_nodes[node.name]
-						if not def.buildable_to and not natural_support and not natural_clearance then
-							return false, "construction clearance is occupied"
+						local node = core.get_node_or_nil(p)
+						local def = node and core.registered_nodes[node.name]
+						if not node or node.name == "ignore" or not def or
+								(def.damage_per_second or 0) > 0 or
+								(def.liquidtype and def.liquidtype ~= "none") then
+							return false, "construction footprint is unloaded or unsafe"
+						end
+						if step_index then
+							local step = template.steps[step_index]
+							local expected = step.expected or {name="air",param2=0}
+							if node.name ~= expected.name or (node.param2 or 0) ~= (expected.param2 or 0) then
+								return false, "construction cell changed at " ..
+									p.x .. "," .. p.y .. "," .. p.z .. " from " ..
+									node.name .. " to " .. expected.name
+							end
+						elseif not template.sparse_footprint then
+							local column_top = terrain_columns[x .. ":" .. z]
+							local natural_support = column_top and y < column_top and
+								template.terrain_below_nodes[node.name]
+							local natural_clearance = column_top and y > column_top and
+								template.terrain_above_nodes[node.name]
+							if not def.buildable_to and not natural_support and not natural_clearance then
+								return false, "construction clearance is occupied at " ..
+									p.x .. "," .. p.y .. "," .. p.z .. " by " .. node.name
+							end
 						end
 					end
 				end

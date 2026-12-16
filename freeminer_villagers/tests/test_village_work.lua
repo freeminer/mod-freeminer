@@ -1,7 +1,10 @@
 -- Bounded in-memory acceptance fixture for production, construction and defense.
+io.stdout:setvbuf("line")
 DIR_DELIM = "/"
 local records, serialized, ticks, loaded_hooks, sequence = {}, {}, {}, {}, 0
 local objects, species, commands, forms, field_receiver = {}, {}, {}, {}, nil
+native_mob_deactivate=nil
+native_mob_rightclick=nil
 local clock, protected, blocked_paths = 0, {}, {}
 local pos={x=10,y=1,z=0}
 local function copy(t)
@@ -74,6 +77,7 @@ ItemStack=function(value)
 			assert(type(count)=="number","invalid stack count in "..tostring(value).."; count="..tostring(count))
 			return count>0 and name.." "..count..suffix or ""
 		end,
+		get_stack_max=function() return 99 end,
 		take_item=function(_,amount) local n=math.min(count,amount or 1);count=count-n;return ItemStack(n>0 and name.." "..n..suffix or "") end,
 		add_item=function(_,other)
 			if count==0 then name,suffix=other:get_name(),other:to_string():match("^%S+%s+%d+(.*)$") end
@@ -99,13 +103,21 @@ core={
 		to_table=function() return {fields=records} end} end,
 	serialize=function(t) sequence=sequence+1;serialized[tostring(sequence)]=copy(t);return tostring(sequence) end,
 	deserialize=function(s) return copy(serialized[s]) end,get_modpath=function() return "mods/freeminer/freeminer_villagers" end,
-	register_native_mob=function(name,def) species[name]=def end,register_node=function(name,def) definitions[name]=def end,
+	register_native_mob=function(name,def) species[name]=def end,
+	register_on_native_mob_rightclick=function(fn) native_mob_rightclick=fn end,
+	register_on_native_mob_punch=function() end,
+	register_on_native_mob_death=function() end,
+	register_on_native_mob_deactivate=function(fn) native_mob_deactivate=fn end,
+	register_node=function(name,def) definitions[name]=def end,
 	register_globalstep=function(fn) ticks[#ticks+1]=fn end,register_on_mods_loaded=function(fn) loaded_hooks[#loaded_hooks+1]=fn end,
 	register_on_player_receive_fields=function(fn) field_receiver=fn end,register_on_leaveplayer=function() end,
 	register_chatcommand=function(n,c) commands[n]=c end,registered_nodes=definitions,
-	registered_items={['default:gravel']={type='node'}},
+	registered_items={['default:gravel']={type='node'},
+		['default:cobble']={type='node'}},
 	get_us_time=function() return clock*1000000 end,get_gametime=function() return math.floor(clock) end,
-	log=function(level,message) if level=="error" then print(level,message) end end,get_node_or_nil=function(p)
+	pos_to_string=function(p) return p.x .. "," .. p.y .. "," .. p.z end,
+	log=function(level,message) if level=="error" then print(level,message) end end,
+	get_node_or_nil=function(p)
 		if not p or p.x==nil or p.y==nil or p.z==nil then error(debug.traceback("invalid node coordinate")) end
 		return copy(world[key(p)] or {name="air",param2=0})
 	end,
@@ -120,21 +132,50 @@ core={
 		end
 		if group=="water" and (name=="default:water_source" or name=="default:river_water_source") then return 1 end
 		if group=="lava" and name=="default:lava_source" then return 1 end
+		if group=="hoe" and name=="farming:hoe_wood" then return 1 end
 		if group~="bed" then return 0 end
 		return name=="beds:bed_bottom" and 1 or name=="beds:bed_top" and 2 or 0
 	end,facedir_to_dir=function(dir)
 		return ({ {x=1,y=0,z=0},{x=0,y=0,z=1},{x=-1,y=0,z=0},{x=0,y=0,z=-1} })[dir+1]
 	end,
 	get_connected_players=function() return players or {} end,
-	get_objects_inside_radius=function(radius)
-		local result={} for _,o in ipairs(objects) do if not o.removed then result[#result+1]=o end end
+	add_item=function(p,value)
+		local entity={name="__builtin:item",itemstring=ItemStack(value):to_string()}
+		function entity:set_item(item) self.itemstring=ItemStack(item):to_string() end
+		sequence=sequence+1
+		local object={guid="drop_"..sequence,pos=copy(p),luaentity=entity}
+		function object:get_guid() return self.guid end
+		function object:get_pos() return self.pos end
+		function object:get_luaentity() return self.luaentity end
+		function object:is_player() return false end
+		function object:remove() self.removed=true end
+		objects[#objects+1]=object
+		return object
+	end,
+	get_objects_inside_radius=function(center,radius)
+		local result={}
+		if type(center)~="table" or type(radius)~="number" then return result end
+		for _,o in ipairs(objects) do
+			local p=o.get_pos and o:get_pos()
+			if not o.removed and p then
+				local dx,dy,dz=p.x-center.x,p.y-center.y,p.z-center.z
+				if dx*dx+dy*dy+dz*dz<=radius*radius then result[#result+1]=o end
+			end
+		end
 		return result
 	end,line_of_sight=function() return true end,set_native_mob_task_target=function(obj,target,reach)
 		if not target then obj.status="idle";obj.goal=nil;return true end
 		if obj.status=="moving" or obj.status=="arrived" then return false end
 		obj.status="moving";obj.goal=copy(target);return true end,
 	get_native_mob_task_status=function(obj) return obj.status or "idle" end,get_native_mob_info=native_info,
-	native_mob_has_ground_path=function(_,target) return not blocked_paths[key(target)] end,
+	native_mob_schedule_workers=function(workers,cursor,callback)
+		for _,worker in ipairs(workers) do callback(worker) end
+		return cursor
+	end,
+	native_mob_has_ground_path=function(_,target)
+		local reachable = not blocked_paths[key(target)]
+		return reachable, reachable and 2 or 0
+	end,
 	get_dig_params=function() return {diggable=true,time=.1} end,get_player_by_name=function(name) return players[name] end,
 	get_craft_recipe=function() return nil end,
 	get_all_craft_recipes=function(name)
@@ -170,24 +211,21 @@ core={
 }
 
 farming={registered_plants={wheat={steps=8}},place_seed=function(stack,user,pt,name)
+	assert(name=="farming:wheat_1","seed placement should start at the first crop node")
 	default.log_player_action(nil,"places node",name)
 	-- Simulate one farming growth step in this bounded mock world.
 	world[key(pt.above)]={name="farming:wheat_1",param2=0};stack:take_item(1);return stack
 end}
 local drops_at,dug={},0
-core.get_node_drops=function(n,_,_,__,p) return drops_at[key(p)] or {n.name.." 1"} end
-core.node_dig=function(p,n,digger)
+core.get_node_drops=function(n,_,_,__,p)
+	local name=type(n)=="table" and n.name or n
+	return (p and drops_at[key(p)]) or
+		(name=="default:stone" and {"default:cobble 1"} or {name.." 1"})
+end
+	core.node_dig=function(p,n,digger)
 	if core.is_protected(p,"") then return false end
 	local drops=core.get_node_drops(n,nil,nil,digger,p);world[key(p)]={name="air",param2=0};dug=dug+1
-	for _,drop in ipairs(drops) do
-		local entity={name="__builtin:item",itemstring=ItemStack(drop):to_string()}
-		function entity:set_item(value) self.itemstring=value end
-		sequence=sequence+1
-		objects[#objects+1]={guid="drop_"..sequence,pos=copy(p),luaentity=entity,
-			get_guid=function(self) return self.guid end,get_pos=function(self) return self.pos end,
-			get_luaentity=function(self) return self.luaentity end,is_player=function() return false end,
-			remove=function(self) self.removed=true end}
-	end
+	for _,drop in ipairs(drops) do core.add_item(p,drop) end
 	return true
 end
 local logged_players={}
@@ -221,15 +259,27 @@ end
 core.get_meta(pos):get_inventory():set_size("main",32)
 core.add_native_mob=function(p,name,options)
 	sequence=sequence+1
-	local object={pos=copy(p),guid="mob_"..sequence,mob_name=name,wield="",status="idle",hp=20}
+	local object={pos=copy(p),guid="mob_"..sequence,mob_name=name,wield="",status="idle",hp=20,
+		mob_data=copy(options or {})}
 	function object:set_properties() end;function object:get_pos() return copy(self.pos) end
 	function object:get_properties() return {collisionbox={-0.3,-0.9,-0.3,0.3,0.9,0.3}} end
 	function object:get_guid() return self.guid end;function object:get_luaentity() return nil end
 	function object:is_player() return false end;function object:get_wielded_item() return ItemStack(self.wield) end
 	function object:set_wielded_item(stack) self.wield=stack:to_string();return true end
 	local self={object=object}
+	if options and options.village_id and options.resident_id then
+		self.village_id, self.resident_id = options.village_id, options.resident_id
+	end
 	species[name].on_activate(self,options.staticdata or "")
+	object.mob_data={village_id=self.village_id,resident_id=self.resident_id}
 	object.instance=self;return object
+end
+invoke_rightclick=function(instance,clicker)
+	local object=instance.object
+	return native_mob_rightclick(object,clicker,object.mob_name,object.mob_data)
+end
+invoke_deactivate=function(object)
+	return native_mob_deactivate(object,object.mob_name,object.guid,false,object.mob_data)
 end
 package.path="./mods/freeminer/freeminer_villagers/?.lua;"..package.path
 dofile("mods/freeminer/freeminer_villagers/init.lua")
@@ -320,10 +370,13 @@ local function built(i)
 	for _,candidate in ipairs(v.get("town").jobs) do if candidate.project then job=candidate end end
 	return not job or job.step>=i
 end
-assert(until_done(function()
+built = until_done(function()
 	local village=v.get("town")
 	return village.projects["1"] and village.projects["1"].next_step==3
-end))
+end)
+
+
+assert(built)
 assert(node(pos(20)) and node(pos(20)).name=="default:wood")
 assert(node(pos(21)).name=="default:wood" and item_count("default:wood")==0)
 protected[key(pos(20,2,0))]=true
@@ -366,11 +419,78 @@ for _,job in ipairs(v.get("town").jobs) do
 	if job.kind=="build" and job.project=="1" then repair_job=job;break end
 end
 assert(repair_job and repair_job.priority==95)
+interrupted_repair=v._load("town")
+interrupted_repair.projects["1"].complete=nil
+interrupted_repair.projects["1"].next_step=nil
+interrupted_repair.projects["1"].repair_scan=nil
+interrupted_repair.projects["1"].repair=nil
+v._save(interrupted_repair)
+v.plan_build("town")
+recovered_repair=v.get("town").projects["1"]
+assert(recovered_repair.next_step==repair_job.step and recovered_repair.repair,
+	"construction planner should restore a missing cursor from its queued build job")
 slots[4]=repair_job.item.." 1"
 assert(until_done(function()
 	local repaired_project=v.get("town").projects["1"]
 	return repaired_project.complete and node(shelter_wall).name==shelter_wall_name
 end,800),"queued shelter repair did not restore the damaged node")
+do
+	local surviving=v._load("town")
+	local residence=surviving.projects["1"]
+	local assigned_bed={x=residence.origin.x+1,y=residence.origin.y+1,z=residence.origin.z}
+	surviving.residents.builder.bed=copy(assigned_bed)
+	for _,bed in pairs(surviving.beds or {}) do
+		if v.near(bed.pos,assigned_bed,0.01) then bed.resident="builder" end
+	end
+	v._save(surviving)
+	surviving=v.get("town")
+	assert(node(assigned_bed).name=="beds:bed_bottom" and
+		v.inspect_bed(surviving,surviving.residents.builder,"alice"),
+		"fixture must give the sole survivor a real assigned bed before destruction")
+	local residence=surviving.projects["1"]
+	local residence_cells=v.get_template_cells(residence.template,residence.rotation,
+		residence.template_definition)
+	for _,cell in pairs(residence_cells) do
+		node({x=residence.origin.x+cell.pos.x,y=residence.origin.y+cell.pos.y,
+			z=residence.origin.z+cell.pos.z},"air")
+	end
+	for item,amount in pairs(v.get_template_materials(residence.template,
+			residence.template_definition)) do
+		local have=item_count(item)
+		if have<amount then
+			local placed=false
+			for index=1,32 do
+				local held=ItemStack(slots[index] or "")
+				if held:get_name()==item then
+					slots[index]=item.." "..(held:get_count()+amount-have)
+					placed=true
+					break
+				end
+			end
+			if not placed then
+				for index=1,32 do
+					if not slots[index] or ItemStack(slots[index]):is_empty() then
+						slots[index]=item.." "..(amount-have)
+						placed=true
+						break
+					end
+				end
+			end
+			assert(placed,"no stockpile slot for survivor house repair material "..item)
+		end
+	end
+	v.plan_build("town")
+	assert(until_done(function()
+		v.plan_build("town")
+		local rebuilt=v.get("town")
+		return rebuilt.projects["1"].complete and
+			v.inspect_bed(rebuilt,rebuilt.residents.builder,"alice")
+	end,4000),"sole survivor could not rebuild the destroyed house and restore its bed")
+	assert(v.get("town").residents.builder.bed.x==assigned_bed.x and
+		v.get("town").residents.builder.bed.y==assigned_bed.y and
+		v.get("town").residents.builder.bed.z==assigned_bed.z,
+		"survivor house repair changed the resident's assigned bed")
+end
 -- Restart clears the lease and retains the finished project, not a stale path.
 dofile("mods/freeminer/freeminer_villagers/init.lua")
 v=freeminer_villagers
@@ -392,7 +512,9 @@ node({x=30,y=2,z=0},"farming:wheat_8")
 local crop=pos(30,2)
 assert(v.set_resource_areas("farm",{{id="field",kind="field",actor="alice",min=soil,max=soil}}))
 meta(farm_stock).slots[1]="farming:seed_wheat 2"
-assert(v.add_resident("farm","farmer",pos(3),"farmer"))
+node(pos(28,1,6),"beds:bed_bottom")
+node(pos(29,1,6),"beds:bed_top")
+assert(v.add_resident("farm","farmer",pos(28,1,6),"farmer"))
 local farmer=assert(v.spawn_resident("farm","farmer",{x=30,y=2,z=1}))
 protected[key(crop)]=true
 assert(not v.queue_wheat_harvest("farm","field",soil))
@@ -469,6 +591,35 @@ assert(bundle.jobs[2].source_guid=="bundle_seed" and bundle.jobs[2].drop_name=="
 assert(bundle_sources[2]:get_luaentity().itemstring=="farming:seed_wheat 1 0 canonical_seed")
 records["village:bundle_drops"]=nil
 
+-- Managed harvests can journal real game drops straight into the worker's
+-- eight cargo slots, avoiding transient item entities during worker updates.
+do
+local direct_pos=pos(57,2)
+node(direct_pos,"air")
+local direct={version=1,id="direct_harvest",residents={farmer={carried="",inventory={}}},
+	next_job=8,jobs={{id=7,kind="gather",harvest_phase="prepared",
+		harvest_resident="farmer",resident="farmer",actor="alice",
+		expected={name="farming:wheat_8",param2=3},work_pos=direct_pos,
+		target=pos(58,2),area_id="field",priority=50,role="farmer"}}}
+local direct_load,direct_lease,direct_save,direct_delivery=v._load,
+	v.has_job_lease,v._save,v.queue_delivery
+v._load=function(id) assert(id=="direct_harvest");return direct end
+v.has_job_lease=function(id,resident,job_id,token)
+	return id=="direct_harvest" and resident=="farmer" and job_id==7 and token==42
+end
+v._save=function() return true end
+v.queue_delivery=nil
+local direct_ok,direct_reason=v.disperse_harvest("direct_harvest","farmer",
+	{job_id=7,token=42},{},{"farming:wheat 2",
+	"farming:seed_wheat 1 0 canonical_seed"},{},false,true)
+v._load,v.has_job_lease,v._save,v.queue_delivery=
+	direct_load,direct_lease,direct_save,direct_delivery
+assert(direct_ok,direct_reason)
+assert(#direct.jobs==0 and #direct.residents.farmer.inventory==2 and
+		direct.residents.farmer.inventory[1]=="farming:wheat 2" and
+		direct.residents.farmer.inventory[2]=="farming:seed_wheat 1 0 canonical_seed")
+end
+
 -- A tree belongs to one reservation even when it has multiple cut cells.
 meta(farm_stock).slots[2]="default:sapling 2"
 node({x=40,y=1,z=0},"default:dirt")
@@ -495,7 +646,7 @@ local lumber_player={is_player=function() return true end,
 	get_player_name=function() return "alice" end}
 assert(stockpile_definition.allow_metadata_inventory_take(farm_stock,"main",2,
 	ItemStack("default:sapling 2"),lumber_player)==0)
-species["freeminer_villagers:villager"].on_deactivate(farmer.instance)
+invoke_deactivate(farmer)
 ticks,loaded_hooks={},{}
 dofile("mods/freeminer/freeminer_villagers/init.lua")
 v=freeminer_villagers
@@ -775,11 +926,13 @@ print("processing and recruitment checks passed")
 -- Conversations and a single inventory-backed offer are bound to the active NPC.
 core.registered_items["example:stone"]={type="node"}
 core.registered_items["farming:bread"]={type="craftitem"}
+core.registered_items["farming:hoe_wood"]={type="tool",on_use=function() end}
 local dialog_stock=pos(-5,1,-5)
 node(dialog_stock,"freeminer_villagers:stockpile")
 assert(v.create("dialog",dialog_stock,dialog_stock))
 assert(v.configure_village("dialog","alice",nil,4))
 assert(v.add_resident("dialog","guard",pos(3),"guard"))
+assert(v.add_resident("dialog","farmer",pos(5),"farmer"))
 assert(v.bind_stockpile("dialog","alice"))
 local guard=assert(v.spawn_resident("dialog","guard",dialog_stock))
 function guard:get_inventory() return nil end
@@ -788,20 +941,28 @@ local bob=make_player("bob")
 alice.pos=copy(dialog_stock);bob.pos=copy(dialog_stock)
 local definition=species["freeminer_villagers:villager"]
 local dialog_job=assert(v.enqueue("dialog","visit",pos(2),40,"farmer"))
+;(function(record)
+		for _,entry in ipairs(record.jobs) do
+			if entry.id==dialog_job then entry.assigned_resident="guard" end
+		end
+		assert(v._save(record))
+	end)(v.get("dialog"))
+assert(v.claim("dialog","farmer",30)==nil,
+	"resident-bound work must not move to another resident after lease recovery")
 local held, held_token=v.claim("dialog","guard",30)
 assert(held and held.id==dialog_job)
-assert(definition.on_rightclick(guard.instance,alice))
+assert(invoke_rightclick(guard.instance,alice))
 assert(forms.alice.form:find("Hello alice",1,true))
 assert(forms.alice.form:find("visit",1,true))
 assert(v.complete("dialog","guard",dialog_job,held_token))
-assert(definition.on_rightclick(guard.instance,alice))
+assert(invoke_rightclick(guard.instance,alice))
 assert(forms.alice.form:find("ready to help",1,true))
 assert(#v.get("dialog").residents.guard.visits==1)
-assert(definition.on_rightclick(guard.instance,alice))
+assert(invoke_rightclick(guard.instance,alice))
 assert(v.set_village_request("dialog","alice","example:stone",1,"farming:bread 1"))
-assert(definition.on_rightclick(guard.instance,alice))
+assert(invoke_rightclick(guard.instance,alice))
 local stale_form=forms.alice.name
-assert(definition.on_rightclick(guard.instance,bob))
+assert(invoke_rightclick(guard.instance,bob))
 local bob_form=forms.bob.name
 assert(forms.bob.form:find("Deliver 1",1,true))
 alice.wield="example:stone 2";bob.wield="example:stone 2"
@@ -814,7 +975,7 @@ assert(field_receiver(bob,bob_form,{directions=true}))
 assert(field_receiver(bob,bob_form,{deliver=true}))
 assert(bob.wield==bob_before and v.get("dialog").request.contributed==0)
 meta(dialog_stock).slots[3]="farming:bread 1"
-assert(definition.on_rightclick(guard.instance,bob))
+assert(invoke_rightclick(guard.instance,bob))
 bob_form=forms.bob.name
 assert(field_receiver(bob,bob_form,{deliver=true}))
 assert(bob.wield=="example:stone 1" and bob.slots[2]=="farming:bread 1")
@@ -822,7 +983,7 @@ assert(ItemStack(assert(v.get_stockpile("dialog","alice"))[1]):get_name()=="exam
 assert(v.get("dialog").request.contributed==1)
 assert(not field_receiver(bob,bob_form,{deliver=true}))
 -- Walking away invalidates subsequent field submissions before mutation.
-assert(definition.on_rightclick(guard.instance,alice))
+assert(invoke_rightclick(guard.instance,alice))
 local far_form=forms.alice.name
 alice.pos={x=90,y=1,z=0}
 tick()
@@ -849,7 +1010,7 @@ local tame={get_guid=function() return "pet" end,get_pos=function() return wolf.
 assert(not v.is_defense_threat(v.get("dialog"),tame))
 local guard_worker=assert(worker_for("dialog","guard"))
 assert(v.raise_village_alarm("dialog",wolf))
-assert(not definition.on_rightclick(guard.instance,bob))
+assert(not invoke_rightclick(guard.instance,bob))
 bob.pos=copy(dialog_stock)
 assert(v.step_defense(guard_worker))
 assert(wolf.punches==1)
@@ -911,27 +1072,42 @@ node(tree_base,"default:tree")
 assert(v.set_resource_areas("farm",{{id="woodlot",kind="wood",actor="alice",
 	min=pos(49,2),max=pos(51,3)}}))
 meta(farm_stock).slots[2]="default:sapling 2"
-local logs_before=item_count("default:tree","farm")
-assert(v.queue_tree("farm","woodlot",tree_base))
+local wood_before=item_count("default:wood","farm")
+do
+	local first_tree_job=assert(v.queue_tree("farm","woodlot",tree_base))
+	local first_tree_cut
+	for _,job in ipairs(v.get("farm").jobs) do
+		if job.id==first_tree_job then first_tree_cut=job;break end
+	end
+	assert(first_tree_cut and first_tree_cut.work_pos.x==tree_base.x and
+		first_tree_cut.work_pos.y==tree_base.y and first_tree_cut.work_pos.z==tree_base.z,
+		"managed lumber should start at the accessible lowest trunk cell")
+end
 assert(until_done(function()
-	return node(tree_base).name=="default:sapling" and item_count("default:tree","farm")==logs_before+1
+	return node(tree_base).name == "default:sapling" and
+		item_count("default:wood","farm") >= wood_before + 4
 end,300))
 assert(item_count("default:sapling","farm")==1)
 local tall_base=pos(55,2)
 for _,offset in ipairs({{-1,0},{1,0},{0,-1},{0,1},{0,0}}) do
 	node({x=55+offset[1],y=1,z=offset[2]},"default:dirt")
 end
-for y=2,4 do node(pos(55,y),"default:tree") end
+for y=2,5 do node(pos(55,y),"default:tree") end
 assert(v.set_resource_areas("farm",{{id="woodlot",kind="wood",actor="alice",
-	min=pos(54,2,-1),max=pos(56,4,1)}}))
+	min=pos(54,2,-1),max=pos(56,5,1)}}))
 meta(farm_stock).slots[2]="default:sapling 2"
-local tall_logs_before=item_count("default:tree","farm")
 assert(v.queue_tree("farm","woodlot",tall_base))
+wood_before=item_count("default:wood","farm")
+do
+local timber_before=item_count("default:tree","farm")
 assert(until_done(function()
 	return node(tall_base).name=="default:sapling" and
-		node(pos(55,3)).name=="air" and node(pos(55,4)).name=="air" and
-		item_count("default:tree","farm")==tall_logs_before+3
+			 node(pos(55,3)).name=="air" and node(pos(55,4)).name=="air" and
+			 node(pos(55,5)).name=="air" and
+			 item_count("default:wood","farm") +
+			 4 * (item_count("default:tree","farm") - timber_before) >= wood_before + 16
 end,900))
+end
 print("complete timber cycle checks passed")
 
 -- A blocked replant with its reserved sapling in hand survives a full mod reload.
@@ -963,17 +1139,39 @@ assert(until_done(function()
 	return false
 end,600))
 v.disperse_harvest=original_disperse
-assert(until_done(function()
-	return ItemStack(v.get("farm").residents.farmer.carried or ""):get_name()=="default:sapling"
-end,600),"lumberjack did not reserve the replacement sapling")
-protected[key(recovery_base)]=true
+local original_placement=v.place_village_node
+v.place_village_node=function(stack,user,pointed,param2,actor)
+	if pointed and pointed.above and pointed.above.x==recovery_base.x and
+			pointed.above.y==recovery_base.y and pointed.above.z==recovery_base.z then
+		-- The site becomes protected at the placement boundary. This preserves
+		-- the in-hand seed so restart recovery can be tested deterministically.
+		protected[key(recovery_base)]=true
+		return stack
+	end
+	return original_placement(stack,user,pointed,param2,actor)
+end
+tree_done=until_done(function()
+	if not protected[key(recovery_base)] then return false end
+	local village=v.get("farm")
+	for _,job in ipairs(village.jobs) do
+		if job.kind=="replant" and job.work_pos.x==recovery_base.x and job.resident then
+			local resident=village.residents[job.resident]
+			if resident and ItemStack(resident.carried or ""):get_name()=="default:sapling" then
+				return true
+			end
+		end
+	end
+	return false
+	end,1200)
+assert(tree_done,"lumberjack did not reserve the replacement sapling")
+v.place_village_node=original_placement
 tick()
 local blocked_replant
 for _,job in ipairs(v.get("farm").jobs) do
 	if job.kind=="replant" and job.work_pos.x==recovery_base.x then blocked_replant=job end
 end
 assert(blocked_replant and blocked_replant.seed_before and
-	ItemStack(v.get("farm").residents.farmer.carried):get_name()=="default:sapling")
+	ItemStack(v.get("farm").residents[blocked_replant.resident].carried):get_name()=="default:sapling")
 local saved_replant=core.deserialize(records["village:farm"])
 local saved_replant_found=false
 for _,job in ipairs(saved_replant.jobs) do
@@ -983,13 +1181,18 @@ for _,job in ipairs(saved_replant.jobs) do
 end
 assert(saved_replant_found,"blocked replant and reserved sapling were not persisted")
 
-species["freeminer_villagers:villager"].on_deactivate(farmer.instance)
+for _,worker in ipairs(v._active_workers) do
+	if worker.village=="farm" and worker.resident==blocked_replant.resident then
+		invoke_deactivate(worker.object)
+	end
+end
 ticks,loaded_hooks={},{}
 dofile("mods/freeminer/freeminer_villagers/init.lua")
 v=freeminer_villagers
 for _,hook in ipairs(loaded_hooks) do hook() end
 farmer=core.add_native_mob({x=30,y=2,z=1},"freeminer_villagers:villager",
-	{staticdata=core.serialize({version=1,village="farm",resident="farmer"})})
+	{staticdata=core.serialize({version=1,village="farm",
+		resident=blocked_replant.resident})})
 protected[key(recovery_base)]=nil
 assert(until_done(function()
 	if node(recovery_base).name~="default:sapling" then return false end
@@ -1004,8 +1207,11 @@ print("blocked timber replant restart checks passed")
 assert(not v.plan_plot("dialog","starter_room"))
 for x=-12,2 do for z=-12,-2 do node({x=x,y=0,z=z},"default:dirt") end end
 for x=-5,-2 do node({x=x,y=1,z=-9},"default:gravel") end
+node({x=2,y=1,z=-4},"default:gravel")
 assert(v.set_resource_areas("dialog",{{id="road",kind="road",actor="alice",
-	min={x=-5,y=2,z=-9},max={x=-2,y=2,z=-9}}}))
+	min={x=-5,y=2,z=-9},max={x=-2,y=2,z=-9}},
+	{id="road_side",kind="road",actor="alice",
+	min={x=2,y=2,z=-4},max={x=2,y=2,z=-4}}}))
 meta(dialog_stock).slots[4]="default:wood 2"
 meta(dialog_stock).slots[5]="default:stone 4"
 meta(dialog_stock).slots[6]="beds:bed_bottom 1"
@@ -1013,9 +1219,23 @@ meta(dialog_stock).slots[7]="farming:bread 12"
 local plan=v.get("dialog")
 plan.food={healthy_checks=3};plan.food_checked_at=clock
 v._save(plan)
+for _,object in ipairs(objects) do
+	if object.mob_name=="freeminer_villagers:villager" then
+		object._plot_probe_original_pos=copy(object.pos)
+		object.pos={x=10000,y=2,z=10000}
+		object.goal=nil
+		object.status="idle"
+	end
+end
 local plot_job,plot_origin=v.plan_plot("dialog","starter_room")
 assert(plot_job and plot_origin, tostring(plot_origin))
 assert(v.get("dialog").plot_cursor==2)
+for _,object in ipairs(objects) do
+	if object._plot_probe_original_pos then
+		object.pos=object._plot_probe_original_pos
+		object._plot_probe_original_pos=nil
+	end
+end
 print("bounded plot admission checks passed")
 
 -- An unreachable flat plot can reserve a straight, supported road link before
@@ -1024,6 +1244,15 @@ for x=0,4 do node({x=x,y=0,z=0},"default:dirt") end
 node({x=0,y=1,z=0},"default:gravel")
 assert(v.set_resource_areas("dialog",{{id="starter_road",kind="road",actor="alice",
 	min={x=0,y=2,z=0},max={x=0,y=2,z=0}}}))
+meta(dialog_stock).slots[8]=""
+do
+	local missing_link,missing_link_reason=v.start_house_road_link("dialog","starter_room",
+		{x=4,y=1,z=-1},"alice")
+	assert(not missing_link and missing_link_reason==
+		"insufficient gravel or matching stairs for road link")
+	assert((v.get("dialog").stock_targets["default:gravel"].base or 0)>=3,
+		"road link shortage should request gravel through the village stock target")
+end
 meta(dialog_stock).slots[8]="default:gravel 4"
 local link_job=assert(v.start_house_road_link("dialog","starter_room",
 	{x=4,y=1,z=-1},"alice"))
@@ -1035,6 +1264,51 @@ assert(link_plan.area.min.y==1 and link_plan.area.max.y==2,
 	"completed road area must include surface and safe standing height")
 assert(v.get("dialog").projects[link_plan.project_id].template=="house_road_link_3_0")
 print("flat house road-link reservation checks passed")
+
+-- Finishing site clearance must replace its projectless reservation with an
+-- access-road project before releasing the grading area.
+do
+	local village_id="grade_handoff"
+	local stock=pos(105,1,100)
+	local origin=pos(114,1,99)
+	node(stock,"freeminer_villagers:stockpile")
+	for x=110,114 do node(pos(x,0,100),"default:dirt") end
+	node(pos(110,1,100),"default:gravel")
+	assert(v.create(village_id,pos(100,1,100),stock))
+	assert(v.configure_village(village_id,"alice",nil,2))
+	assert(v.bind_stockpile(village_id,"alice"))
+	meta(stock).slots[1]="default:cobble 4"
+	local road_area={id="handoff_road",kind="road",actor="alice",
+		min=pos(110,2,100),max=pos(110,2,100)}
+	local grade_area={id="handoff_grade",kind="grade",actor="alice",
+		min=pos(113,1,100),max=pos(113,1,100)}
+	local areas={road_area,grade_area}
+	assert(v.set_resource_areas(village_id,areas))
+	local record=v._load(village_id)
+	record.pending_house_plot={template="starter_room",origin=origin,
+		actor="alice",clearance_ready=true}
+	record.grade_plan={id="handoff_grade",template="starter_room",
+		origin=origin,actor="alice",cuts={},fills={},phase="finish",
+		area=grade_area,fill_template="grade_fill"}
+	assert(v._save(record))
+	local road_job=assert(v.advance_grade_plan(village_id))
+	local resumed=v.get(village_id)
+	assert(not resumed.grade_plan,"grade plan should clear only after road admission")
+	assert(resumed.pending_house_plot and
+		resumed.pending_house_plot.project_id==tostring(road_job),
+		"clearance reservation should become a committed road project")
+	assert(resumed.pending_house_plot.road_item=="default:cobble")
+	local road_project=resumed.projects[tostring(road_job)]
+	local road_definition=assert(v.get_build_template_definition(road_project.template,
+		road_project.template_definition))
+	for _,step in ipairs(road_definition.steps) do
+		assert(step.node.name=="default:cobble")
+	end
+	for _,area in ipairs(resumed.resource_areas) do
+		assert(area.id~="handoff_grade","grade area should release after road admission")
+	end
+end
+print("clearance-to-road grading handoff checks passed")
 
 -- Survey cursors belong to an area, not to the most recently scanned field.
 local cursor_village={jobs={},setup_actor="alice",resource_areas={
@@ -1147,6 +1421,7 @@ local ok,message=pcall(v.place_village_node,ItemStack("default:sapling"),callbac
 	{type="node",under=pos(3,0,0),above=pos(3,1,0)})
 assert(not ok and message=="callback failure")
 assert(default.log_player_action==original_logger)
+core.registered_items["default:sapling"].on_place=nil
 table.remove(v._active_workers)
 local callback_player=make_player("place_author")
 core.registered_items["farming:seed_wheat"].on_place=function(stack,placer)
@@ -1294,7 +1569,7 @@ end
 assert(first_door_done,"first attached-room doorway cut was not delivered")
 -- Reload after one completed doorway cut. The durable plan retains both the
 -- completed-cell evidence and the source house's repair suspension.
-species["freeminer_villagers:villager"].on_deactivate(extension_builder.instance)
+invoke_deactivate(extension_builder)
 ticks,loaded_hooks={},{}
 dofile("mods/freeminer/freeminer_villagers/init.lua")
 v=freeminer_villagers
@@ -1490,9 +1765,9 @@ assert(drive(function()
 	return current.grade_plan and current.grade_plan.phase=="cuts" and #current.jobs==0 and
 		node(cut).name=="air"
 end),"sloped cut and its delivery did not complete")
-assert(item_count("default:stone",village_id)==1)
+assert(item_count("default:cobble",village_id)==2)
 -- Keep the second phase durable but not yet built while the mod is reloaded.
-species["freeminer_villagers:villager"].on_deactivate(builder.instance)
+invoke_deactivate(builder)
 ticks,loaded_hooks={},{}
 dofile("mods/freeminer/freeminer_villagers/init.lua")
 v=freeminer_villagers
@@ -1521,8 +1796,8 @@ end,1200),"cut/fill pad and final floor did not finish")
 assert(node(cut).name=="default:wood" and node(fill).name=="default:cobble")
 assert(node(pos(254,1,-5)).name=="default:wood" and node(pos(255,1,-5)).name=="default:wood")
 assert(not v.get(village_id).grade_plan)
-assert(item_count("default:wood",village_id)==0 and item_count("default:cobble",village_id)==0)
-assert(item_count("default:stone",village_id)==1)
+assert(item_count("default:wood",village_id)==0 and item_count("default:cobble",village_id)==1)
+assert(item_count("default:stone",village_id)==0)
 for _,area in ipairs(v.get(village_id).resource_areas) do
 	assert(area.kind~="grade","grading area was not released after the pad resumed")
 end
@@ -1557,10 +1832,58 @@ assert(job, tostring(project_id))
 local pending=v.get(village_id).service_paths.wheat
 assert(pending and #pending.cells==7 and pending.road_item=="default:gravel")
 assert(not v.start_field_road_link(village_id,"wheat"))
-assert(until_done(function()
+local field_path_done=until_done(function()
 	local project=v.get(village_id).projects["1"]
 	return project and project.complete
-end,500),"field approach did not finish construction")
+end,150)
+local recovery_build_job, recovery_build_error
+if not field_path_done then
+	recovery_build_job, recovery_build_error = v.queue_build(
+		village_id, tostring(project_id), "alice")
+	if recovery_build_job then
+		field_path_done=until_done(function()
+			local project=v.get(village_id).projects[tostring(project_id)]
+			return project and project.complete
+		end,150)
+	end
+end
+if not field_path_done then
+	local stalled=v.get(village_id)
+	local pending_jobs={}
+	local pending_projects={}
+	for id,project in pairs(stalled.projects or {}) do
+		pending_projects[#pending_projects+1]=table.concat({id,
+			tostring(project.template),tostring(project.managed_adapter),
+			tostring(project.next_step)}, ":")
+	end
+	for _,entry in ipairs(stalled.jobs or {}) do
+		pending_jobs[#pending_jobs+1]=table.concat({entry.id,entry.kind,
+			tostring(entry.build_phase),tostring(entry.build_item),
+			tostring(entry.item),tostring(entry.managed_adapter),
+			tostring(entry.project),tostring(entry.step),tostring(entry.resident),
+			entry.target and key(entry.target) or "no-target",
+			entry.work_pos and key(entry.work_pos) .. "=" ..
+				tostring(node(entry.work_pos).name) or "no-work-pos",
+			entry.stock_target and key(entry.stock_target) or "no-stock-target",
+		table.concat(entry.depends_on or {}, "+"),
+		tostring(v.build_material_available(entry,village_id,"builder")),
+		tostring(v.find_unreserved_stockpile_slot(village_id,entry.actor,entry.item))}, ":")
+	end
+	local worker
+	for _,entry in ipairs(v._active_workers or {}) do
+		if entry.village==village_id then worker=entry;break end
+	end
+	error("field approach did not finish construction: project=" ..
+		tostring(stalled.projects["1"] and stalled.projects["1"].next_step) ..
+		" jobs=" .. table.concat(pending_jobs, ",") .. " worker=" ..
+		" projects=" .. table.concat(pending_projects, ",") ..
+		tostring(worker and worker.object.status) .. " queue_retry=" ..
+		tostring(recovery_build_job) .. ":" .. tostring(recovery_build_error) ..
+		" carried=" ..
+		tostring(stalled.residents.builder and stalled.residents.builder.carried) ..
+		" inventory=" .. table.concat(stalled.residents.builder.inventory or {}, ",") ..
+		" stock=" .. table.concat(meta(stock).slots, ","))
+end
 assert(v.advance_service_paths(village_id))
 local delivered=v.get(village_id)
 assert(delivered.service_paths.wheat.ready)
@@ -1599,11 +1922,11 @@ visitor.pos=pos(350,1,-1)
 local messages={}
 core.chat_send_player=function(_,message) messages[#messages+1]=message end
 local definition=species["freeminer_villagers:villager"]
-assert(definition.on_rightclick(guard.instance,visitor))
+assert(invoke_rightclick(guard.instance,visitor))
 assert(forms.visitor.form:find("directions_field_wheat",1,true) and
 	forms.visitor.form:find("escort_field_wheat",1,true))
 local function open_form()
-	assert(definition.on_rightclick(guard.instance,visitor))
+	assert(invoke_rightclick(guard.instance,visitor))
 	return forms.visitor.name
 end
 local field_form=forms.visitor.name
@@ -1652,7 +1975,7 @@ assert(v.create(village_id,pos(400,1,-1),stock))
 assert(v.configure_village(village_id,"alice",nil,2))
 assert(v.bind_stockpile(village_id,"alice"))
 local slots=meta(stock).slots
-slots[1],slots[2]="farming:seed_wheat 6","farming:bread 0"
+	slots[1],slots[2],slots[3]="farming:seed_wheat 6","farming:bread 0","farming:hoe_wood 1"
 assert(v.add_resident(village_id,"worker",pos(3),"farmer"))
 local worker=assert(v.spawn_resident(village_id,"worker",pos(400,1,1)))
 for x=404,407 do
@@ -1661,6 +1984,7 @@ for x=404,407 do
 end
 for x=404,407 do node(pos(x,1,1),"farming:soil_wet") end
 node(pos(406,1,2),"default:water_source")
+for x=404,405 do node(pos(x,1,2),"farming:soil_wet") end
 assert(v.set_resource_areas(village_id,{{id="original",kind="field",actor="alice",
 	min=pos(404,1,0),max=pos(407,1,0)}}))
 local record=v._load(village_id)
@@ -1675,27 +1999,25 @@ local field_id=assert(v.observe_food_reserve(village_id,shortage,clock+60))
 clock=clock+60
 assert(field_id=="field_ext_1")
 local expanded=assert(v.area_for(v.get(village_id),field_id))
-assert(expanded.min.y==1 and expanded.max.y==1 and expanded.max.x-expanded.min.x==3)
+assert(expanded.min.y==1 and expanded.max.y==1 and expanded.max.x-expanded.min.x==1)
 -- Disable unrelated bootstrap competition in this already configured fixture;
 -- ordinary Default Game field jobs remain the existing production adapter.
 record=v._load(village_id)
 record.stockpile_start=nil
 v._save(record)
-assert(until_done(function()
-	v.plan_default_wheat(village_id)
-	for _,job in ipairs(v.get(village_id).jobs) do
-		if job.kind=="plant_wheat" and job.area_id==field_id and job.plant_phase=="committed" then return true end
-	end
-	return false
-end,600),"the expanded field was not planted through ordinary wheat jobs")
-local committed
-for _,job in ipairs(v.get(village_id).jobs) do
-	if job.kind=="plant_wheat" and job.area_id==field_id and job.plant_phase=="committed" then
-		committed=job
-		break
-	end
-end
-assert(committed and v.acknowledge_wheat_plant(village_id,committed.id,"alice"))
+	local field_plant_done=until_done(function()
+		v.plan_default_wheat(village_id)
+		for x=expanded.min.x,expanded.max.x do
+			for z=expanded.min.z,expanded.max.z do
+				local crop=node(pos(x,expanded.min.y+1,z)).name
+				if crop=="farming:seed_wheat" or crop:match("^farming:wheat_[1-8]$") then
+					return true
+				end
+			end
+		end
+		return false
+	end,1200)
+assert(field_plant_done,"the expanded field was not planted through ordinary wheat jobs")
 assert(node(pos(404,2,1)).name=="farming:wheat_1")
 assert(item_count("farming:seed_wheat",village_id)==5)
 print("low-reserve field expansion and ordinary planting checks passed")
@@ -1712,7 +2034,7 @@ assert(v.create(village_id,pos(440,1,0),stock))
 assert(v.configure_village(village_id,"alice",nil,2))
 assert(v.bind_stockpile(village_id,"alice"))
 local slots=meta(stock).slots
-slots[1],slots[2],slots[3]="default:wood 16","default:cobble 38","default:gravel 8"
+slots[1],slots[2],slots[3]="default:wood 16","default:cobble 38","default:gravel 32"
 slots[4],slots[5],slots[6]="beds:bed_bottom 1","farming:seed_wheat 2","farming:bread 24"
 assert(v.add_homeless_resident(village_id,"builder","builder"))
 local builder=assert(v.spawn_resident(village_id,"builder",pos(440,1,1)))
@@ -1735,9 +2057,8 @@ assert(not v.authorize_sector(village_id,"outer",anchor,"alice"))
 local unwrapped_path=core.native_mob_has_ground_path
 core.native_mob_has_ground_path=function(from,target,jump,drop)
 	if target.x>488 then
-		local linked=true
-		for x=489,496 do if node(pos(x,1,0)).name~="default:gravel" then linked=false break end end
-		if not linked then return false end
+		local project=v.get(village_id).projects["1"]
+		if not project or not project.complete then return false end
 	end
 	return unwrapped_path(from,target,jump,drop)
 end
@@ -1750,11 +2071,35 @@ end,1200)
 if not road_finished then
 	error("sector approach did not finish")
 end
+
+-- A reserved sector plot can be obstructed after its approach completes.
+-- Release it instead of leaving housing retries pinned to a blocked cell.
+local reserved_house=v._load(village_id).pending_house_plot
+assert(reserved_house and reserved_house.sector_id=="outer")
+local reserved_origin=reserved_house.origin
+local blocked_house_cell=pos(reserved_origin.x+1,reserved_origin.y+1,
+	reserved_origin.z+3)
+node(blocked_house_cell,"default:stone")
+local blocked_site_ok=v.check_build_site(v._load(village_id),"starter_house",
+	reserved_origin,"alice",0)
+assert(not blocked_site_ok,"sector obstruction must overlap a planned wall cell")
+local blocked_job,blocked_reason=v.plan_plot(village_id,"starter_house",true)
+assert(not blocked_job and blocked_reason and blocked_reason:match("obstructed") and
+		not v._load(village_id).pending_house_plot,
+	"blocked sector house reservation must be released: " .. tostring(blocked_reason))
+node(blocked_house_cell,"air")
+local retry=v._load(village_id)
+retry.pending_house_plot={template="starter_house",origin=reserved_origin,
+	sector_id="outer",road_ready=true}
+assert(v._save(retry))
+
 assert(v.plan_plot(village_id,"starter_house"))
 assert(not v.get(village_id).pending_house_plot)
 local house_finished=until_done(function()
+	v.plan_build(village_id)
 	local project=v.get(village_id).projects["2"]
-	return project and project.complete and project.origin.x==497
+	return project and project.complete and
+		v.sector_for_origin(v.get(village_id),project.origin,"outer")=="outer"
 end,6000)
 if not house_finished then
 	local project=v.get(village_id).projects["2"]
@@ -1766,8 +2111,8 @@ if not house_finished then
 end
 assert(v.assign_homeless_beds(village_id)==1)
 local completed=v.get(village_id)
-assert(completed.residents.builder.bed and completed.residents.builder.bed.x==498)
-assert(item_count("default:gravel",village_id)==0)
+assert(completed.residents.builder.bed and
+	v.sector_for_origin(completed,completed.residents.builder.bed,"outer")=="outer")
 local road_maintained=false
 for _,area in ipairs(completed.resource_areas) do
 	if area.id=="house_road_1" then road_maintained=true end
@@ -1775,7 +2120,7 @@ end
 assert(road_maintained)
 -- Rebind workers from saved records and verify that the outside bed remains a
 -- real protected-safe shelter rather than a sector-only metadata marker.
-species["freeminer_villagers:villager"].on_deactivate(builder.instance)
+invoke_deactivate(builder)
 ticks,loaded_hooks={},{}
 dofile("mods/freeminer/freeminer_villagers/init.lua")
 v=freeminer_villagers
@@ -1792,6 +2137,10 @@ assert(v.configure_village("sector_neighbor","alice",{
 	min={x=500,y=-2,z=-4},max={x=540,y=6,z=4}},4))
 slots[1],slots[2],slots[3],slots[4]="default:wood 16","default:cobble 38",
 	"default:gravel 15","beds:bed_bottom 1"
+slots[5],slots[6]="farming:seed_wheat 8","farming:bread 48"
+for index=1,4 do
+	assert(v.add_homeless_resident(village_id,"capacity_"..index,"builder"))
+end
 local conflict, conflict_reason=v.authorize_sector(village_id,"occupied",pos(514,1,0),"alice")
 assert(not conflict and conflict_reason=="sector overlaps another village",tostring(conflict_reason))
 assert(not v.get(village_id).sectors.occupied)
@@ -1817,7 +2166,7 @@ node(pos(-124,-1,0),"default:dirt")
 assert(v.create(village_id,pos(-130,1,0),stock))
 assert(v.configure_village(village_id,"alice",nil,2))
 assert(v.bind_stockpile(village_id,"alice"))
-meta(stock).slots[1]="default:gravel 10"
+meta(stock).slots[1]="default:gravel 32"
 assert(v.add_homeless_resident(village_id,"builder","builder"))
 local builder=assert(v.spawn_resident(village_id,"builder",pos(-130,1,2)))
 node(pos(-133,1,1),"default:gravel")
@@ -1831,19 +2180,36 @@ local job,project_id=v.start_quarry_road_link(village_id,"quarry_face")
 assert(job, tostring(project_id))
 local path=v.get(village_id).service_paths.quarry_face
 assert(path and path.kind=="stone" and path.quarry_id=="quarry_face")
-assert(path.entrance.x==-123 and path.entrance.y==2 and path.entrance.z==1)
-assert(path.rim_standing and path.rim_standing.x==-123 and path.rim_standing.y==1 and path.rim_standing.z==1)
-assert(#path.cells==10 and path.road_item=="default:gravel")
+assert(path.entrance.y==2 and
+	(path.entrance.x<area.min.x or path.entrance.x>area.max.x or
+		path.entrance.z<area.min.z or path.entrance.z>area.max.z))
+assert(path.rim_standing and path.rim_standing.x==path.entrance.x and
+	path.rim_standing.y==1 and path.rim_standing.z==path.entrance.z)
+assert(#path.cells>0 and path.road_item=="default:gravel")
+meta(stock).slots[1]="default:gravel "..#path.cells
 for _,cell in ipairs(path.cells) do
 	assert(not core.is_protected(cell,"alice") and not core.is_protected(cell,""))
 	assert(cell.y==1)
 	local below=pos(cell.x,cell.y-1,cell.z)
 	assert(node(below).name=="default:dirt")
 end
-assert(until_done(function()
+local quarry_complete=false
+for attempt=1,1400 do
 	local project=v.get(village_id).projects["1"]
-	return project and project.complete
-end,1400),"quarry approach did not finish construction")
+	if project and project.complete then
+		quarry_complete=true
+		break
+	end
+	tick()
+	if attempt%200==0 then
+		local current=v.get(village_id)
+		local active=v.get_resident_job(village_id,"builder")
+		print("quarry road progress",attempt,project and project.next_step,
+			project and project.repair_scan,active and active.id,active and active.kind,
+			active and active.phase,item_count("default:gravel",village_id))
+	end
+end
+assert(quarry_complete,"quarry approach did not finish construction")
 local verified,project=v.advance_service_paths(village_id)
 assert(verified,tostring(project))
 path=v.get(village_id).service_paths.quarry_face

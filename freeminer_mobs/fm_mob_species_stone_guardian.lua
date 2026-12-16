@@ -1,5 +1,5 @@
 -- Rare deep-cave guardian built from the existing cave hunter profile.
-return function(core, spawn_queries)
+return function(core)
 	local base = core.registered_native_mobs["freeminer:deep_crawler"]
 	if not base then
 		core.log("error", "[freeminer_mobs] deep crawler missing; stone guardian disabled")
@@ -39,46 +39,25 @@ return function(core, spawn_queries)
 	guardian.hunt_interval = 4
 	guardian.hunt_warning_seconds = 2
 	guardian.hunt_withdraw_seconds = 2.5
-	guardian.on_hunt_warning = function(self)
-		local pos = self.object and self.object:get_pos()
-		if pos then
-			core.sound_play("fm_mob_spider_warning", {
-				pos = pos,
-				gain = 0.7,
-				max_hear_distance = 24,
-			}, true)
-		end
-	end
+	guardian.hunt_warning_sound = "fm_mob_spider_warning"
+	guardian.hunt_warning_sound_gain = 0.7
+	guardian.hunt_warning_sound_distance = 24
 	guardian.spawn_min_level = 4
 	guardian.spawn_max_level = 6
 	guardian.spawn_min_temperature = -10
 	guardian.spawn_max_temperature = 35
 	guardian.spawn_max_population = 3
 	guardian.spawn_max_per_block = 1
-	guardian.can_hunt_player = function(self, object)
-		local hunter_pos = self.object and self.object:get_pos()
-		local target_pos = object and object:get_pos()
-		if not hunter_pos or not target_pos or not spawn_queries.depth_below_surface or
-				not spawn_queries.matches_biome then
-			return false
-		end
-		local surface_cache = {}
-		local hunter_depth = spawn_queries.depth_below_surface(
-			hunter_pos, 512, hunter_pos.y, surface_cache)
-		local target_depth = spawn_queries.depth_below_surface(
-			target_pos, 512, target_pos.y, surface_cache)
-		local target_light = core.get_node_light(target_pos)
-		return hunter_depth and hunter_depth >= 256 and hunter_depth <= 511 and
-			target_depth and target_depth >= 256 and target_depth <= 511 and
-			target_light and target_light < 6 and spawn_queries.has_cave_cover and
-			spawn_queries.has_cave_cover(hunter_pos, 32) and
-			spawn_queries.has_cave_cover(target_pos, 32) and
-			spawn_queries.matches_biome(hunter_pos, {
-				biomes = {"grassland_under", "deciduous_forest_under"},
-			}) and spawn_queries.matches_biome(target_pos, {
-				biomes = {"grassland_under", "deciduous_forest_under"},
-			}) or false
-	end
+	guardian.can_hunt_player = nil
+	guardian.hunt_player_rule = {
+		surface_search = 512,
+		depth_min = 256,
+		depth_max = 511,
+		max_light = 6,
+		target_light_only = true,
+		cover_distance = 32,
+		biomes = {"grassland_under", "deciduous_forest_under"},
+	}
 
 	core.register_native_mob("freeminer:stone_guardian", guardian)
 end

@@ -7,6 +7,7 @@ local MAX_COORD = deps.MAX_COORD
 local MAX_FIELD_EXPANSION_CURSOR = deps.MAX_FIELD_EXPANSION_CURSOR
 local MAX_JOBS = deps.MAX_JOBS
 local MAX_RESIDENTS = deps.MAX_RESIDENTS
+local MAX_RESOURCE_AREAS = deps.MAX_RESOURCE_AREAS or 32
 local village_created_callbacks = {}
 
 local function valid_id(id)
@@ -268,7 +269,7 @@ end
 function api.set_resource_areas(id, areas, field_expansion)
 	local village, err = load(id)
 	if not village then return false, err end
-	if type(areas) ~= "table" or #areas > 8 then return false, "invalid areas" end
+	if type(areas) ~= "table" or #areas > MAX_RESOURCE_AREAS then return false, "invalid areas" end
 	for index in pairs(areas) do
 		if type(index) ~= "number" or index % 1 ~= 0 or index < 1 or index > #areas then
 			return false, "invalid areas"
@@ -298,7 +299,7 @@ function api.set_resource_areas(id, areas, field_expansion)
 		local minp, maxp = position(grade.min), position(grade.max)
 		if type(grade.id) ~= "string" or not valid_id(grade.id) or grade.kind ~= "grade" or
 				type(grade.actor) ~= "string" or grade.actor ~= village.grade_plan.actor or
-				not minp or not maxp or #result >= 8 then
+				not minp or not maxp or #result >= MAX_RESOURCE_AREAS then
 			return false, "invalid saved grading area"
 		end
 		local volume = 1

@@ -38,6 +38,7 @@ local api={_copy=function(t) local r={};for k,v in pairs(t) do r[k]=v end;return
 	is_safe_node_position=function() return true end,inside_village=function() return true end,
 	near=function(a,b,r) return (a.x-b.x)^2+(a.y-b.y)^2+(a.z-b.z)^2<=r*r end,
 	job_dependencies_satisfied=function() return true end,
+	is_stable_build_support=function(node,def) return node and def and def.walkable end,
 	find_standing=function(p) if p.x==-3 then return p end end,
 	find_unreserved_stockpile_slot=function(_,_,n) if stock[1]==n then return 1 end end,
 	get_stockpile=function() return stock end,get_stockpile_slot_locks=function() return {} end,

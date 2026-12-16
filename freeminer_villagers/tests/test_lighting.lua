@@ -38,6 +38,7 @@ core = {
 
 freeminer_villagers = {
 	_register_village_created_callback=function() end,
+	register_build_template=function() return true end,
 	_load=function() return village end,
 	_save=function(value) village=value end,
 	get=function() return village end,

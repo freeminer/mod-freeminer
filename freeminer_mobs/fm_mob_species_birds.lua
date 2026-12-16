@@ -1,5 +1,5 @@
 -- Mob species registration module.
-return function(core, feed_from_player, common_properties, bird_food_items, model_yaw_offsets)
+return function(core, common_properties, bird_food_items, model_yaw_offsets)
 	core.register_native_mob("freeminer:bird", {
 		initial_properties = common_properties({
 			hp_max = 6,
@@ -53,9 +53,7 @@ return function(core, feed_from_player, common_properties, bird_food_items, mode
 		flee_players = true,
 		flee_radius = 8,
 		wander = true,
-		on_rightclick = function(self, clicker)
-			feed_from_player(self, clicker)
-		end,
+		feed_on_rightclick = true,
 	})
 
 	-- Cave bats reuse bounded bird flight and hang from checked ceilings to roost.
@@ -95,6 +93,7 @@ return function(core, feed_from_player, common_properties, bird_food_items, mode
 	cave_bat.hunger_drain = 0
 	cave_bat.starvation_damage = 0
 	cave_bat.on_rightclick = nil
+	cave_bat.feed_on_rightclick = false
 	-- Cave bats can use the native insect food web even when optional animal
 	-- mods are absent. The native prey need not be eaten to keep the bat alive.
 	cave_bat.hunt_groups = {"insect"}
@@ -117,9 +116,6 @@ return function(core, feed_from_player, common_properties, bird_food_items, mode
 		-- Optional Mobs Animal integration: bats can also hunt bees and eat their
 		-- honey drops when hungry.
 		cave_bat.hunt_lua_entities = {"mobs_animal:bee"}
-		cave_bat.can_hunt_lua = function(self, object, entity)
-			return true
-		end
 		cave_bat.hunt_when_satiated = true
 		cave_bat.hunt_radius = 8
 		cave_bat.hunt_reach = 1.2
@@ -202,7 +198,7 @@ return function(core, feed_from_player, common_properties, bird_food_items, mode
 		starvation_damage = 0.2, flee_players = true, flee_radius = 8, wander = true,
 		spawn_min_temperature = -5, spawn_max_temperature = 70,
 		spawn_max_population = 32, spawn_max_per_block = 2,
-		on_rightclick = function(self, clicker) feed_from_player(self, clicker) end,
+		feed_on_rightclick = true,
 	})
 
 end

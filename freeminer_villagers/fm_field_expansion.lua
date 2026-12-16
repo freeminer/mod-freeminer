@@ -72,7 +72,16 @@ local function footprint_available(village, candidate, source, actor)
 			local node = core.get_node_or_nil(soil)
 			local above = core.get_node_or_nil(crop)
 			local cover_def=above and core.registered_nodes[above.name]
-			local clearable=above and above.name~="air" and cover_def and
+			local plant_name, stage
+			if above then
+				local _
+				_, plant_name, stage = above.name:match(
+					"^([%w_-]+):([%w_-]+)_(%d+)$")
+			end
+			local farming_mod = rawget(_G, "farming")
+			local occupied_crop=plant_name and tonumber(stage) and farming_mod and
+				farming_mod.registered_plants and farming_mod.registered_plants[plant_name]
+			local clearable=not occupied_crop and above and above.name~="air" and cover_def and
 				cover_def.buildable_to and not cover_def.walkable and
 				core.get_item_group(above.name,"flora")>0 and
 				api.is_bootstrap_clearable and api.is_bootstrap_clearable(above)
@@ -136,14 +145,14 @@ function api.designate_food_field(village_id, source_id, observed_at)
 	local village = api._load(village_id)
 	local source = village and api.area_for(village,source_id)
 	if not source or source.kind ~= "field" or source.actor ~= village.setup_actor or
-			source.id ~= source_id or #(village.resource_areas or {}) >= 8 or
+			source.id ~= source_id or #(village.resource_areas or {}) >= (api.MAX_RESOURCE_AREAS or 32) or
 			type(village.setup_actor) ~= "string" or village.setup_actor == "" or
 			not api.default_wheat_irrigation_near or not api.is_default_crop_climate_suitable or
 			not api.find_standing then return nil,"no authorized source field for expansion" end
 	local count = 0
 	for _ in pairs(village.field_expansions or {}) do count = count + 1 end
 	if count >= MAX_EXPANSIONS then return nil,"additional field limit reached" end
-	if #(village.resource_areas or {}) >= 8 then return nil,"resource area limit reached" end
+	if #(village.resource_areas or {}) >= (api.MAX_RESOURCE_AREAS or 32) then return nil,"resource area limit reached" end
 	local cursor = village.field_expansion_cursor or 0
 	local candidate_count = #DIRECTIONS * #FIELD_HEIGHTS * MAX_FIELD_DISTANCE
 	if type(cursor)~="number" or cursor%1~=0 or cursor<0 or cursor>=candidate_count then
@@ -179,7 +188,7 @@ end
 
 function api.observe_food_reserve(village_id, food, observed_at)
 	local village = api._load(village_id)
-	if not village or not village.stockpile_start or type(observed_at) ~= "number" or village.alarm or
+	if not village or type(observed_at) ~= "number" or village.alarm or
 			observed_at ~= observed_at or observed_at < 0 or math.abs(observed_at) == math.huge then return end
 	if not food or type(food.residents) ~= "number" or type(food.daily_budget) ~= "number" or
 			type(food.meals) ~= "number" or food.residents < 1 or food.daily_budget < 1 then return end

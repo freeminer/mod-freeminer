@@ -1,26 +1,74 @@
 -- A node inventory keeps supplies in the world and available to players.
 local api = freeminer_villagers
 
+-- Inventory interactions use one bounded player-like reach for both target
+-- selection and transfer commits. Pickups already support normal player reach;
+-- a safe interaction stance must not be invalidated by a narrower deposit gate.
+function api.stockpile_target_in_range(stockpile, candidate)
+	if not stockpile or not candidate then return false end
+	local dx, dy, dz = candidate.x - stockpile.x, candidate.y - stockpile.y,
+		candidate.z - stockpile.z
+	return dx * dx + dy * dy + dz * dz <= 2.5 * 2.5
+end
+
+local function same_cell(first, second)
+	return first and second and first.x == second.x and first.y == second.y and
+		first.z == second.z
+end
+
+function api.find_stockpile_standing(stockpile, actor, origin, excluded)
+	local function accepted(candidate)
+		return api.stockpile_target_in_range(stockpile, candidate) and
+			not same_cell(candidate, excluded) and
+			(not core.is_protected or not core.is_protected(candidate, "")) and
+			(not core.line_of_sight or not api.line_to_node_clear or
+				api.line_to_node_clear(candidate, stockpile))
+	end
+	if origin and api.find_reachable_standing then
+		local standing = api.find_reachable_standing(origin, stockpile, actor, nil, nil,
+			accepted, 1, 1, 8)
+		if standing then return standing end
+	end
+	if api.find_standing_candidates then
+		for _, candidate in ipairs(api.find_standing_candidates(stockpile, actor,
+				nil, nil, 4) or {}) do
+			if accepted(candidate) then return candidate end
+		end
+	end
+	local standing = api.find_standing and api.find_standing(stockpile, actor)
+	return standing and accepted(standing) and standing or nil
+end
+
 function api.refresh_stock_standing(travel, object)
-	if not travel or (travel.job.kind ~= "fetch_wheat_seed" and
-			travel.job.kind ~= "fetch_crop_seed" and travel.job.kind ~= "fetch_tool" and
-			travel.job.kind ~= "deliver" and travel.job.kind ~= "process") then return false end
+	if not travel then return false end
 	local village = api._load(travel.village)
 	local job
 	for _, candidate in ipairs(village and village.jobs or {}) do
 		if candidate.id == travel.job.id then job = candidate; break end
 	end
+	local resident = village and village.residents and village.residents[travel.resident]
+	-- Path repair jobs first visit the stockpile to fetch fill material, then
+	-- return to the hole with cargo. Retarget only the empty handed stock trip.
+	local stock_trip = travel.job.kind == "fetch_wheat_seed" or
+		travel.job.kind == "fetch_crop_seed" or travel.job.kind == "fetch_tool" or
+		travel.job.kind == "deliver" or travel.job.kind == "process" or
+		(travel.job.kind == "build" and resident and
+			(resident.carried or "") == "") or
+		(travel.job.kind == "path_repair_fill" and resident and
+			(resident.carried or "") == "")
+	if not stock_trip then return false end
 	if not job or not api.has_job_lease(travel.village,travel.resident,job.id,travel.token) then return false end
 	local origin, old, old_stock = object:get_pos(), job.target, job.stock_target
 	if not origin or not old or not village.stockpile then return false end
-	local target = api.find_reachable_standing(origin, village.stockpile, job.actor, nil, nil, function(p)
-		return not (p.x==old.x and p.y==old.y and p.z==old.z) and
-				not core.is_protected(p,"") and api.line_to_node_clear(p,village.stockpile)
-	end, 1, 1)
+	local target = api.find_stockpile_standing(village.stockpile, job.actor,
+		origin, old)
 	if not target then return false end
 	job.target,job.stock_target=api._copy(target),api._copy(target)
 	if not api._save(village) then job.target,job.stock_target=old,old_stock; return false end
-	if api.retarget_work(object,target,travel.village,travel.resident) then return true end
+	if api.retarget_work(object,target,travel.village,travel.resident) then
+		travel.stockpile_close_approach = nil
+		return true
+	end
 	job.target,job.stock_target=old,old_stock
 	api._save(village)
 	return false
@@ -169,6 +217,14 @@ core.register_node(NODE, {
 				not slot_locked(pos, to_list, to_index) and count or 0
 	end,
 })
+
+if core.register_craft then
+	core.register_craft({output=NODE, recipe={
+		{"group:wood", "group:wood", "group:wood"},
+		{"group:wood", "", "group:wood"},
+		{"group:wood", "group:wood", "group:wood"},
+	}})
+end
 
 -- A bind is explicit and checks both the village's configured position and
 -- the actor's current protection. The metadata prevents two villages from
@@ -440,6 +496,30 @@ function api.get_stock_shortages(village_id, actor)
 		if type(target) == "table" and type(target.base) == "number" and
 				type(target.per_resident) == "number" then
 			desired_by_item[name] = target.base + target.per_resident * residents
+		end
+	end
+	-- A flexible starter house cannot be admitted until its whole bill is in
+	-- stock. Advertise the bill while someone is homeless and no house project
+	-- has been admitted; once admitted the normal project bill takes over.
+	local homeless, house_project = false, false
+	for _, resident in pairs(village.residents or {}) do
+		if not resident.bed then homeless = true; break end
+	end
+	for _, project in pairs(village.projects or {}) do
+		if not project.complete and type(project.template) == "string" and
+				project.template:match("^starter_house") then
+			house_project = true
+			break
+		end
+	end
+	if homeless and not house_project and api.get_template_materials then
+		local template = api._house_plank_templates and
+			api._house_plank_templates[village.building_wood or "default:wood"]
+		local bill = template and api.get_template_materials(template)
+		for name, count in pairs(bill or {}) do
+			if type(name) == "string" and type(count) == "number" and count > 0 then
+				desired_by_item[name] = math.max(desired_by_item[name] or 0, count)
+			end
 		end
 	end
 	-- Keep the next material for every active project visible to gathering and

@@ -199,7 +199,7 @@ local function verify_path(village_id, field_id, path)
 		end
 	end
 	if not area_found then
-		if #areas >= 8 then return nil, "resource area limit reached" end
+		if #areas >= (api.MAX_RESOURCE_AREAS or 32) then return nil, "resource area limit reached" end
 		areas[#areas + 1] = copy(path.area)
 	end
 	if not area_found or area_mismatch then
@@ -302,7 +302,7 @@ local function start_resource_road_link(village_id, resource_id, kind)
 	end
 	if not link then return nil, err end
 	if not link.template then return nil, "road link template unavailable" end
-	if #(village.resource_areas or {}) >= 8 then return nil, "resource area limit reached" end
+	if #(village.resource_areas or {}) >= (api.MAX_RESOURCE_AREAS or 32) then return nil, "resource area limit reached" end
 	local stacks = api.get_stockpile(village_id, village.setup_actor)
 	if not stacks then return nil, "stockpile unavailable" end
 	local stock = {[ROAD_ITEM]=0,[STAIR_ITEM]=0}
@@ -380,7 +380,6 @@ function api.advance_service_paths(village_id)
 			end
 		end
 	end
-	if not village.stockpile_start then return nil, "no pending service path" end
 	local fields,quarries,squares = {},{},{}
 	for _, area in ipairs(village.resource_areas or {}) do
 		if not (village.service_paths or {})[area.id] then

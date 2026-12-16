@@ -229,15 +229,104 @@ return function(core)
 			end}
 	end
 
+	local function clear_native_route_query(route)
+		local state = route.indoor_rest_route_query
+		if state and state.native_context and
+				type(core.native_mob_route_cache_clear) == "function" then
+			pcall(core.native_mob_route_cache_clear, state.native_context)
+		end
+	end
+
 	local function find_reachable_candidate(route, origin, candidates)
 		if #candidates == 0 then
 			local state = route.indoor_rest_route_query
+			clear_native_route_query(route)
 			if state and type(state.request) == "number" and
 					type(core.native_mob_cancel_ground_path_costs) == "function" then
 				pcall(core.native_mob_cancel_ground_path_costs, state.request)
 			end
 			route.indoor_rest_route_query = nil
 			return nil, false
+		end
+		if type(core.native_mob_route_cache_context) == "function" and
+				type(core.native_mob_route_cache_query) == "function" then
+			local valid_candidates = {}
+			local targets = {}
+			for _, candidate in ipairs(candidates) do
+				if candidate.valid() then
+					valid_candidates[#valid_candidates + 1] = candidate
+					targets[#targets + 1] = candidate.stand
+				end
+			end
+			if #targets == 0 then
+				clear_native_route_query(route)
+				route.indoor_rest_route_query = nil
+				return nil, false
+			end
+			local signature_parts = {math.floor(origin.x + 0.5),
+				math.floor(origin.y + 0.5), math.floor(origin.z + 0.5)}
+			for _, target in ipairs(targets) do
+				signature_parts[#signature_parts + 1] = target.x
+				signature_parts[#signature_parts + 1] = target.y
+				signature_parts[#signature_parts + 1] = target.z
+			end
+			local signature = table.concat(signature_parts, ":")
+			local state = route.indoor_rest_route_query
+			if not state or state.signature ~= signature or not state.native_context then
+				clear_native_route_query(route)
+				local ok, context = pcall(core.native_mob_route_cache_context, 1)
+				if not ok or not context then
+					route.indoor_rest_route_query = nil
+					return nil, true
+				end
+				state = {signature=signature, native_context=context,
+					candidates=valid_candidates, origin_key=table.concat({
+					signature_parts[1], signature_parts[2], signature_parts[3]}, ":"),
+					cursor=1}
+				route.indoor_rest_route_query = state
+			else
+				state.candidates = valid_candidates
+			end
+			local last = math.min(state.cursor + 511, #targets)
+			local batch = {}
+			for index = state.cursor, last do
+				batch[#batch + 1] = targets[index]
+			end
+			local ok, selected = pcall(core.native_mob_route_cache_query,
+				state.native_context, origin, batch, true)
+			if not ok then
+				clear_native_route_query(route)
+				route.indoor_rest_route_query = nil
+				return nil, true
+			end
+			if selected == nil then return nil, true end
+			if selected == false then
+				if last < #targets then
+					state.cursor = last + 1
+					pcall(core.native_mob_route_cache_clear, state.native_context)
+					return nil, true
+				end
+				clear_native_route_query(route)
+				route.indoor_rest_route_query = nil
+				return nil, false
+			end
+			local selected_index = state.cursor + selected - 1
+			local candidate = valid_candidates[selected_index]
+			if candidate and candidate.valid() then
+				clear_native_route_query(route)
+				route.indoor_rest_route_query = nil
+				return candidate, false
+			end
+			-- A destination may become occupied while its route is being computed.
+			-- Drop it and query the remaining candidates in their original order.
+			local remaining = {}
+			for index, value in ipairs(valid_candidates) do
+				if index ~= selected_index and value.valid() then
+					remaining[#remaining + 1] = value
+				end
+			end
+			state.signature = ""
+			return find_reachable_candidate(route, origin, remaining)
 		end
 		if type(core.native_mob_ground_path_costs) ~= "function" then
 			local can_batch = type(core.native_mob_has_ground_paths) == "function"
@@ -400,7 +489,8 @@ return function(core)
 		if now < (route.indoor_rest_retry or 0) then return nil end
 		if (#bed_names == 0 and (not allow_roofed_room or #floor_names == 0)) or
 			type(find_nodes) ~= "function" or
-				(type(core.native_mob_ground_path_costs) ~= "function" and
+				(type(core.native_mob_route_cache_query) ~= "function" and
+					type(core.native_mob_ground_path_costs) ~= "function" and
 					type(core.native_mob_has_ground_path) ~= "function") or
 				math.abs(route.home.x) > position_limit - 8 or
 				math.abs(route.home.y) > position_limit - 3 or
@@ -424,6 +514,7 @@ return function(core)
 				route.indoor_rest_retry = now + 30
 				return nil
 			end
+			clear_native_route_query(route)
 			if type(query.request) == "number" and
 					type(core.native_mob_cancel_ground_path_costs) == "function" then
 				pcall(core.native_mob_cancel_ground_path_costs, query.request)

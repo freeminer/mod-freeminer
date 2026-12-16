@@ -8,7 +8,7 @@ local function stack(value)
 		is_empty=function() return name=="" end,to_string=function() return name end}
 end
 ItemStack=stack
-local village={stockpile_start=true,setup_actor="v",stockpile={x=-3,y=0,z=0},
+local village={stockpile_start=false,setup_actor="v",stockpile={x=-3,y=0,z=0},
 	jobs={{id=1,kind="build",priority=75,work_pos={x=0,y=0,z=0},expected={name="air"}}},
 	residents={a={carried=""}},projects={}}
 core={registered_items={ ["bucket:bucket_empty"]={} },
@@ -85,4 +85,23 @@ api.retarget_work=function() return true end
 assert(api.refresh_water_standing({village="v",resident="a",token=1,
 	job={id=9,kind="clear_water"}}, {get_pos=function() return {x=0,y=1,z=0} end}))
 assert(refresh_job.target.x==0 and refresh_job.field_target.x==0)
+
+-- A flowing cell already accepted by a pending build step should be filled
+-- directly. Retire a stale cleanup prerequisite instead of racing that job.
+nodes["0:0:0"]={name="default:water_flowing",param2=0}
+local build={id=20,kind="build",work_pos={x=0,y=0,z=0},
+	expected={name="default:water_flowing",param2=0},depends_on={21}}
+local cleanup={id=21,kind="clear_water",work_pos={x=0,y=0,z=0},
+	expected={name="default:water_flowing",param2=0}}
+village.jobs={build,cleanup}
+api.retire_job_prerequisite=function(_,id,kind)
+	assert(id==21 and kind=="clear_water")
+	table.remove(village.jobs,2)
+	build.depends_on={}
+	return true
+end
+created=nil
+assert(api.plan_water_cleanup("v") and #village.jobs==1 and #build.depends_on==0)
+assert(not api.plan_water_cleanup("v") and not created,
+	"water cleanup must leave a flowing cell for its owning build step")
 print("water cleanup checks passed")

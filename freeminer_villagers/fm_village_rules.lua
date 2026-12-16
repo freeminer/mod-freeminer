@@ -3,14 +3,22 @@
 local api = freeminer_villagers
 local copy = api._copy
 
-function api.is_shallow_standing_water(node, floor, head)
+function api.is_shallow_standing_water(node, floor, head, pos)
 	local def=node and core.registered_nodes[node.name]
 	local floor_def=floor and core.registered_nodes[floor.name]
 	local head_def=head and core.registered_nodes[head.name]
-	return def and def.paramtype2=="leveled" and not def.walkable and
-		def.liquidtype=="flowing" and (def.damage_per_second or 0)<=0 and
+	local level
+	if node and pos and type(core.get_node_level)=="function" then
+		level=core.get_node_level(pos)
+	elseif def and def.liquidtype=="source" then
+		level=8
+	else
+		level=node and (node.param2 or 0)
+	end
+	return def and (def.liquidtype=="flowing" or def.liquidtype=="source") and
+		not def.walkable and (def.damage_per_second or 0)<=0 and
 		core.get_item_group(node.name,"water")>0 and core.get_item_group(node.name,"lava")<=0 and
-		(node.param2 or 0)>0 and (node.param2 or 0)<=8 and
+		type(level)=="number" and level>0 and level<=8 and
 		floor_def and floor_def.walkable and (floor_def.liquidtype or "none")=="none" and
 		(floor_def.damage_per_second or 0)<=0 and head_def and
 		(head_def.liquidtype or "none")=="none" or false
@@ -117,7 +125,7 @@ local function find_standing_candidates_impl(work, actor, max_down, accept_feet,
 				c.name ~= "ignore" and (floor.damage_per_second or 0) == 0 and
 				(feet.damage_per_second or 0) == 0 and (top.damage_per_second or 0) == 0 and
 				((feet.liquidtype or "none") == "none" or
-					api.is_shallow_standing_water(a,b,c)) and
+					api.is_shallow_standing_water(a,b,c,p)) and
 				(top.liquidtype or "none") == "none" and not core.is_protected(p, actor) and
 				not core.is_protected(below, actor) then
 			local key = p.x .. ":" .. p.y .. ":" .. p.z
@@ -159,27 +167,49 @@ local function find_standing_candidates_impl(work, actor, max_down, accept_feet,
 			end
 		end
 	end
+	-- The native fast path may validly return an empty list when no loaded,
+	-- engine-supported landing is found. Still run the Lua scan: it can find
+	-- adjacent candidates using the same node definitions and also covers
+	-- partially loaded terrain where the native scan intentionally skips cells.
+	if #candidates == 0 then native_candidates = nil end
 	if not native_candidates then
 		candidates = {}
 		seen = {}
 	end
 	local first_radius = native_candidates and 2 or 1
 	for radius = first_radius, max_radius do
-		for dx = -radius, radius do
-			for dz = -radius, radius do
-				local is_ring = math.max(math.abs(dx), math.abs(dz)) == radius
-				if radius == 1 then is_ring = is_ring and math.abs(dx)+math.abs(dz) == 1 end
-				if is_ring then
-					for y = -max_down, 1 do
-						local p = {x=work.x+dx,y=work.y+y,z=work.z+dz}
-						local below = {x=p.x,y=p.y-1,z=p.z}
-						local head = {x=p.x,y=p.y+1,z=p.z}
-						if api.is_safe_node_position(p) and
+		local offsets = radius == 1 and
+			{{1,0},{0,1},{-1,0},{0,-1}} or nil
+		if offsets then
+			for _, offset in ipairs(offsets) do
+				for y = -max_down, 1 do
+					local p = {x=work.x+offset[1],y=work.y+y,z=work.z+offset[2]}
+					local below = {x=p.x,y=p.y-1,z=p.z}
+					local head = {x=p.x,y=p.y+1,z=p.z}
+					if api.is_safe_node_position(p) and
 							api.is_safe_node_position(below) and
 							api.is_safe_node_position(head) then
-							consider(p,core.get_node_or_nil(p),core.get_node_or_nil(below),
-								core.get_node_or_nil(head))
-							if first_only and #candidates > 0 then return candidates end
+						consider(p,core.get_node_or_nil(p),core.get_node_or_nil(below),
+							core.get_node_or_nil(head))
+						if first_only and #candidates > 0 then return candidates end
+					end
+				end
+			end
+		else
+			for dx = -radius, radius do
+				for dz = -radius, radius do
+					if math.max(math.abs(dx), math.abs(dz)) == radius then
+						for y = -max_down, 1 do
+							local p = {x=work.x+dx,y=work.y+y,z=work.z+dz}
+							local below = {x=p.x,y=p.y-1,z=p.z}
+							local head = {x=p.x,y=p.y+1,z=p.z}
+							if api.is_safe_node_position(p) and
+									api.is_safe_node_position(below) and
+									api.is_safe_node_position(head) then
+								consider(p,core.get_node_or_nil(p),core.get_node_or_nil(below),
+										core.get_node_or_nil(head))
+								if first_only and #candidates > 0 then return candidates end
+							end
 						end
 					end
 				end
@@ -424,8 +454,15 @@ function api.install_bed(village,pos,phase)
 	for key,bed in pairs(beds) do
 		count=count+1
 		if api.near(bed.pos,pos,.01) then
-			if bed.resident then return nil,"occupied bed" end
-			if api.guest_bed_reserved_at and api.guest_bed_reserved_at(village,pos) then
+			local resident = bed.resident and village.residents and
+				village.residents[bed.resident]
+			local restoring_resident_bed = resident and resident.bed and
+				api.near(resident.bed,pos,.01)
+			if bed.resident and not restoring_resident_bed then
+				return nil,"occupied bed"
+			end
+			if not restoring_resident_bed and api.guest_bed_reserved_at and
+					api.guest_bed_reserved_at(village,pos) then
 				return nil,"bed is booked by a visitor"
 			end
 			if not phase.complete then return true,key end

@@ -77,8 +77,7 @@ local function refresh_lua_mob_adapters()
 	for name, definition in pairs(core.registered_entities) do
 		local classification = classify_lua_mob(name, definition)
 		local framework_animal = classification and classification.is_framework_animal
-		if name:match("^mobs_animal:sheep_[%w_]+$") or name == "mobs:sheep" or
-				name:match("^mobs:sheep_[%w_]+$") or framework_animal then
+		if framework_animal then
 			wolf_lua_prey[#wolf_lua_prey + 1] = name
 		end
 		if classification and classification.is_living then
@@ -226,21 +225,8 @@ local model_yaw_offsets =
 												.automatic_face_movement_max_rotation_per_sec =
 												180 return properties end
 
-												local function feed_from_player(
-														self, clicker) if not clicker
-												or not clicker
-		: is_player() then
-		  return false end local wielded = clicker : get_wielded_item() if wielded
-		: is_empty() or
-		  not core.can_feed_native_mob(self.object, wielded) then
-			  return false end local consumed = ItemStack(wielded) consumed
-		: set_count(1) local remaining = ItemStack(wielded) remaining
-		: take_item(1) clicker
-		: set_wielded_item(remaining) if core.feed_native_mob(self.object, consumed) then
-		  return true end clicker
-		: set_wielded_item(wielded) return false end
 
-		  	return {
+	return {
 		rat_food_items = rat_food_items,
 		bird_food_items = bird_food_items,
 		wolf_food_items = wolf_food_items,
@@ -255,7 +241,6 @@ local model_yaw_offsets =
 		cow_food_regrowth = cow_food_regrowth,
 		model_yaw_offsets = model_yaw_offsets,
 		common_properties = common_properties,
-		feed_from_player = feed_from_player,
 		refresh_lua_mob_adapters = refresh_lua_mob_adapters,
 	}
 end

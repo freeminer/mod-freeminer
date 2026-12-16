@@ -20,10 +20,37 @@ core.register_on_mods_loaded(function() core.after(0, function()
 	api.end_travel = function(travel)
 		return api.release(travel.village,travel.resident,travel.job.id,travel.token)
 	end
-	local worker = {village="retryprobe",resident="worker",object={}}
+	local worker = {village="retryprobe",resident="worker",object={
+		get_pos=function() return p end,
+		get_properties=function() return {collisionbox={-.3,-.9,-.3,.3,.9,.3}} end,
+		get_wielded_item=function() return ItemStack("") end,
+	}}
+	-- Run starter-clearance independently of the older soil fixture below so
+	-- failures in unrelated legacy coverage cannot hide this retry boundary.
+	do
+		assert(api.create("floraretryprobe",p,p))
+		assert(api.add_homeless_resident("floraretryprobe","worker","builder"))
+		local flora_village = api._load("floraretryprobe")
+		local flora_id = assert(api.append_job_saved(flora_village, {kind="gather",
+			role="builder",priority=50,target=p,work_pos={x=1,y=10,z=0},planned=true,
+			managed_adapter="bootstrap_flora"}))
+		local can_worker_gather = api.can_worker_gather
+		api.can_worker_gather = function() return true end
+		worker.village="floraretryprobe"
+		for _=1,3 do api._step_worker(worker); seconds=seconds+31 end
+		local flora_result = api.get("floraretryprobe")
+		for _,job in ipairs(flora_result.jobs) do
+			assert(job.id~=flora_id,"starter clearance remained required forever")
+		end
+		api.can_worker_gather = can_worker_gather
+		worker.village="retryprobe"
+		core.log("action","VILLAGE_STARTER_CLEARANCE_RETRY_PASSED")
+	end
+
 	for _=1,3 do api._step_worker(worker); seconds=seconds+16 end
 	local result = api.get("retryprobe")
 	assert(#result.jobs==0 and api.is_till_site_avoided("retryprobe",{x=1,y=10,z=0}))
+
 	local refresh,status = api.refresh_build_standing,core.get_native_mob_task_status
 	local attempts = 0
 	api.refresh_build_standing = function(_, _, blocked)
@@ -60,8 +87,10 @@ core.register_on_mods_loaded(function() core.after(0, function()
 	assert(api.add_homeless_resident("soilclaim","other","farmer"))
 	local sv=api._load("soilclaim")
 	sv.residents.owner.carried="farming:seed_wheat"
+	sv.residents.owner.inventory={"farming:hoe_wood"}
 	sv.residents.other.carried="farming:seed_wheat"
-	local soil=assert(api.append_job_saved(sv,{kind="prepare_soil",role="farmer",target=p,resident="owner"}))
+	local soil=assert(api.append_job_saved(sv,{kind="prepare_soil",role="farmer",target=p}))
+	-- Seed cargo alone must not let a resident without a hoe claim tilling.
 	assert(not api.claim("soilclaim","other",30))
 	claimed,token=api.claim("soilclaim","owner",30)
 	assert(claimed and claimed.id==soil and api.release("soilclaim","owner",soil,token))

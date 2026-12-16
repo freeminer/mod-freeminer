@@ -6,6 +6,7 @@ local load = deps.load
 local position = deps.position
 local save = deps.save
 local travel_by_object = deps.travel_by_object
+local worker_scheduler = deps.worker_scheduler
 local valid_id = deps.valid_id
 
 local active_residents = {}
@@ -30,7 +31,10 @@ core.register_native_mob("freeminer_villagers:villager", {
 	food_items = {"farming:bread", "group:food", "group:food_apple",
 		"group:food_berry", "group:food_blueberries", "group:food_meat",
 		"group:food_bread", "group:food_mushroom"},
-	food_hunger = 35,
+	-- Household meals are offered at 70 hunger. When no meal or wild food is
+	-- available, keep working until hunger is genuinely low instead of idling
+	-- from repeated unsuccessful forage searches.
+	food_hunger = 35, food_seek_fraction = 0.45,
 	hunger_max = 100, hunger_initial = 80, hunger_drain = 0.025,
 	starvation_damage = 0,
 	managed_category = "village_resident",
@@ -41,33 +45,25 @@ core.register_native_mob("freeminer_villagers:villager", {
 		decision_interval = 0.25, wander = false,
 	animation_idle_start = 0, animation_idle_end = 79, animation_idle_fps = 30,
 	animation_walk_start = 168, animation_walk_end = 187, animation_walk_fps = 30,
-	on_punch = function(self, puncher)
-		if api.on_villager_punch then api.on_villager_punch(self, puncher) end
-		return false -- report the threat, then apply ordinary native damage
-	end,
-	on_death = function(self)
-		api.drop_resident_inventory(self)
-	end,
-	on_rightclick = function(self, clicker)
-		if api.open_villager then return api.open_villager(self, clicker) end
-	end,
 	on_activate = function(self, staticdata)
-		local ok, state = pcall(core.deserialize, staticdata, true)
-		if not ok or type(state) ~= "table" or state.version ~= 1 or
-				not valid_id(state.village) or not valid_id(state.resident) then
-			return
+		if not valid_id(self.village_id) or not valid_id(self.resident_id) then
+			local ok, state = pcall(core.deserialize, staticdata, true)
+			if not ok or type(state) ~= "table" or state.version ~= 1 or
+					not valid_id(state.village) or not valid_id(state.resident) then
+				return
+			end
+			self.village_id, self.resident_id = state.village, state.resident
 		end
-		local village = load(state.village)
-		local resident = village and village.residents[state.resident]
+		local village = load(self.village_id)
+		local resident = village and village.residents[self.resident_id]
 		if not resident then return end
-		self.village_id, self.resident_id = state.village, state.resident
-		local key_id = resident_key(state.village, state.resident)
+		local key_id = resident_key(self.village_id, self.resident_id)
 		if active_residents[key_id] then
 			core.log("warning", "[freeminer_villagers] duplicate active resident " .. key_id)
 			return
 		end
 		active_residents[key_id] = self.object
-		local display_name, name_changed = api.ensure_resident_name(village, state.resident)
+		local display_name, name_changed = api.ensure_resident_name(village, self.resident_id)
 		local resident_changed = resident.spawned ~= true or resident.spawn_outcome ~= nil
 		-- Successful activation resolves any durable spawn intent. This also
 		-- repairs saves where insertion succeeded but its caller did not return.
@@ -78,36 +74,70 @@ core.register_native_mob("freeminer_villagers:villager", {
 		if (name_changed or resident_changed) and not save(village) then
 			core.log("warning", "[freeminer_villagers] could not persist activated resident " .. key_id)
 		end
-		local worker = {village = state.village, resident = state.resident, object = self.object}
+		local worker = {village = self.village_id, resident = self.resident_id,
+			object = self.object}
 		active_workers[#active_workers + 1] = worker
 		worker_by_object[self.object] = worker
-		self.object:set_properties({nametag = display_name or state.resident})
-	end,
-	get_staticdata = function(self)
-		if not self.village_id or not self.resident_id then return "" end
-		return core.serialize({version = 1, village = self.village_id, resident = self.resident_id})
-	end,
-	on_deactivate = function(self)
-		if not self.village_id or not self.resident_id then return end
-		api.cancel_route_queries_for_object(self.object)
-		local key_id = resident_key(self.village_id, self.resident_id)
-		if active_residents[key_id] == self.object then
-			active_residents[key_id] = nil
+		if worker_scheduler then
+			core.native_mob_worker_scheduler_add(worker_scheduler, worker)
 		end
-		local worker = worker_by_object[self.object]
-		if worker then
-			worker_by_object[self.object] = nil
-			for i, entry in ipairs(active_workers) do
-				if entry == worker then table.remove(active_workers, i); break end
-			end
-		end
-		local travel = travel_by_object[self.object]
-		if travel then
-			api.release(travel.village, travel.resident, travel.job.id, travel.token)
-			travel_by_object[self.object] = nil
-		end
+		self.object:set_properties({nametag = display_name or self.resident_id})
 	end,
 })
+
+local function resident_from_data(object, data)
+	if type(data) ~= "table" or not valid_id(data.village_id) or
+			not valid_id(data.resident_id) then
+		return nil
+	end
+	return {object = object, village_id = data.village_id,
+		resident_id = data.resident_id}
+end
+
+core.register_on_native_mob_rightclick(function(object, clicker, species, data)
+	if species ~= "freeminer_villagers:villager" then return false end
+	local self = resident_from_data(object, data)
+	if not self then return false end
+	return api.open_villager and api.open_villager(self, clicker) or false
+end)
+
+core.register_on_native_mob_punch(function(object, puncher, _time, _toolcap,
+		_dir, _damage, species, data)
+	if species ~= "freeminer_villagers:villager" then return false end
+	local self = resident_from_data(object, data)
+	if self and api.on_villager_punch then api.on_villager_punch(self, puncher) end
+	return false
+end)
+
+core.register_on_native_mob_death(function(object, _killer, species, data)
+	if species ~= "freeminer_villagers:villager" then return end
+	local self = resident_from_data(object, data)
+	if self then api.drop_resident_inventory(self) end
+end)
+
+core.register_on_native_mob_deactivate(function(object, species, _guid, _removal, data)
+	if species ~= "freeminer_villagers:villager" then return end
+	local self = resident_from_data(object, data)
+	if not self then return end
+	api.cancel_route_queries_for_object(self.object)
+	local key_id = resident_key(self.village_id, self.resident_id)
+	if active_residents[key_id] == self.object then active_residents[key_id] = nil end
+	local worker = worker_by_object[self.object]
+	if worker then
+		if worker_scheduler then
+			core.native_mob_worker_scheduler_remove(worker_scheduler, worker)
+		end
+		worker_by_object[self.object] = nil
+		for i, entry in ipairs(active_workers) do
+			if entry == worker then table.remove(active_workers, i); break end
+		end
+	end
+	local travel = travel_by_object[self.object]
+	if travel then
+		api.release(travel.village, travel.resident, travel.job.id, travel.token)
+		travel_by_object[self.object] = nil
+	end
+end)
 
 function api.get_active_resident(village_id, resident_id)
 	if not valid_id(village_id) or not valid_id(resident_id) then return nil end
@@ -157,9 +187,8 @@ function api.spawn_resident(village_id, resident_id, spawn_pos)
 		resident.spawned = nil
 		return nil, "could not save resident spawn intent"
 	end
-	local state = core.serialize({version = 1, village = village_id, resident = resident_id})
-	local ok, object = pcall(core.add_native_mob, pos, "freeminer_villagers:villager",
-		{staticdata = state})
+	local ok, object, spawn_failure = pcall(core.add_native_mob, pos, "freeminer_villagers:villager",
+		{village_id = village_id, resident_id = resident_id})
 	if not ok then
 		return nil, "spawn outcome uncertain: " .. tostring(object)
 	end
@@ -168,7 +197,7 @@ function api.spawn_resident(village_id, resident_id, spawn_pos)
 		resident.spawn_outcome = "rejected"
 		rejected_resident_spawns[resident_key(village_id, resident_id)] = true
 		if not save(village) then return nil, "spawn rejected; retry outcome could not be persisted" end
-		return nil, "spawn rejected"
+		return nil, "spawn rejected: " .. tostring(spawn_failure or "unknown reason")
 	end
 	return object
 end

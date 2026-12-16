@@ -1,5 +1,5 @@
 -- Native role replacements for optional legacy butterfly, jellyfish and turtle mods.
-return function(core, feed_from_player, common_properties, bird_food_items,
+return function(core, common_properties, bird_food_items,
 		grazer_food_items, cow_food_nodes, cow_food_top_only,
 		cow_food_regrowth)
 	local butterfly = table.copy(core.registered_native_mobs["freeminer:bird"])
@@ -36,9 +36,7 @@ return function(core, feed_from_player, common_properties, bird_food_items,
 	butterfly.spawn_max_temperature = 45
 	butterfly.spawn_min_humidity = 20
 	butterfly.spawn_max_humidity = 100
-	butterfly.on_rightclick = function(self, clicker)
-		feed_from_player(self, clicker)
-	end
+	butterfly.feed_on_rightclick = true
 	core.register_native_mob("freeminer:butterfly", butterfly)
 
 	local jellyfish = table.copy(core.registered_native_mobs["freeminer:fish"])
@@ -123,9 +121,7 @@ return function(core, feed_from_player, common_properties, bird_food_items,
 			"freeminer:swamp_ambush_predator"},
 		flee_radius = 8,
 		attacker_memory_flee = true,
-		on_rightclick = function(self, clicker)
-			feed_from_player(self, clicker)
-		end,
+		feed_on_rightclick = true,
 	}
 	core.register_native_mob("freeminer:turtle", turtle)
 
