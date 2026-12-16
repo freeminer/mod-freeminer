@@ -93,7 +93,29 @@ with source-latitude gates and independent caps. Configure them with
 `fm_earth_mob_snow_hare_min_abs_latitude`, `fm_earth_mob_dune_hares`,
 `fm_earth_mob_max_dune_hares`, `fm_earth_mob_dune_hare_max_abs_latitude`,
 `fm_earth_mob_desert_foxes`, `fm_earth_mob_max_desert_foxes`, and
-`fm_earth_mob_desert_fox_max_abs_latitude`.
+`fm_earth_mob_desert_fox_max_abs_latitude`. Mapped highland pasture can also
+support cliff goats when source coordinates exist, standing elevation is at
+least `fm_earth_mob_cliff_goat_min_elevation` (47 by default), the native slope
+is 1–3, and nearby unprotected natural rock is exposed to the checked pasture.
+The probe includes all nine pasture candidates and requires their usual forage,
+climate, support, clearance, protection, and physical-occupancy checks. Missing
+slope or rock data defers admission. Configure this population with
+`fm_earth_mob_cliff_goats` and `fm_earth_mob_max_cliff_goats` (two by default).
+Version-5 exports add wetland kind 8 and coast kind 9 approaches from the same
+OSM ways. At most 16 shore hints per chunk use checked generated land with
+standing clearance. Reed birds then require soil and adjacent non-lava water
+at freshwater shores; gulls require adjacent water and sand or gravel at coast
+anchors. Both use native water geometry, climate, collision, occupancy, marker,
+and respawn checks. Configure them with `fm_earth_mob_reed_birds`,
+`fm_earth_mob_max_reed_birds`, `fm_earth_mob_gulls`, and
+`fm_earth_mob_max_gulls`. Wetland and coast anchors also admit underwater fish
+from nine nearby horizontal positions at each of three vertical levels. Reed
+fish require depth 1–5 and clownfish depth 1–8 through the native depth probe.
+Their full collision box must contain safe non-lava water, their swim profile
+must be available, and unloaded terrain, damage, protection, and physical
+occupancy reject the candidate. Configure fish with `fm_earth_mob_reed_fish`,
+`fm_earth_mob_max_reed_fish`, `fm_earth_mob_clownfish`, and
+`fm_earth_mob_max_clownfish`.
 Cats and rats spawn sparsely from mapped street anchors; city birds
 spawn from mapped park approaches. These schedulers use the global native-
 spawning switch, separate source-keyed markers, and local caps. Configure them
@@ -103,14 +125,16 @@ Earth disables the generic bird spawn rule after the mapped park scheduler is
 ready, preventing two population authorities from spawning the same species.
 This handoff is limited to flat Earth with GeoTerrain or GeoOnly Arnis modes;
 curved projections and other generation modes keep the generic cow, rabbit,
-regional hare, desert fox, sheep, rat, and bird rules enabled because their
+regional hare, desert fox, cliff goat, reed bird, gull, reed fish, clownfish,
+sheep, rat, and bird rules enabled because their
 mapped anchors are unavailable.
 Earth anchor climate checks use each native species definition's temperature
 range and, when narrowed from the defaults, humidity range. Missing required
 climate data rejects that candidate just as it does in the generic scheduler.
 The first regional hare and desert-fox pilots use the existing checked pasture
-anchors and geographic latitude gates; broader habitat coverage remains
-unfinished. Bump
+anchors and geographic latitude gates. Cliff goats extend those anchors with
+live highland, shore, and underwater habitat checks; broader water-body
+coverage and live restart validation remain unfinished. Bump
 `fm_earth_mob_source_revision` and regenerate affected mapchunks when anchor
 export rules change.
 Use `/earth_mob_anchor_info` with server privilege to inspect a nearby source ID,
@@ -160,12 +184,19 @@ makes the selected set repeatable and gives farther connected districts room
 in the graph.
 Workplace trips and nighttime, dinner, urgent-meal, and lunch-fallback home returns advance through connected street anchors with native path checks on every leg. Home-return legs skip recently blocked positions for 30 seconds and are canceled when their schedule purpose ends. Indoor bed and shelter searches wait until the citizen is within 18 nodes of home. Full cross-district venue routes
 and validation of parallel decks at shared coordinates remain unfinished.
-Citizens are limited to 12 active pedestrians near the selected
-player by default. During weekday daylight they walk between validated street
-anchors within 9 nodes of their saved home approach. Between about 08:00 and
+Citizens are limited to a density- and schedule-aware target, capped at 12 active pedestrians near the selected player by default. The estimator samples at most 128 nearby street hints, allows about one new resident per four approaches, and treats distinct mapped way IDs separately from repeated samples along one road. Low-route or small sampled areas target at most four residents. Nighttime new admissions use 50% of that target and weekend admissions 75%, without retiring existing residents. These are route-space estimates, not preapproval: every insertion still requires valid street destinations and a native path. During weekday daylight they walk between validated street anchors within 9 nodes of their saved home approach. Outdoor approaches to
+`railway=station/halt/tram_stop`, `public_transport=station`, and
+`amenity=bus_station` create typed transit commutes. Passengers wait at the
+checked outdoor approach during the work window and return home afterward;
+vehicle rides and unverified station interiors are not simulated. `landuse=farmland`
+also supplies farm-work anchors after the source polygon centroid and generated
+field floor pass safe soil or farmland checks. Farmers use a bounded pedestrian
+approach weekdays from 06:00 to 18:00 and return home afterward; they do not
+construct farms or change crops. Transit and farm approaches preserve their
+mapped route identity. Between about 08:00 and
 16:00, with start times staggered by a stable per-home delay of up to
 `fm_earth_mob_commute_stagger_minutes` (20 by default), they route to a reachable
-mapped office, shop, school, hospital, library, post office, or marketplace
+mapped office, shop, school, hospital, library, post office, station, farm field, or marketplace
 approach within `fm_earth_mob_commute_radius` nodes of home (128 by default,
 configurable up to `fm_earth_mob_route_graph_search_radius`). Longer trips
 advance through connected street anchors;
@@ -189,7 +220,11 @@ is hidden when no player is within `fm_earth_mob_sleep_visibility_radius` (64
 nodes by default); it becomes visible again when a player approaches or the rest
 period ends. Set `fm_earth_mob_hide_sleeping_residents = false` to keep sleepers
 visible. Rain shelter and interrupted rest do not hide citizens. The pilot does
-not yet play a sleep animation. When Freeminer's optional weather API is available, local
+visible. At settled nighttime rest, the citizen plays the existing model's
+lying-down frames 162–166 when its native task has arrived and horizontal
+movement is negligible. Movement, roosting and attacks take priority. Rain
+shelter and interrupted rest do not use the pose. The schedule reapplies it
+after reload; no additional persistent animation state is stored. When Freeminer's optional weather API is available, local
 rain at or above `fm_earth_mob_rain_threshold` (0.6 by default) also sends them
 home until it eases. During rain they prefer a reachable bed room, then a
 bounded loaded search for a roofed room even when no bed is present; if neither
@@ -224,7 +259,7 @@ opening hours, arrive from about 08:00 with the configured per-home stagger,
 and finish the shift around 13:00. Weekend residents without an active work trip can
 visit an open market in a stable 08:00–10:45 window. Right-clicking a mapped
 Earth citizen gives their usual work or walking hours and a short hint to the
-nearest reachable mapped park, food venue, shop, or marketplace, with distance
+nearest reachable mapped park, food venue, shop, marketplace, station, or field, with distance
 and X/Z offset. The destination must pass current site and native path checks;
 this does not start an escort. A market seller opens the trade interface while
 on shift. The
@@ -307,7 +342,7 @@ async dispatch is unavailable, ranking runs inline with the same helper.
 Administrators can use `/earth_mob_anchor_info` to inspect the nearest cached
 hint within 128 nodes and see its source ID, position, current site check, and
 typed workplace category (`office`, `retail`, `education`, `healthcare`, `food`,
-or `civic`).
+`civic`, `market`, `transit`, or `farm`).
 If only conflicting hints are nearby, it reports an ambiguous source instead.
 A clear site is not proof of a valid pedestrian route or that the hint matches
 the rendered path. The exporter checks the generated surface against the way's

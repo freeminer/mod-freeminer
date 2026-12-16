@@ -424,18 +424,22 @@ function api.inspect_resource_site(village_id, area_id, work, standing, expected
 			core.get_item_group(observed.name,"flora")>0))) then
 		bounds_work={x=work.x,y=work.y-1,z=work.z}
 	end
+	local dx, dy, dz = work.x - standing.x, work.y - standing.y, work.z - standing.z
+	local vertical_mining = area.kind == "stone" and dx == 0 and dz == 0 and
+		(dy == 1 or dy == -1)
+	local surface_mining = vertical_mining and dy == -1 and
+		work.y == area.max.y and standing.y == area.max.y + 1
 	for _, axis in ipairs({"x", "y", "z"}) do
 		if bounds_work[axis] < area.min[axis] or bounds_work[axis] > area.max[axis] then
 			return nil, "work outside resource area"
 		end
 		if area.kind == "stone" and
-				(standing[axis] < area.min[axis] or standing[axis] > area.max[axis]) then
+				(standing[axis] < area.min[axis] or standing[axis] > area.max[axis]) and
+				(not surface_mining or axis ~= "y") then
 			return nil, "standing position outside resource area"
 		end
 	end
-	local dx, dy, dz = work.x - standing.x, work.y - standing.y, work.z - standing.z
 	local max_distance_sq = area.kind == "wood" and 5 or 4
-	local vertical_mining = area.kind == "stone" and dx == 0 and dz == 0 and dy == 1
 	if dx * dx + dy * dy + dz * dz > max_distance_sq or
 			(dx * dx + dz * dz == 0 and not vertical_mining) then
 		return nil, "worksite out of reach"

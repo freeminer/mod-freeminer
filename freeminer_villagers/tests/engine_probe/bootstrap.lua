@@ -148,6 +148,19 @@ core.register_on_mods_loaded(function()
 			end end
 			if full or clear_only then
 				if scratch then
+					-- Give the scratch village a realistic, continuous stone seam
+					-- under its starter soil, so a failed quarry site can expand
+					-- and the miner has room to cut a reachable descent.
+					for x=-12,12 do for z=-12,12 do
+						for y=999,1006 do
+							core.set_node({x=x,y=y,z=z},{name="default:stone"})
+						end
+					end end
+				-- Keep the starter surface, but leave a broad exposed seam just
+				-- outside it so the quarry planner tests real overburden removal.
+				for x=-12,-8 do for z=-4,0 do
+					for y=1007,1008 do core.set_node({x=x,y=y,z=z},{name="default:stone"}) end
+				end end
 					for y=1009,1011 do core.set_node({x=-8,y=y,z=-8},{name="default:tree"}) end
 					for x=-12,-8 do for z=-4,0 do for y=1006,1008 do
 						core.set_node({x=x,y=y,z=z},{name="default:stone"})
@@ -312,7 +325,10 @@ core.register_globalstep(function(dtime)
 		local jobs = {}
 		for _, job in ipairs(village.jobs or {}) do
 			jobs[#jobs+1] = job.kind .. ":" .. tostring(job.build_phase) .. ":item=" ..
-				tostring(job.build_item) .. ":target=" .. tostring(job.target and core.pos_to_string(job.target)) ..
+				tostring(job.build_item) .. ":area=" .. tostring(job.area_id) ..
+				":adapter=" .. tostring(job.managed_adapter) .. ":expected=" ..
+				tostring(job.expected and job.expected.name) .. ":drop=" ..
+				tostring(job.drop_name) .. ":target=" .. tostring(job.target and core.pos_to_string(job.target)) ..
 				":harvest=" .. tostring(job.harvest_phase) .. ":guid=" .. tostring(job.source_guid) ..
 				":plant=" .. tostring(job.plant_phase) .. ":resident=" .. tostring(job.resident)
 		end

@@ -162,10 +162,22 @@ local function survey(village, origin, actor, cursor)
 end
 
 local scans = {}
+local last_plan_diagnostic = {}
+local function plan_diagnostic(village, reason)
+	local now = core.get_us_time() / 1000000
+	if now < (last_plan_diagnostic[village.id] or 0) then return end
+	last_plan_diagnostic[village.id] = now + 30
+	local plan = village.quarry_descent
+	core.log("action", "[fm_villagers] event=quarry_descent_wait village=" ..
+		tostring(village.id) .. " reason=" .. tostring(reason) ..
+		" plan=" .. tostring(plan and core.pos_to_string(plan.entry)) ..
+		" steps=" .. tostring(plan and plan.steps))
+end
+
 local function start(village)
 	local actor = village.setup_actor or ""
 	local origin = api.find_standing(village.meeting, actor, 2)
-	if not origin then return end
+	if not origin then plan_diagnostic(village, "no reachable meeting stance"); return end
 	local cursor = scans[village.id] or 0
 	for _ = 1, 32 do
 		local plan = survey(village, origin, actor, cursor)
@@ -188,20 +200,19 @@ local function start(village)
 					village.id .. " entry=" .. core.pos_to_string(entry) .. " steps=" .. plan.steps)
 				return current
 			end
-			return
+		return
 		end
+	plan_diagnostic(village, "bounded survey found no safe descent")
 	end
 end
 
 function api.plan_quarry_descent(village)
-	for _, job in ipairs(village.jobs) do
-		if job.area_id == AREA or (job.kind == "gather" and job.drop_name == "default:cobble") then
-			return job.id
-		end
-	end
 	local plan = village.quarry_descent
 	if plan then
 		local valid, work = current_work(village, plan)
+		-- A changed node can invalidate the next cut while leaving the route
+		-- useful. Re-survey from the meeting point before discarding the descent;
+		-- the bounded survey may find a neighboring safe entry.
 		if not valid or not work or api.is_gather_site_avoided(village.id, work) then
 			village.quarry_descent = nil
 			if not api._save(village) then return end
@@ -214,10 +225,26 @@ function api.plan_quarry_descent(village)
 		plan = village.quarry_descent
 	end
 	local valid, work, stand, name = current_work(village, plan)
-	if not valid or not work or not api.line_to_node_clear(stand, work) or
-			api.is_gather_site_avoided(village.id, work) then return end
+	if not valid or not work then
+		plan_diagnostic(village, "replanned descent has no safe next cut")
+		village.quarry_descent = nil
+		api._save(village)
+		return
+	end
+	if not api.line_to_node_clear(stand, work) or api.is_gather_site_avoided(village.id, work) then
+		plan_diagnostic(village, "current stair cut invalid or avoided")
+		return
+	end
+	for _, job in ipairs(village.jobs) do
+		if job.area_id == AREA and job.kind == "gather" and
+				api._position(job.work_pos) and api.near(job.work_pos, work, 0.01) then
+			return job.id
+		end
+	end
 	local drop = name == "default:stone" and "default:cobble" or
 		(api.gallery_ore_drops or {})[name] or name
-	return api.queue_gather(village.id, AREA, work, stand, name, true, drop,
+	local job, err = api.queue_gather(village.id, AREA, work, stand, name, true, drop,
 		{adapter="quarry_descent", role="miner", priority=90})
+	if not job then plan_diagnostic(village, "cut queue failed: " .. tostring(err)) end
+	return job
 end

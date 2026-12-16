@@ -3,6 +3,7 @@ return function(deps)
 local MOB_ANCHOR_POSITION_LIMIT = deps.MOB_ANCHOR_POSITION_LIMIT
 local POPULATION_RADIUS = deps.POPULATION_RADIUS
 local WILDLIFE_MARKER_RETRY_SECONDS = deps.WILDLIFE_MARKER_RETRY_SECONDS
+local aquatic_habitat_reason = deps.aquatic_habitat_reason
 local bounded_integer_setting = deps.bounded_integer_setting
 local finalize_wildlife_spawn = deps.finalize_wildlife_spawn
 local find_native_mob_at_home = deps.find_native_mob_at_home
@@ -77,6 +78,14 @@ local function spawn_climate_reason(pos, bounds)
 end
 
 local function wildlife_latitude_reason(anchor, species)
+	if species == "freeminer:cliff_goat" then
+		if not finite_climate_value(anchor.latitude) or anchor.latitude < -90 or
+				anchor.latitude > 90 or not finite_climate_value(anchor.longitude) or
+				anchor.longitude < -180 or anchor.longitude > 180 then
+			return "geographic_coordinates_unavailable"
+		end
+		return nil
+	end
 	if species ~= "freeminer:snow_hare" and species ~= "freeminer:dune_hare" and
 			species ~= "freeminer:desert_fox" then
 		return nil
@@ -116,8 +125,10 @@ local pasture_spawn_offsets = {
 	{x=2,z=2}, {x=-2,z=2}, {x=2,z=-2}, {x=-2,z=-2},
 }
 
+local cliff_habitat_reason
+
 local function pasture_spawn_candidate(anchor, species, climate)
-	local site_reason, saw_site, saw_pasture, climate_reason
+	local site_reason, saw_site, saw_pasture, climate_reason, habitat_reason
 	local candidates = {}
 	local p = anchor.pos
 	for _, offset in ipairs(pasture_spawn_offsets) do
@@ -128,11 +139,15 @@ local function pasture_spawn_candidate(anchor, species, climate)
 			saw_site = true
 			if is_pasture_floor(candidate) then
 				saw_pasture = true
-				local climate_rejection = spawn_climate_reason(candidate, climate)
-				if not climate_rejection then
+				local admission_reason = species == "freeminer:cliff_goat" and
+					cliff_habitat_reason(candidate) or nil
+				local climate_rejection = not admission_reason and
+					spawn_climate_reason(candidate, climate) or nil
+				if not admission_reason and not climate_rejection then
 					candidates[#candidates + 1] = candidate
 				else
-					climate_reason = climate_rejection
+					habitat_reason = admission_reason or habitat_reason
+					climate_reason = climate_rejection or climate_reason
 				end
 			end
 		else
@@ -144,8 +159,53 @@ local function pasture_spawn_candidate(anchor, species, climate)
 		site_reason = site_reason,
 		saw_site = saw_site,
 		saw_pasture = saw_pasture,
+		habitat_reason = habitat_reason,
 		climate_reason = climate_reason,
 	}
+end
+
+local exposed_cliff_offsets = {
+	{x=-1,z=0}, {x=1,z=0}, {x=0,z=-1}, {x=0,z=1},
+	{x=-1,z=-1}, {x=-1,z=1}, {x=1,z=-1}, {x=1,z=1},
+}
+
+local function natural_cliff_rock(name)
+	return core.get_item_group(name, "mob_natural_stone") > 0 or
+		core.get_item_group(name, "stone") > 0 or name == "default:stone" or
+		name == "default:desert_stone" or name == "default:sandstone" or
+		name == "default:desert_sandstone" or name == "default:silver_sandstone" or
+		(type(name) == "string" and name:match("^default:stone_with_") ~= nil)
+end
+
+cliff_habitat_reason = function(pos)
+	local minimum = bounded_integer_setting(
+		"fm_earth_mob_cliff_goat_min_elevation", 47, -128, 100000)
+	if pos.y < minimum then return "below_cliff_goat_minimum_elevation" end
+	if type(core.native_mob_spawn_surface_slope) ~= "function" then
+		return "cliff_slope_probe_unavailable"
+	end
+	local slope_ok, suitable = pcall(core.native_mob_spawn_surface_slope, pos, 1, 3)
+	if not slope_ok or type(suitable) ~= "boolean" then
+		return "cliff_slope_probe_unavailable"
+	end
+	if not suitable then return "unsuitable_cliff_surface_slope" end
+	local unloaded = false
+	for _, offset in ipairs(exposed_cliff_offsets) do
+		for dy = -1, 1 do
+			local rock_pos = {x=pos.x+offset.x, y=pos.y+dy, z=pos.z+offset.z}
+			local node = core.get_node_or_nil(rock_pos)
+			local definition = node and core.registered_nodes[node.name]
+			if not node or node.name == "ignore" or not definition then
+				unloaded = true
+			elseif definition.walkable and (definition.liquidtype or "none") == "none" and
+					(definition.damage_per_second or 0) <= 0 and
+					natural_cliff_rock(node.name) and
+					not core.is_protected(rock_pos, "") then
+				return nil
+			end
+		end
+	end
+	return unloaded and "cliff_rock_unloaded" or "no_exposed_cliff_rock"
 end
 
 local function spawn_pasture_species(entry, species)
@@ -314,8 +374,47 @@ local function active_local_wildlife_count(center, species)
 	return count
 end
 
+local function shore_habitat_reason(pos, species)
+	local floor_pos = {x=pos.x, y=pos.y-1, z=pos.z}
+	local floor = core.get_node_or_nil(floor_pos)
+	local floor_def = floor and core.registered_nodes[floor.name]
+	if not floor or floor.name == "ignore" or not floor_def then
+		return "shore_floor_unloaded"
+	end
+	if species == "freeminer:reed_bird" then
+		if core.get_item_group(floor.name, "soil") <= 0 then
+			return "unsuitable_reed_shore_soil"
+		end
+	elseif species == "freeminer:gull" then
+		if floor.name ~= "default:gravel" and floor.name ~= "default:sand" and
+				core.get_item_group(floor.name, "sand") <= 0 then
+			return "unsuitable_gull_shore_substrate"
+		end
+	else
+		return "shore_species_mismatch"
+	end
+	if type(core.native_mob_spawn_geometry) ~= "function" then
+		return "shore_water_probe_unavailable"
+	end
+	local ok, water = pcall(core.native_mob_spawn_geometry,
+		pos, floor_pos, true, false, 0, 0)
+	if not ok or type(water) ~= "boolean" then return "shore_water_probe_unavailable" end
+	if not water then return "no_adjacent_shore_water" end
+	return nil
+end
+
 local function spawn_anchor_wildlife(entry, species)
 	local anchor, key = entry.anchor, entry.key
+	local aquatic = (species == "freeminer:reed_fish" and anchor.kind == 8) or
+		(species == "freeminer:clownfish" and anchor.kind == 9)
+	if (species == "freeminer:reed_fish" or species == "freeminer:clownfish") then
+		if not aquatic then return false end
+		if type(aquatic_habitat_reason) ~= "function" then return false end
+	end
+	if (species == "freeminer:reed_bird" and anchor.kind ~= 8) or
+			(species == "freeminer:gull" and anchor.kind ~= 9) then
+		return false
+	end
 	local climate = spawn_climate_bounds(species)
 	if not climate then return false end
 	-- Keep street wildlife inside the nearby object activation band so an
@@ -370,6 +469,15 @@ local function spawn_anchor_wildlife(entry, species)
 	end
 	local spawn_positions = {
 	anchor.pos}
+	if aquatic then
+		spawn_positions = {}
+		for _, offset in ipairs(pasture_spawn_offsets) do
+			for dy = 0, -2, -1 do
+				spawn_positions[#spawn_positions + 1] = {x=anchor.pos.x+offset.x,
+					y=anchor.pos.y+dy, z=anchor.pos.z+offset.z}
+			end
+		end
+	end
 	if species == "freeminer:rat" then
 		spawn_positions = {
 			{x=anchor.pos.x+2,y=anchor.pos.y,z=anchor.pos.z},
@@ -380,9 +488,17 @@ local function spawn_anchor_wildlife(entry, species)
 	end
 	local valid_positions = {}
 	for _, candidate in ipairs(spawn_positions) do
-		local valid = freeminer_earth_mobs.check_site(
-			{pos=candidate}, "", species, candidate)
-		if valid and not spawn_climate_reason(candidate, climate) then
+		local habitat_rejection
+		local valid = true
+		if aquatic then
+			habitat_rejection = aquatic_habitat_reason(species, candidate)
+		else
+			valid = freeminer_earth_mobs.check_site(
+				{pos=candidate}, "", species, candidate)
+			habitat_rejection = (species == "freeminer:reed_bird" or
+				species == "freeminer:gull") and shore_habitat_reason(candidate, species) or nil
+		end
+		if valid and not habitat_rejection and not spawn_climate_reason(candidate, climate) then
 			valid_positions[#valid_positions + 1] = candidate
 		end
 	end
@@ -425,6 +541,8 @@ return {
 	spawn_climate_bounds = spawn_climate_bounds,
 	spawn_climate_reason = spawn_climate_reason,
 	wildlife_latitude_reason = wildlife_latitude_reason,
+	cliff_habitat_reason = cliff_habitat_reason,
+	shore_habitat_reason = shore_habitat_reason,
 	is_pasture_floor = is_pasture_floor,
 	pasture_spawn_candidate = pasture_spawn_candidate,
 	spawn_pasture_species = spawn_pasture_species,

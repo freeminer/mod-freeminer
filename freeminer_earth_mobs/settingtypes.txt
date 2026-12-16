@@ -1,10 +1,10 @@
 # Spawn mapped outdoor Earth pedestrians when nearby street anchors are loaded.
 fm_earth_mob_citizens (Earth street citizens) bool true
 
-# Maximum active freeminer:npc pedestrians near the selected player.
+# Hard cap on active pedestrians; route density and schedules can use a lower local target.
 fm_earth_mob_max_pedestrians (Earth street citizen cap) int 12 0 64
 
-# Enable mapped rabbit, regional hare, cat, rat, and park-bird wildlife.
+# Enable mapped rabbit, regional hare, cat, rat, park-bird, and cliff-goat wildlife.
 fm_earth_mob_wildlife (Earth mapped wildlife) bool true
 
 # Spawn city birds from mapped public park approaches.
@@ -12,6 +12,18 @@ fm_earth_mob_birds (Earth park birds) bool true
 
 # Maximum active native birds near the selected player.
 fm_earth_mob_max_birds (Earth park bird cap) int 6 0 32
+
+# Spawn reed birds at mapped freshwater shores and gulls at mapped sand or gravel coasts.
+fm_earth_mob_reed_birds (Earth wetland reed birds) bool true
+fm_earth_mob_max_reed_birds (Earth reed bird cap) int 4 0 16
+fm_earth_mob_gulls (Earth coastal gulls) bool true
+fm_earth_mob_max_gulls (Earth gull cap) int 3 0 16
+
+# Spawn depth-checked fish underwater at mapped freshwater and coastal anchors.
+fm_earth_mob_reed_fish (Earth wetland fish) bool true
+fm_earth_mob_max_reed_fish (Earth reed fish cap) int 3 0 16
+fm_earth_mob_clownfish (Earth coastal clownfish) bool true
+fm_earth_mob_max_clownfish (Earth clownfish cap) int 2 0 16
 
 # Spawn low-density cats from nearby mapped street anchors.
 fm_earth_mob_cats (Earth street cats) bool true
@@ -43,6 +55,11 @@ fm_earth_mob_dune_hare_max_abs_latitude (Dune hare maximum absolute latitude) in
 fm_earth_mob_desert_foxes (Earth regional desert foxes) bool true
 fm_earth_mob_max_desert_foxes (Earth desert fox cap) int 1 0 8
 fm_earth_mob_desert_fox_max_abs_latitude (Desert fox maximum absolute latitude) int 30 0 90
+
+# Spawn cliff goats only at mapped highland pasture with suitable slope and exposed natural rock.
+fm_earth_mob_cliff_goats (Earth highland cliff goats) bool true
+fm_earth_mob_max_cliff_goats (Earth cliff goat cap) int 2 0 16
+fm_earth_mob_cliff_goat_min_elevation (Cliff goat minimum standing elevation) int 47 -128 100000
 
 # Spawn mapped sheep from checked meadow and pasture anchors.
 fm_earth_mob_sheep (Earth pasture sheep) bool true

@@ -201,7 +201,8 @@ local function step_worker(worker)
 		if until_time or resident_until then return false, "retry delay" end
 		if not job_handlers[job.kind] then return false, "no job handler" end
 		if not build_material_available then return false, "build material unavailable" end
-		if api.can_worker_gather and not api.can_worker_gather(job, worker.object) then
+		if api.can_worker_gather and not api.can_worker_gather(job, worker.object,
+				worker.village, worker.resident) then
 			return false, "worker tool cannot dig target"
 		end
 		return true

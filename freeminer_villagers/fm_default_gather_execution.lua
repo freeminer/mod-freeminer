@@ -161,12 +161,12 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 		return true
 	end
 
-	function api.can_worker_gather(job, object)
-		local choice = api.worker_dig_tool(job, object)
+	function api.can_worker_gather(job, object, village_id, resident_id)
+		local choice = api.worker_dig_tool(job, object, village_id, resident_id)
 		if choice.available then return true,choice.time end
 		local entity=object and object:get_luaentity()
-		local village_id=entity and entity.village_id
-		local resident_id=entity and entity.resident_id
+		village_id=village_id or entity and entity.village_id
+		resident_id=resident_id or entity and entity.resident_id
 		local village=village_id and api._load(village_id)
 		local resident=village and village.residents and village.residents[resident_id]
 		if not village or not resident or
@@ -233,6 +233,10 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 		local source = sources and sources[job.source_guid]
 		local source_pos = source and source.get_pos and source:get_pos()
 		if not source_pos then return false end
+		local exact_harvest_drop = job.harvest_phase == "harvested" and
+			job.source_guid ~= nil and job.source_guid ~= ""
+		local allow_tree_obstruction = area.kind == "wood" and exact_harvest_drop and
+			job.expected and core.get_item_group(job.expected.name, "tree") > 0
 		local minimum_standing_y = math.floor(origin.y)
 		local quarry_descent = api.quarry_descent_area_id and
 			job.area_id == api.quarry_descent_area_id
@@ -258,20 +262,37 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 				local body_pos = {x=pos.x,y=pos.y+standing_offset,z=pos.z}
 				return safe_height and stable_wood_approach and
 					api.inside_village(village,pos) and
-					api.near(body_pos,source_pos,1.49) and
+					api.near(body_pos,source_pos,exact_harvest_drop and 2.24 or 1.49) and
 					not core.is_protected(pos,job.actor) and not core.is_protected(pos,"") and
-					api.gather_pickup_visible and api.gather_pickup_visible(body_pos,source_pos)
+				api.gather_pickup_visible and api.gather_pickup_visible(body_pos,source_pos,
+					allow_tree_obstruction)
 			end,nil,1,1,3)
 		local current_target = travel.job.target
 		local unchanged = target and current_target and target.x == current_target.x and
 			target.y == current_target.y and target.z == current_target.z
 		local retargeted = target and
 			api.retarget_work(object,target,travel.village,travel.resident,0.65) or false
+		local recovery_worker_found = false
+		for _, worker in ipairs(api._active_workers or {}) do
+			if worker.village == travel.village and worker.resident == travel.resident then
+				recovery_worker_found = true
+				if retargeted then
+					worker.unreachable_drop_job = nil
+					worker.unreachable_drop_since = nil
+				elseif not worker.unreachable_drop_job or
+						worker.unreachable_drop_job ~= job.id then
+					worker.unreachable_drop_job = job.id
+					worker.unreachable_drop_since = core.get_us_time() / 1000000
+				end
+				break
+			end
+		end
 		core.log("action", "[fm_villagers] event=gather_drop_recovery village=" ..
 			tostring(travel.village) .. " resident=" .. tostring(travel.resident) ..
 			" job=" .. tostring(job.id) .. " source=" .. core.pos_to_string(source_pos) ..
 			" result=" .. (retargeted and "approach_found" or unchanged and
-				"approach_unchanged" or "no_reachable_approach"))
+				"approach_unchanged" or "no_reachable_approach") ..
+			" recovery_worker=" .. tostring(recovery_worker_found))
 		return retargeted
 	end
 
@@ -391,9 +412,20 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 				return "done"
 			end
 			local source_pos=source.get_pos and source:get_pos()
-			if source_pos and (not api.near(object:get_pos(),source_pos,1.49) or
-					not api.gather_pickup_visible or
-					not api.gather_pickup_visible(object:get_pos(),source_pos)) then
+			local village = api._load(village_id)
+			local area = village and api.area_for(village, current_job.area_id)
+			local exact_harvest_drop = current_job.harvest_phase == "harvested" and
+				current_job.source_guid ~= nil and current_job.source_guid ~= ""
+			local allow_tree_obstruction = area and area.kind == "wood" and
+				exact_harvest_drop and current_job.expected and
+				core.get_item_group(current_job.expected.name, "tree") > 0
+			local pickup_distance = exact_harvest_drop and 2.24 or 1.49
+			local worker_pos = object:get_pos()
+			local in_pickup_range = source_pos and
+				api.near(worker_pos, source_pos, pickup_distance)
+			local pickup_visible = source_pos and api.gather_pickup_visible and
+				api.gather_pickup_visible(worker_pos, source_pos, allow_tree_obstruction)
+			if source_pos and (not in_pickup_range or not pickup_visible) then
 				local now = core.get_us_time() / 1000000
 				local attempt = pickup_retry_state[object]
 				if not attempt or attempt.token ~= lease.token then
@@ -411,6 +443,11 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 					if failures == nil then return "wait" end
 					return "retry"
 				end
+				core.log("action", "[fm_villagers] event=gather_pickup_repath village=" ..
+					tostring(village_id) .. " resident=" .. tostring(resident_id) ..
+					" job=" .. tostring(current_job.id) .. " in_range=" ..
+					tostring(in_pickup_range) .. " visible=" .. tostring(pickup_visible) ..
+					" distance=" .. string.format("%.2f", vector.distance(worker_pos, source_pos)))
 				return "wait"
 			end
 			local ok = api.pickup_dropped_item(village_id, resident_id, lease.job_id, lease.token,

@@ -21,6 +21,9 @@ local storage = {get_string=function(_, k) return saved[k] or "" end,
 	set_string=function(_, k, v) saved[k]=v end,
 	to_table=function() return {fields={["village:saved"]="record"}} end}
 core = {
+	get_modpath=function() return "mods/freeminer/freeminer_villagers" end,
+	get_us_time=function() return 0 end,
+	get_item_group=function() return 0 end,
 	get_mod_storage=function() return storage end,
 	get_node_or_nil=function(p)
 		return nodes[key(p)] or {name=p.y <= 0 and "default:dirt_with_grass" or "air"}
@@ -233,6 +236,12 @@ local quarry= freeminer_villagers.find_auto_quarry(pos(8000,1,0),"alice")
 assert(quarry)
 assert(quarry.min.x==8008 and quarry.max.x==8012 and quarry.entrance and
 	quarry_routes>=2,"quarry did not continue to reachable stone")
+local expanded_quarry=freeminer_villagers.find_auto_quarry(pos(8000,1,0),"alice",{
+	{id="quarry",kind="stone",min=pos(8000,-2,-2),max=pos(8004,2,2)},
+})
+assert(expanded_quarry and expanded_quarry.id=="quarry_8010_1_0" and
+	expanded_quarry.min.x==8008 and expanded_quarry.max.x==8012,
+	"quarry expansion did not skip an overlapping registered seam")
 local saved_quarry_routes=core.native_mob_has_ground_path
 for y=1,3 do nodes[key(pos(4998,y,1))] = {name="default:tree"} end
 for y=1,3 do nodes[key(pos(4998,y,2))] = {name="default:jungletree"} end

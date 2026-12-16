@@ -138,6 +138,17 @@ local function stable_mining_support(node)
 			core.get_item_group(node.name, "lava") <= 0
 end
 
+local function approved_stone_standing(village, area, work, standing)
+	if api.in_approved_area(village, standing, area.id) then return true end
+	-- A quarry area often ends at the surface stone. Let a miner stand on that
+	-- top face one node above the registered area, while keeping the mined node
+	-- and the horizontal stance coordinates inside the approved quarry.
+	return area.kind == "stone" and work.y == area.max.y and
+		standing.y == area.max.y + 1 and standing.x == work.x and
+		standing.z == work.z and work.x >= area.min.x and work.x <= area.max.x and
+		work.z >= area.min.z and work.z <= area.max.z
+end
+
 local started = setmetatable({}, {__mode = "k"})
 local survey_state = {}
 local pending_gather_rankings = {}
@@ -377,6 +388,8 @@ function api.plan_default_gather(village_id)
 	state.cursor = survey.next_cursor or 0
 	if not survey.next_cursor then state.area = state.area % #areas + 1 end
 	local options = {}
+	local stone_surface_reject
+	local stone_match_debug = {}
 	for _, match in ipairs(survey.matches) do
 		local pos = match.pos
 		local above = core.get_node_or_nil({x=pos.x,y=pos.y+1,z=pos.z})
@@ -388,6 +401,16 @@ function api.plan_default_gather(village_id)
 			(match.name == "default:stone" or is_ore) and
 			below and below.name == "air" and
 			stable_mining_support(vertical_floor)
+		if area.kind == "stone" and #stone_match_debug < 4 and
+				(match.name == "default:stone" or is_ore) then
+			stone_match_debug[#stone_match_debug + 1] = core.pos_to_string(pos) ..
+				":" .. match.name .. " above=" .. tostring(above and above.name) ..
+				" below=" .. tostring(below and below.name) .. " floor=" ..
+				tostring(vertical_floor and vertical_floor.name) .. " vertical=" ..
+				tostring(vertical_candidate) .. " avoided=" ..
+				tostring(api.is_gather_site_avoided(village_id, pos)) .. " approved=" ..
+				tostring(api.in_approved_area(village, pos, area.id))
+		end
 			local wild_drop = area.kind == "wild_food" and
 				(wild_food_drops[match.name] or wild_resource_drops[match.name])
 		local suitable = above and above.name ~= "ignore" and below and below.name ~= "ignore" and
@@ -400,6 +423,33 @@ function api.plan_default_gather(village_id)
 				core.registered_nodes[match.name].on_dig ~= nil))
 		if not api.is_gather_site_avoided(village_id, pos) and suitable and
 				not core.is_protected(pos, "") then
+			-- A surface stone block is a valid floor as well as a harvest
+			-- target. On a flat quarry its horizontal neighbors are usually
+			-- solid, so only considering same-height side positions rejects
+			-- every reachable block even though the miner can stand on top.
+			if area.kind == "stone" and above and above.name == "air" and
+					stable_mining_support({name=match.name}) then
+				local standing = {x=pos.x,y=pos.y+1,z=pos.z}
+				local head = core.get_node_or_nil(
+					{x=standing.x,y=standing.y+1,z=standing.z})
+				local floor = core.get_node_or_nil(pos)
+				local floor_ok = floor and stable_mining_support(floor)
+				local area_ok = approved_stone_standing(village, area, pos, standing)
+				local protection_ok = not core.is_protected(standing, area.actor)
+				if head and head.name == "air" and floor_ok and area_ok and protection_ok then
+					local drop = match.name == "default:stone" and
+						"default:cobble" or ore_drops[match.name]
+					options[#options + 1] = {work={x=pos.x,y=pos.y,z=pos.z},
+						standing=standing,name=match.name,drop=drop,
+						demand=wanted[match.name] or wanted[drop] or 0}
+				else
+					stone_surface_reject = stone_surface_reject or
+						core.pos_to_string(pos) .. " head=" .. tostring(head and head.name) ..
+						" floor=" .. tostring(floor and floor.name) ..
+						" support=" .. tostring(floor_ok) .. " area=" .. tostring(area_ok) ..
+						" protected=" .. tostring(not protection_ok)
+				end
+			end
 			for _, offset in ipairs({{1,0}, {-1,0}, {0,1}, {0,-1}}) do
 				local standing = {x=pos.x+offset[1], y=pos.y, z=pos.z+offset[2]}
 				local standing_node = core.get_node_or_nil(standing)
@@ -469,7 +519,12 @@ function api.plan_default_gather(village_id)
 				api.try_auto_gallery_mining(village_id, area, survey.matches, wanted) then
 			return nil, "automatic gallery mining plan started"
 		end
-		return nil, "no suitable worksite in survey"
+		return nil, "no suitable worksite in survey (area=" .. tostring(area.id) ..
+			" matches=" .. tostring(#survey.matches) ..
+			" examined=" .. tostring(survey.examined) ..
+			" next_cursor=" .. tostring(survey.next_cursor) ..
+			" stone_surface=" .. tostring(stone_surface_reject) .. " stone_matches=" ..
+			table.concat(stone_match_debug, ";") .. ")"
 	end
 	local workers = {}
 	for _, worker in ipairs(api._active_workers or {}) do
@@ -511,6 +566,7 @@ function api.plan_default_gather(village_id)
 	local function commit_ranked(indices)
 		local current_village = api.get(village_id)
 		if not current_village or type(indices) ~= "table" then return nil end
+		local reachable_checks = 0
 		if current_village.quarry_gallery then return nil end
 		local current_area
 		for _, candidate_area in ipairs(current_village.resource_areas or {}) do
@@ -571,8 +627,8 @@ function api.plan_default_gather(village_id)
 				local clear_standing = standing and standing.name == "air" and
 						standing_head and standing_head.name == "air" and
 						stable_mining_support(standing_floor) and
-						api.in_approved_area(current_village, option.standing,
-								current_area.id)
+						approved_stone_standing(current_village, current_area,
+							option.work, option.standing)
 				local is_ore = current_area.kind == "stone" and
 						ore_drops[option.name] ~= nil
 				local is_side_stone = current_area.kind == "stone" and
@@ -605,15 +661,57 @@ function api.plan_default_gather(village_id)
 							api.in_approved_area(current_village, option.standing,
 								current_area.id)))
 				if suitable and exposed and standing and standing.name ~= "ignore" then
-					local id = api.queue_gather(village_id, current_area.id,
-							option.work, option.standing, option.name, true, option.drop)
-					if id then
-						connect_gather_prerequisites(village_id, current_area.actor,
-							option.drop, id)
-						return id
+					-- The async ranking is an estimate based on a terrain snapshot.
+					-- Recheck the selected mining stance against the live pathfinder;
+					-- a one-node trench can otherwise be ranked as reachable and keep
+					-- residents retrying an impossible job forever.
+					local reachable_standing
+					if api.find_reachable_standing and reachable_checks < 8 then
+						reachable_checks = reachable_checks + 1
+						local origins = {}
+						for _, worker in ipairs(api._active_workers or {}) do
+							if worker.village == village_id and worker.object and
+									worker.object.get_pos then
+								local worker_pos = worker.object:get_pos()
+								if worker_pos then origins[#origins + 1] = worker_pos end
+							end
+						end
+						if #origins == 0 and current_village.meeting then
+							origins[1] = current_village.meeting
+						end
+						table.sort(origins, function(a, b)
+							local adx, ady, adz = a.x - option.work.x,
+								a.y - option.work.y, a.z - option.work.z
+							local bdx, bdy, bdz = b.x - option.work.x,
+								b.y - option.work.y, b.z - option.work.z
+							return adx * adx + ady * ady + adz * adz <
+								bdx * bdx + bdy * bdy + bdz * bdz
+						end)
+					while #origins > 3 do table.remove(origins) end
+						for _, origin in ipairs(origins) do
+							local candidate = api.find_reachable_standing(origin,
+								option.work, current_area.actor, 1, nil, function(pos)
+								local site = api.inspect_resource_site(village_id,
+									current_area.id, option.work, pos,
+									{name=option.name})
+								return site ~= nil and site.actor == current_area.actor
+							end, 1, 1, 4)
+							if candidate then reachable_standing = candidate; break end
+						end
+					elseif not api.find_reachable_standing then
+						reachable_standing = option.standing
 					end
-				end
+					if reachable_standing then
+						local id = api.queue_gather(village_id, current_area.id,
+								option.work, reachable_standing, option.name, true, option.drop)
+						if id then
+							connect_gather_prerequisites(village_id, current_area.actor,
+								option.drop, id)
+							return id
+						end
+					end
 			end
+		end
 		end
 		return nil
 	end

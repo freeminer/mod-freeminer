@@ -8,6 +8,11 @@ function api.recover_embedded_resident(worker)
 	local center = {x=math.floor(pos.x+0.5), y=math.floor(pos.y+0.5),
 		z=math.floor(pos.z+0.5)}
 	local now = core.get_us_time() / 1000000
+	if worker.unreachable_drop_job and (not worker.travel or not worker.travel.job or
+			worker.unreachable_drop_job ~= worker.travel.job.id) then
+		worker.unreachable_drop_job = nil
+		worker.unreachable_drop_since = nil
+	end
 	local recovery_targets = worker.recovery_targets or {}
 	worker.recovery_targets = recovery_targets
 	local origin = worker.recovery_origin
@@ -66,7 +71,7 @@ function api.recover_embedded_resident(worker)
 	-- Collision positions at a node boundary can be a few ulps below the
 	-- exact surface. Without tolerance, flat ground is mistaken for a pit.
 	local foot_y = math.floor(pos.y + box[2] + 0.5 + 0.001)
-	local last_failure, task, trapped = nil, nil, false
+	local last_failure, task, trapped, failed_drop_waiting = nil, nil, false, false
 	local function trapped_in_one_node_hole()
 		local current_floor_pos = {x=center.x,y=foot_y-1,z=center.z}
 		local current_floor = api.is_safe_node_position(current_floor_pos) and
@@ -107,12 +112,25 @@ function api.recover_embedded_resident(worker)
 		end
 		task = core.get_native_mob_task_status and core.get_native_mob_task_status(object)
 		trapped = trapped_in_one_node_hole()
+		failed_drop_waiting = worker.travel and
+			worker.unreachable_drop_job == worker.travel.job.id and
+			type(worker.unreachable_drop_since) == "number" and
+			now - worker.unreachable_drop_since >= 15 and task == "arrived"
+		if failed_drop_waiting and now >= (worker.failed_drop_recovery_log_at or 0) then
+			worker.failed_drop_recovery_log_at = now + 30
+			core.log("action", "[fm_villagers] event=failed_drop_trap_detected village=" ..
+				tostring(worker.village) .. " resident=" .. tostring(worker.resident) ..
+				" job=" .. tostring(worker.unreachable_drop_job) ..
+				" position=" .. tostring(pos.x) .. "," .. tostring(pos.y) .. "," ..
+				tostring(pos.z))
+		end
 		-- last_failure survives completed and cancelled tasks, so it cannot by
 		-- itself prove that an idle resident is stuck. Require an active native
-		-- movement owned by this worker, or direct collision/trap evidence.
+		-- movement owned by this worker, direct collision/trap evidence, or a
+		-- harvested drop that has no reachable pickup approach.
 		local movement_task = worker.travel ~= nil and task ~= nil and task ~= "arrived"
-		local evidence = trapped or movement_task
-		if (task == "arrived" and not trapped) or not evidence then
+		local evidence = trapped or movement_task or failed_drop_waiting
+		if (task == "arrived" and not trapped and not failed_drop_waiting) or not evidence then
 			worker.stranded_since, worker.stranded_pos = nil, nil
 			return false
 		end
@@ -120,12 +138,13 @@ function api.recover_embedded_resident(worker)
 		if not previous or (pos.x-previous.x)^2+(pos.y-previous.y)^2+(pos.z-previous.z)^2 > 0.04 then
 			worker.stranded_since = now
 			worker.stranded_pos = {x=pos.x,y=pos.y,z=pos.z}
-			if not trapped then return false end
+			if not trapped and not failed_drop_waiting then return false end
 		end
 		-- A closed one-node pit is already conclusive evidence that native
 		-- jumping cannot escape. Recover immediately instead of waiting for
 		-- the generic stalled-travel timeout below.
-		if not trapped and now-(worker.stranded_since or now) < 15 then return false end
+		if not trapped and not failed_drop_waiting and
+				now-(worker.stranded_since or now) < 15 then return false end
 	end
 	local function candidate(feet, allow_water)
 		local floor = {x=feet.x,y=feet.y-1,z=feet.z}
@@ -176,7 +195,7 @@ function api.recover_embedded_resident(worker)
 					for _, dy in ipairs({0,1,-1}) do
 						local target = candidate({x=center.x+x,y=foot_y+dy,z=center.z+z},allow_water)
 						if target then
-							if trapped then
+							if trapped or failed_drop_waiting then
 								worker.last_recovery_hole = {x=center.x,y=foot_y,z=center.z}
 							end
 							-- A stranded worker's old destination can lead straight back
@@ -192,8 +211,10 @@ function api.recover_embedded_resident(worker)
 								{x=target.x,y=target.y,z=target.z,at=now}
 							while #recovery_targets > 16 do table.remove(recovery_targets,1) end
 							worker.stranded_since, worker.stranded_pos = nil, nil
-					worker.last_recovery_reason = embedded and "embedded" or
-						trapped and "one_node_hole" or "stuck_position"
+							worker.unreachable_drop_job = nil
+							worker.unreachable_drop_since = nil
+							worker.last_recovery_reason = embedded and "embedded" or
+								(trapped or failed_drop_waiting) and "one_node_hole" or "stuck_position"
 							core.log("action", "[fm_villagers] event=resident_recovered village=" ..
 								worker.village .. " resident=" .. worker.resident ..
 						" reason=" .. worker.last_recovery_reason ..

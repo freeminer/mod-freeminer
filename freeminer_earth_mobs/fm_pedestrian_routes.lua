@@ -23,6 +23,10 @@ local nearby_street_anchors = deps.nearby_street_anchors
 local next_workplace_leg = deps.next_workplace_leg
 local remember_failed_workplace_leg = deps.remember_failed_workplace_leg
 local remember_failed_home_leg = deps.remember_failed_home_leg
+local venue_routes = deps.venue_routes
+local assign_venue_leg = venue_routes.assign
+local remember_failed_venue_leg = venue_routes.remember_failed
+local expire_failed_venue_legs = venue_routes.expire_failed
 local resident_friend = deps.resident_friend
 local route_actors = deps.route_actors
 local route_component_for = deps.route_component_for
@@ -39,11 +43,11 @@ local function update_sleep_visibility(object, route, schedule, rain_shelter, st
 		player_positions)
 	local should_hide = false
 	local rest_pos = route.rest_position
-	if core.settings:get_bool("fm_earth_mob_hide_sleeping_residents", true) and
-			schedule == "home" and not rain_shelter and route.resting and rest_pos and
-			status == "arrived" and
-			(pos.x-rest_pos.x)^2 + (pos.y-rest_pos.y)^2 +
-			(pos.z-rest_pos.z)^2 <= 0.25*0.25 then
+	local nighttime_rest = schedule == "home" and not rain_shelter and route.resting and
+		rest_pos and status == "arrived" and
+		(pos.x-rest_pos.x)^2 + (pos.y-rest_pos.y)^2 +
+		(pos.z-rest_pos.z)^2 <= 0.25*0.25
+	if nighttime_rest and core.settings:get_bool("fm_earth_mob_hide_sleeping_residents", true) then
 		local radius = bounded_count_setting("fm_earth_mob_sleep_visibility_radius", 64, 256)
 		local nearby_player = false
 		for _, player_pos in ipairs(player_positions) do
@@ -55,6 +59,11 @@ local function update_sleep_visibility(object, route, schedule, rain_shelter, st
 			end
 		end
 		should_hide = not nearby_player
+	end
+	if route.sleep_pose ~= (nighttime_rest == true) and
+			type(core.set_native_mob_sleep_pose) == "function" then
+		local ok = pcall(core.set_native_mob_sleep_pose, object, nighttime_rest == true)
+		if ok then route.sleep_pose = nighttime_rest == true end
 	end
 	if route.sleep_hidden ~= should_hide then
 		local ok = pcall(object.set_properties, object, {is_visible=not should_hide})
@@ -136,6 +145,7 @@ local function update_pedestrian_routes(dtime)
 			for key, expires in pairs(route.failed_home_legs or {}) do
 				if expires <= route_now then route.failed_home_legs[key] = nil end
 			end
+			expire_failed_venue_legs(route, route_now)
 			local status = core.get_native_mob_task_status(object)
 			local day, timeofday = local_calendar(route.longitude)
 			local weekday_origin = bounded_integer_setting(
@@ -154,6 +164,8 @@ local function update_pedestrian_routes(dtime)
 			local evening_shift = route.work_shift == "evening" and not weekend_day and
 				not rain_shelter and schedule ~= "weekend" and
 				timeofday >= 0.666667 and timeofday < 0.916667
+			local farm_shift = route.workplace_kind == 9 and schedule ~= "home" and
+				not weekend_day and timeofday >= 0.25 and timeofday < 0.75
 			local lunch_open = timeofday >= 0.45 and timeofday < 0.55
 			local weekend_visits_enabled =
 				core.settings:get_bool("fm_earth_mob_weekend_visits", true)
@@ -165,7 +177,7 @@ local function update_pedestrian_routes(dtime)
 			local social_visit = market_shopping_visit or weekend_visit
 			local work_open = core.settings:get_bool("fm_earth_mob_schedule", true) and
 				core.settings:get_bool("fm_earth_mob_workplaces", true) and
-				(evening_shift or market_shift or
+				(evening_shift or market_shift or farm_shift or
 					(schedule == "day" and route.workplace_kind ~= 7 and
 					timeofday >= work_start_time(route, day) and timeofday < 0.666667))
 			local hunger
@@ -314,10 +326,17 @@ local function update_pedestrian_routes(dtime)
 						route.retry = 10
 					end
 				end
-			elseif social_visit and route.weekend_venue_key then
+			if social_visit and route.weekend_venue_key then
 				local dx, dy, dz = pos.x-route.weekend_venue_pos.x,
 					pos.y-route.weekend_venue_pos.y, pos.z-route.weekend_venue_pos.z
-				if status == "blocked" or status == "interrupted" then
+				local distance2 = dx*dx + dy*dy + dz*dz
+				if status == "blocked" then
+					remember_failed_venue_leg(route, route.destination,
+						route_now + 30)
+					core.set_native_mob_task_target(object, nil)
+					route.destination = nil
+					route.weekend_retry = 4
+				elseif status == "interrupted" then
 					core.set_native_mob_task_target(object, nil)
 					change_weekend_seat(route.weekend_venue_key, route.home_key,
 						route.weekend_venue_day or day, false)
@@ -325,12 +344,11 @@ local function update_pedestrian_routes(dtime)
 					route.weekend_venue_opening_hours = nil
 					route.destination = nil
 					route.weekend_retry = 10
-				elseif dx*dx+dy*dy+dz*dz > 1.5*1.5 and
-						route.weekend_retry == 0 and
-						not same_pos(route.destination, route.weekend_venue_pos) then
-					if core.set_native_mob_task_target(object, route.weekend_venue_pos, 1.5) then
-						route.destination = route.weekend_venue_pos
-					else
+				elseif distance2 > 1.5*1.5 and route.weekend_retry == 0 and
+						(status == "arrived" or not route.destination) then
+					if not assign_venue_leg(object, route, route.weekend_venue_pos,
+							pos, route_graph, route_anchors) then
+						core.set_native_mob_task_target(object, nil)
 						change_weekend_seat(route.weekend_venue_key, route.home_key,
 							route.weekend_venue_day or day, false)
 						route.weekend_venue_key, route.weekend_venue_pos = nil, nil
@@ -339,7 +357,7 @@ local function update_pedestrian_routes(dtime)
 						route.weekend_retry = 10
 					end
 				end
-				if dx*dx+dy*dy+dz*dz <= 1.5*1.5 then
+				if distance2 <= 1.5*1.5 then
 					for other_object, other_route in pairs(route_actors) do
 						if other_object ~= object and
 								other_route.weekend_venue_key == route.weekend_venue_key and
@@ -361,36 +379,41 @@ local function update_pedestrian_routes(dtime)
 			if needs_lunch and route.meal_venue_key then
 				local dx, dy, dz = pos.x-route.meal_venue_pos.x, pos.y-route.meal_venue_pos.y,
 					pos.z-route.meal_venue_pos.z
+				local distance2 = dx*dx + dy*dy + dz*dz
 				local home_meal = route.meal_venue_key:match("^home:") ~= nil
-				if status == "blocked" or status == "interrupted" then
-					core.set_native_mob_task_target(object, nil)
-					if home_meal then
+				if home_meal then
+					if (status == "blocked" or status == "interrupted") and
+							route.home_goal_pos then
+						core.set_native_mob_task_target(object, nil)
 						clear_home_leg(route)
-					else
-						change_weekend_seat("lunch:" .. route.meal_venue_key, route.home_key,
-							route.meal_venue_day or day, false)
-						route.meal_venue_key, route.meal_venue_pos = nil, nil
+						route.retry = 4
+					elseif distance2 > 1.5*1.5 and route.retry == 0 and
+							not route.home_goal_pos then
+						if not assign_home_leg(object, route, pos, route_graph,
+								route_anchors, "lunch_home") then
+							route.retry = 4
+						end
 					end
+				elseif status == "blocked" then
+					remember_failed_venue_leg(route, route.destination, route_now + 30)
+					core.set_native_mob_task_target(object, nil)
 					route.destination = nil
 					route.retry = 4
-				elseif dx*dx+dy*dy+dz*dz <= 1.5*1.5 then
-					-- The meal callback records lunch and releases the seat on arrival.
-				elseif route.retry == 0 and not route.home_goal_pos and
-						not same_pos(route.destination, route.meal_venue_pos) then
-					local assigned
-					if home_meal then
-						assigned = assign_home_leg(object, route, pos, route_graph,
-							route_anchors, "lunch_home")
-					elseif core.set_native_mob_task_target(object, route.meal_venue_pos, 1.5) then
-						route.destination = route.meal_venue_pos
-						assigned = true
-					end
-					if not assigned then
-						if not home_meal then
-							change_weekend_seat("lunch:" .. route.meal_venue_key,
-								route.home_key, route.meal_venue_day or day, false)
-							route.meal_venue_key, route.meal_venue_pos = nil, nil
-						end
+				elseif status == "interrupted" then
+					core.set_native_mob_task_target(object, nil)
+					change_weekend_seat("lunch:" .. route.meal_venue_key, route.home_key,
+						route.meal_venue_day or day, false)
+					route.meal_venue_key, route.meal_venue_pos = nil, nil
+					route.destination = nil
+					route.retry = 4
+				elseif distance2 > 1.5*1.5 and route.retry == 0 and
+						(status == "arrived" or not route.destination) then
+					if not assign_venue_leg(object, route, route.meal_venue_pos,
+							pos, route_graph, route_anchors) then
+						core.set_native_mob_task_target(object, nil)
+						change_weekend_seat("lunch:" .. route.meal_venue_key,
+							route.home_key, route.meal_venue_day or day, false)
+						route.meal_venue_key, route.meal_venue_pos = nil, nil
 						route.destination = nil
 						route.retry = 4
 					end

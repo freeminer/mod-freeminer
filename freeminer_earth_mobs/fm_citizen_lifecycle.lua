@@ -152,8 +152,10 @@ end
 
 local wildlife_species = {
 	"freeminer:rat", "freeminer:rabbit", "freeminer:snow_hare",
-	"freeminer:dune_hare", "freeminer:desert_fox", "freeminer:sheep",
-	"freeminer:cow", "freeminer:cat", "freeminer:bird",
+	"freeminer:dune_hare", "freeminer:desert_fox", "freeminer:cliff_goat",
+	"freeminer:sheep", "freeminer:cow", "freeminer:cat", "freeminer:bird",
+	"freeminer:reed_bird", "freeminer:gull", "freeminer:reed_fish",
+	"freeminer:clownfish",
 }
 core.register_on_mods_loaded(function()
 	for _, species in ipairs(wildlife_species) do

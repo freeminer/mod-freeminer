@@ -415,7 +415,7 @@ end
 
 local function citizen_workplace_kind(home_key, home, route_id, component)
 	local saved = tonumber(read_spawn_record("citizen_workplace_kind:" .. home_key))
-	if saved and (saved % 1 ~= 0 or saved < 1 or saved > 7) then saved = nil end
+	if saved and (saved % 1 ~= 0 or saved < 1 or saved > 9) then saved = nil end
 	local hash = 5381
 	for index = 1, #home_key do
 		hash = (hash * 33 + home_key:byte(index)) % 2147483647

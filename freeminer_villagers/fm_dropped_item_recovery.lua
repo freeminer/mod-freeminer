@@ -9,9 +9,14 @@ local same_position = helpers.same_position
 -- Dropped entities may settle partly inside their supporting node's box. Their
 -- own containing surface is not a wall hiding the object: the exact GUID,
 -- item, distance, area, lease and protection checks still apply.
-local function pickup_is_visible(worker_pos, item_pos, item_node)
+local function pickup_is_visible(worker_pos, item_pos, item_node, allow_tree_obstruction)
 	local visible, blocked = core.line_of_sight(worker_pos, item_pos)
 	if visible then return true end
+	local function is_tree(pos)
+		if not allow_tree_obstruction or not pos then return false end
+		local node = core.get_node_or_nil(pos)
+		return node and core.get_item_group(node.name, "tree") > 0
+	end
 	local support = {x=item_node.x,y=item_node.y-1,z=item_node.z}
 	-- The native item object is centered on its stack and can overlap the
 	-- collision box of the soil it rests on. LOS reports that support node as
@@ -23,10 +28,20 @@ local function pickup_is_visible(worker_pos, item_pos, item_node)
 		if def and def.walkable then return true end
 	end
 	if not core.raycast then return false end
+	local saw_tree_obstruction = false
 	for pointed in core.raycast(worker_pos, item_pos, false, false) do
 		if pointed.type == "object" then return false end
 		if pointed.type == "node" then
 			if same_position(pointed.under, item_node) then return true end
+			if is_tree(pointed.under) then
+				-- A harvested log can lodge against the next trunk block. Permit
+				-- that single tree obstruction only for its journaled source drop.
+				if saw_tree_obstruction then return false end
+				saw_tree_obstruction = true
+				allow_tree_obstruction = false
+			else
+				return false
+			end
 			-- A small item can rest just above a soil node while rounding to
 			-- the air cell above it. Only that immediately underlying support
 			-- may obscure the final part of the ray.
@@ -35,18 +50,17 @@ local function pickup_is_visible(worker_pos, item_pos, item_node)
 				local def = node and core.registered_nodes[node.name]
 				return def and def.walkable or false
 			end
-			return false
 		end
 	end
-	return false
+	return saw_tree_obstruction
 end
 
-api.gather_pickup_visible = function(worker_pos, item_pos)
+api.gather_pickup_visible = function(worker_pos, item_pos, allow_tree_obstruction)
 	if not worker_pos or not item_pos then return false end
 	local item_node = {x=math.floor(item_pos.x+0.5), y=math.floor(item_pos.y+0.5),
 		z=math.floor(item_pos.z+0.5)}
 	return api.is_safe_node_position(item_node) and
-		pickup_is_visible(worker_pos,item_pos,item_node) or false
+		pickup_is_visible(worker_pos,item_pos,item_node,allow_tree_obstruction) or false
 end
 
 function api.pickup_dropped_item(village_id, resident_id, job_id, token, actor, item, expected_name, count)
@@ -82,8 +96,14 @@ function api.pickup_dropped_item(village_id, resident_id, job_id, token, actor, 
 	if not worker_pos or not item_pos or not guid or not entity or
 			entity.name ~= "__builtin:item" or type(entity.itemstring) ~= "string" or
 			type(entity.set_item) ~= "function" then return false, "item unavailable" end
+	local exact_harvest_drop = job.harvest_phase == "harvested" and
+		job.source_guid == guid
+	local allow_tree_obstruction = area.kind == "wood" and exact_harvest_drop and
+		job.expected and core.get_item_group(job.expected.name, "tree") > 0
 	local dx, dy, dz = item_pos.x-worker_pos.x, item_pos.y-worker_pos.y, item_pos.z-worker_pos.z
-	if dx*dx + dy*dy + dz*dz > 2.25 then return false, "item out of reach" end
+	if dx*dx + dy*dy + dz*dz > (exact_harvest_drop and 5.0176 or 2.25) then
+		return false, "item out of reach"
+	end
 	local item_node = {x=math.floor(item_pos.x+0.5), y=math.floor(item_pos.y+0.5), z=math.floor(item_pos.z+0.5)}
 	if not api.is_safe_node_position(item_node) then return false, "item outside node API range" end
 	for _, axis in ipairs({"x", "y", "z"}) do
@@ -96,7 +116,9 @@ function api.pickup_dropped_item(village_id, resident_id, job_id, token, actor, 
 	local wx, wy, wz = item_pos.x-job.work_pos.x, item_pos.y-job.work_pos.y, item_pos.z-job.work_pos.z
 	if wx*wx + wy*wy + wz*wz > 6.25 then return false, "item too far from worksite" end
 	if core.is_protected(item_node, actor) then return false, "item protected" end
-	if not pickup_is_visible(worker_pos, item_pos, item_node) then return false, "item obstructed" end
+	if not pickup_is_visible(worker_pos, item_pos, item_node, allow_tree_obstruction) then
+		return false, "item obstructed"
+	end
 	local source = ItemStack(entity.itemstring)
 	if source:is_empty() or source:get_name() ~= expected_name then return false, "item changed" end
 	local before = source:to_string()
@@ -126,7 +148,8 @@ function api.pickup_dropped_item(village_id, resident_id, job_id, token, actor, 
 			entity.itemstring ~= before or now_pos.x ~= item_pos.x or now_pos.y ~= item_pos.y or
 			now_pos.z ~= item_pos.z or current_worker.x ~= worker_pos.x or
 			current_worker.y ~= worker_pos.y or current_worker.z ~= worker_pos.z or
-			core.is_protected(item_node, actor) or not pickup_is_visible(current_worker, now_pos, item_node) then
+			core.is_protected(item_node, actor) or not pickup_is_visible(current_worker, now_pos,
+				item_node, allow_tree_obstruction) then
 		return false, "pickup prepared but item changed"
 	end
 	entity:set_item(after)

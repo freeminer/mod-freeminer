@@ -25,6 +25,54 @@ end
 local original_dofile = dofile
 local wrapped_dofile
 local installed = false
+local pending_spawn_registrations = {}
+local spawn_registrations_flushed = false
+
+-- Native Freeminer species replace only their matching Mobs Redo natural
+-- spawn registrations. Eggs, explicit spawns, and unrelated Lua species stay
+-- available. Names match direct native replacements from the Mobs Redo animal,
+-- sky, and water packs.
+local native_replacements = {
+	["mobs_animal:rat"] = "freeminer:rat",
+	["mobs_animal:cow"] = "freeminer:cow",
+	["mobs_animal:sheep_white"] = "freeminer:sheep",
+	["mobs_animal:bunny"] = "freeminer:rabbit",
+	["mobs_bat:bat"] = "freeminer:cave_bat",
+	["mobs_birds:gull"] = "freeminer:gull",
+	["mobs_birds:bird_lg"] = "freeminer:bird",
+	["mobs_birds:bird_sm"] = "freeminer:bird",
+	["mobs_fish:clownfish"] = "freeminer:clownfish",
+	["mobs_fish:tropical"] = "freeminer:fish",
+	["mobs_sharks:shark_lg"] = "freeminer:shark",
+	["mobs_sharks:shark_md"] = "freeminer:shark",
+	["mobs_sharks:shark_sm"] = "freeminer:shark",
+}
+
+local function has_native_replacement(name)
+	local native_name = native_replacements[name]
+	if not native_name or type(core.registered_native_mobs) ~= "table" or
+			type(core.registered_native_mob_spawns) ~= "table" or
+			core.registered_native_mobs[native_name] == nil then
+		return false
+	end
+	local rule = core.registered_native_mob_spawns[native_name]
+	return rule ~= nil
+end
+
+local function register_spawn(spawn_specific, args)
+	local name = args[2]
+	if has_native_replacement(name) then
+		core.log("action", "[mob_edges] native spawn replaces Mobs Redo " .. name)
+		return
+	end
+	local min_height, max_height = args[10], args[11]
+	if min_height == -31000 or max_height == 31000 then
+		local edge_min, edge_max = core.get_mapgen_edges()
+		if min_height == -31000 then args[10] = edge_min.y end
+		if max_height == 31000 then args[11] = edge_max.y end
+	end
+	spawn_specific(unpack(args, 1, 15))
+end
 
 -- Mobs Redo and the older Mobs API create their global table in api.lua.
 -- Install the wrapper before mob files register their spawn callbacks.
@@ -33,15 +81,26 @@ local function install(...)
 		installed = true
 		local spawn_specific = mobs.spawn_specific
 		function mobs:spawn_specific(name, nodes, neighbors, min_light, max_light,
-				interval, chance, active_object_count, min_height, max_height, ...)
-			if min_height == -31000 or max_height == 31000 then
-				local edge_min, edge_max = core.get_mapgen_edges()
-				if min_height == -31000 then min_height = edge_min.y end
-				if max_height == 31000 then max_height = edge_max.y end
+				interval, chance, active_object_count, min_height, max_height,
+				day_toggle, on_spawn, map_load, def)
+			local args = {
+				self, name, nodes, neighbors, min_light, max_light, interval, chance,
+				active_object_count, min_height, max_height, day_toggle, on_spawn,
+				map_load, def
+			}
+			if spawn_registrations_flushed then
+				register_spawn(spawn_specific, args)
+			else
+				pending_spawn_registrations[#pending_spawn_registrations + 1] = args
 			end
-			return spawn_specific(self, name, nodes, neighbors, min_light, max_light,
-				interval, chance, active_object_count, min_height, max_height, ...)
 		end
+		core.register_on_mods_loaded(function()
+			spawn_registrations_flushed = true
+			for _, args in ipairs(pending_spawn_registrations) do
+				register_spawn(spawn_specific, args)
+			end
+			pending_spawn_registrations = {}
+		end)
 	end
 	if dofile == wrapped_dofile then
 		dofile = original_dofile

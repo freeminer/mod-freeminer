@@ -113,7 +113,7 @@ function api.claim(id, resident_id, duration, eligible, origin, route_aware, obj
 		local gather_dig_time
 		if available and job.kind == "gather" and object and api.can_worker_gather then
 			local can_gather
-			can_gather, gather_dig_time = api.can_worker_gather(job, object)
+			can_gather, gather_dig_time = api.can_worker_gather(job, object, id, resident_id)
 			available = can_gather == true
 			if type(gather_dig_time) ~= "number" or gather_dig_time < 0 or
 					gather_dig_time ~= gather_dig_time then
@@ -187,7 +187,31 @@ function api.claim(id, resident_id, duration, eligible, origin, route_aware, obj
 		end
 		return 0
 	end
+	local native_selected = false
+	if type(core.native_mob_select_job) == "function" then
+		for _, candidate in ipairs(candidates) do
+			if candidate.available then
+				local job = candidate.job
+				local cost = candidate.route_index and route_costs and
+					route_costs[candidate.route_index]
+				candidate.rank_priority = ranked_priority(job)
+				candidate.rank_id = job.id
+				candidate.rank_tier = has_reachable and route_tier(candidate) or 0
+				candidate.rank_reachable = type(cost) == "number" and cost >= 0
+				candidate.rank_route = type(cost) == "number" and cost % 1 == 0 and
+					cost >= 0 and cost <= 4096 and cost or nil
+				candidate.rank_preferred = job.role == resident.role
+			end
+		end
+		local ok, index = pcall(core.native_mob_select_job, candidates)
+		if ok and (index == nil or (type(index) == "number" and
+				candidates[index] and candidates[index].available)) then
+			best = index and candidates[index].job or nil
+			native_selected = true
+		end
+	end
 	local best_route_tier
+	if not native_selected then
 	for _, candidate in ipairs(candidates) do
 		local job, distance, gather_dig_time = candidate.job, candidate.distance,
 			candidate.gather_dig_time
@@ -239,6 +263,7 @@ function api.claim(id, resident_id, duration, eligible, origin, route_aware, obj
 			best_gather_dig_time = gather_dig_time
 			best_route_tier = candidate_tier
 		end
+	end
 	end
 	if not best then
 		return nil, "no available job [" .. table.concat(unavailable, ",") .. "]"

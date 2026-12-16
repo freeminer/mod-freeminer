@@ -48,6 +48,20 @@ local low, high = {x=-16,y=-16,z=-16}, {x=15,y=15,z=15}
 local a = {kind=1, source_type="w", source_id="18446744073709551615", pos={x=-16,y=0,z=15}}
 local result = assert(validate({version=1, anchors={a}}, low, high))
 assert(result[1].source_id == a.source_id and result[1].pos.x == -16)
+local wetland = {kind=8, source_type="n", source_id="8",
+	pos={x=1,y=0,z=1}, latitude=47, longitude=8}
+local coast = {kind=9, source_type="n", source_id="9", pos={x=2,y=0,z=2}}
+local station = {kind=7, source_type="n", source_id="10", pos={x=3,y=0,z=3},
+	workplace_kind=8}
+local invalid_workplace = {kind=7, source_type="n", source_id="11",
+	pos={x=4,y=0,z=4}, workplace_kind=10}
+local farm_workplace = {kind=7, source_type="w", source_id="12", pos={x=5,y=0,z=5},
+	workplace_kind=9}
+assert(validate({version=5, anchors={wetland, coast, station, farm_workplace}}, low, high))
+assert(not validate({version=5, anchors={invalid_workplace}}, low, high))
+assert(not validate({version=5, anchors={{
+	kind=10, source_type="n", source_id="10", pos={x=3,y=0,z=3}
+}}}, low, high))
 core.registered_nodes = {air={walkable=false}, stone={walkable=true}, fire={walkable=false,damage_per_second=1}}
 core.is_protected = function() return false end
 core.get_node_boxes = function() return {{-.5,-.5,-.5,.5,.5,.5}} end

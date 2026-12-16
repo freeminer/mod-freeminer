@@ -253,7 +253,7 @@ return function(api, actor, MIN_SPACING, centers)
 		["default:dirt_with_dry_grass"] = true,
 		["default:dirt_with_snow"] = true,
 	}
-	local function find_quarry(center, actor)
+	local function find_quarry(center, actor, excluded_areas)
 		if not core.registered_nodes["default:stone"] then return nil end
 		local vertical_offsets = {0, -1, -2, -3, -4, -5, -6, -8, -10, -12, -16, 1, 2, 4, 8}
 		local probes, path_checks = 0, 0
@@ -274,6 +274,16 @@ return function(api, actor, MIN_SPACING, centers)
 							end
 							if probes > start_probe then
 								local pos = {x=center.x+x,y=center.y+dy,z=center.z+z}
+								local already_covered = false
+								for _, area in ipairs(excluded_areas or {}) do
+									if area.kind == "stone" and area.min and area.max and
+											pos.x + 2 >= area.min.x and pos.x - 2 <= area.max.x and
+											pos.y + 9 >= area.min.y and pos.y - 3 <= area.max.y and
+											pos.z + 2 >= area.min.z and pos.z - 2 <= area.max.z then
+										already_covered = true
+										break
+										end
+								end
 								local node = core.get_node_or_nil(pos)
 								local above = core.get_node_or_nil({x=pos.x,y=pos.y+1,z=pos.z})
 								local above_def = above and core.registered_nodes[above.name]
@@ -283,7 +293,7 @@ return function(api, actor, MIN_SPACING, centers)
 									core.get_item_group(above.name, "falling_node") <= 0 and
 									core.get_item_group(above.name, "water") <= 0 and
 									core.get_item_group(above.name, "lava") <= 0
-								if node and node.name == "default:stone" and safe_cap and
+								if not already_covered and node and node.name == "default:stone" and safe_cap and
 									not core.is_protected(pos, actor) and not core.is_protected(pos, "") then
 									local standing = api.find_standing(pos, actor)
 									local route_target = standing and pos or nil
@@ -318,7 +328,11 @@ return function(api, actor, MIN_SPACING, centers)
 									if standing then
 										quarry_scan_cursor[cursor_key] = nil
 										quarry_scan_retry_after[cursor_key] = nil
-										return {id="quarry",kind="stone",actor=actor,entrance=standing,
+										local id = "quarry"
+										if excluded_areas and #excluded_areas > 0 then
+											id = string.format("quarry_%d_%d_%d", pos.x, pos.y, pos.z)
+										end
+										return {id=id,kind="stone",actor=actor,entrance=standing,
 												-- Include the surveyed natural cap so the miner can remove
 												-- it top-down before the ordinary stone gather planner runs.
 											min={x=pos.x-2,y=pos.y-3,z=pos.z-2},

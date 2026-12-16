@@ -283,7 +283,7 @@ local function load_persistent_batch(entry)
 			saved.minp.y ~= entry.minp.y or saved.minp.z ~= entry.minp.z or
 			saved.maxp.x ~= entry.maxp.x or saved.maxp.y ~= entry.maxp.y or
 			saved.maxp.z ~= entry.maxp.z then return false end
-	local anchors = validate_batch({version=1, anchors=saved.anchors}, saved.minp, saved.maxp)
+	local anchors = validate_batch({version=5, anchors=saved.anchors}, saved.minp, saved.maxp)
 	if not anchors then return false end
 	add_cached_batch(entry.key, anchors)
 	return true

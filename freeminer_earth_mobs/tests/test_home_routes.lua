@@ -22,6 +22,10 @@ core = {
 	get_us_time = function() return clock * 1000000 end,
 	get_native_mob_scalar = function() return hunger end,
 	get_native_mob_task_status = function(object) return object.status end,
+	set_native_mob_sleep_pose = function(object, sleeping)
+		object.sleep_pose = sleeping
+		return true
+	end,
 	set_native_mob_task_target = function(object, target)
 		object.target = copy_pos(target)
 		if not target then
@@ -62,7 +66,11 @@ local update = dofile(
 		indoor_searches = indoor_searches + 1
 		return nil
 	end,
-	find_workplace = function() return nil end,
+	find_workplace = function(origin, _, workplace_kind)
+		if workplace_kind ~= 9 then return nil end
+		return {key="7:w:9", anchor={pos={x=36, y=0, z=0}, workplace_kind=9}},
+			{x=24, y=0, z=0}
+	end,
 	has_ambient_meal = function() return false end,
 	local_calendar = function() return 1, timeofday end,
 	make_resident_friends = function() return true end,
@@ -83,6 +91,9 @@ local update = dofile(
 	nearby_open_parks = function() return {} end,
 	nearby_street_anchors = function() return {} end,
 	next_workplace_leg = next_leg,
+	venue_routes = assert(dofile(
+		"mods/freeminer/freeminer_earth_mobs/fm_venue_routes.lua"))({
+			next_workplace_leg=next_leg}),
 	remember_failed_workplace_leg = function() end,
 	remember_failed_home_leg = function(route, pos, expires)
 		assert(pos and expires > clock)
@@ -137,6 +148,13 @@ arrive(object, object.target)
 update(2)
 assert(route.resting and route.rest_position.x == 0 and not route.home_goal_pos,
 	"the final home leg must enter ordinary stationary rest")
+assert(object.sleep_pose == true,
+	"settled nighttime rest must request the native lying-down pose")
+schedule = "day"
+update(2)
+assert(object.sleep_pose == false,
+	"leaving the nighttime schedule must clear the native sleep pose")
+schedule = "home"
 route_actors[object] = nil
 
 object, route = new_actor()
@@ -154,6 +172,19 @@ assert(object.target and object.target.x == 12,
 	"home retry must skip the recently blocked position")
 route_actors[object] = nil
 failed_home_legs = {}
+
+timeofday, schedule = 0.26, "day"
+object, route = new_actor()
+update(2)
+assert(not object.target,
+	"an ordinary resident should not receive an early farm-shift task")
+route_actors[object] = nil
+object, route = new_actor({workplace_kind=9})
+update(2)
+assert(object.target and object.target.x == 24 and route.workplace_kind == 9 and
+	route.workplace_key == "7:w:9" and not route.home_goal_kind,
+	"a farmland resident should start a workplace leg at 06:00")
+route_actors[object] = nil
 
 local function assert_meal_home_leg(name, at_time, day_schedule, satiety, overrides)
 	for actor in pairs(route_actors) do route_actors[actor] = nil end

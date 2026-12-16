@@ -6,6 +6,11 @@ local earth_rabbit_scheduler_ready = false
 local earth_snow_hare_scheduler_ready = false
 local earth_dune_hare_scheduler_ready = false
 local earth_desert_fox_scheduler_ready = false
+local earth_cliff_goat_scheduler_ready = false
+local earth_reed_bird_scheduler_ready = false
+local earth_gull_scheduler_ready = false
+local earth_reed_fish_scheduler_ready = false
+local earth_clownfish_scheduler_ready = false
 local earth_sheep_scheduler_ready = false
 local earth_cow_scheduler_ready = false
 local earth_rat_scheduler_ready = false
@@ -29,7 +34,7 @@ core.register_on_mods_loaded(function()
 	if not anchor_export_available() then
 		core.log("info", "[freeminer_earth_mobs] mapped wildlife anchors are not " ..
 			"available for this Earth projection or Arnis generation mode; generic " ..
-			"cow, rabbit, sheep, hare, desert fox, rat, and bird spawn rules remain enabled")
+			"cow, rabbit, sheep, hare, desert fox, cliff goat, reed bird, gull, fish, rat, and bird spawn rules remain enabled")
 		return
 	end
 	local set_rule_enabled = core.set_native_mob_spawn_rule_enabled
@@ -44,6 +49,11 @@ core.register_on_mods_loaded(function()
 		{"freeminer:snow_hare", "regional snow hare", "snow_hare"},
 		{"freeminer:dune_hare", "regional dune hare", "dune_hare"},
 		{"freeminer:desert_fox", "regional desert fox", "desert_fox"},
+		{"freeminer:cliff_goat", "highland cliff goat", "cliff_goat"},
+		{"freeminer:reed_bird", "wetland reed bird", "reed_bird"},
+		{"freeminer:gull", "coastal gull", "gull"},
+		{"freeminer:reed_fish", "wetland fish", "reed_fish"},
+		{"freeminer:clownfish", "coastal clownfish", "clownfish"},
 		{"freeminer:sheep", "pasture sheep", "sheep"},
 		{"freeminer:cow", "pasture cow", "cow"},
 		{"freeminer:bird", "park bird", "bird"},
@@ -61,6 +71,16 @@ core.register_on_mods_loaded(function()
 				earth_dune_hare_scheduler_ready = true
 			elseif entry[3] == "desert_fox" then
 				earth_desert_fox_scheduler_ready = true
+			elseif entry[3] == "cliff_goat" then
+				earth_cliff_goat_scheduler_ready = true
+			elseif entry[3] == "reed_bird" then
+				earth_reed_bird_scheduler_ready = true
+			elseif entry[3] == "gull" then
+				earth_gull_scheduler_ready = true
+			elseif entry[3] == "reed_fish" then
+				earth_reed_fish_scheduler_ready = true
+			elseif entry[3] == "clownfish" then
+				earth_clownfish_scheduler_ready = true
 			elseif entry[3] == "sheep" then
 				earth_sheep_scheduler_ready = true
 			elseif entry[3] == "cow" then
@@ -104,7 +124,7 @@ end
 
 local function validate_batch(batch, minp, maxp)
 	if type(batch) ~= "table" or (batch.version ~= 1 and batch.version ~= 2 and
-			batch.version ~= 3 and batch.version ~= 4) or
+			batch.version ~= 3 and batch.version ~= 4 and batch.version ~= 5) or
 			type(batch.anchors) ~= "table" or
 #batch.anchors> 256 then return nil end
 	for key in pairs(batch.anchors) do
@@ -132,7 +152,7 @@ local function validate_batch(batch, minp, maxp)
 		local source_node_id = type(anchor) == "table" and anchor.source_node_id
 		local workplace_kind = type(anchor) == "table" and anchor.workplace_kind
 		if type(p) ~= "table" or type(anchor.kind) ~= "number" or anchor.kind % 1 ~= 0 or
-			anchor.kind < 1 or anchor.kind > 7 or type(anchor.source_id) ~= "string" or
+			anchor.kind < 1 or anchor.kind > 9 or type(anchor.source_id) ~= "string" or
 #anchor.source_id> 20 or not anchor.source_id : match("^%d+$") or
 				(#anchor.source_id > 1 and anchor.source_id:sub(1, 1) == "0") or
 				(#anchor.source_id == 20 and anchor.source_id > "18446744073709551615") or
@@ -187,7 +207,7 @@ local function validate_batch(batch, minp, maxp)
 		end
 		if workplace_kind ~= nil and (anchor.kind ~= 7 or
 				type(workplace_kind) ~= "number" or workplace_kind % 1 ~= 0 or
-				workplace_kind < 1 or workplace_kind > 7) then
+				workplace_kind < 1 or workplace_kind > 9) then
 			return nil
 		end
 		for _, axis in ipairs({"x", "y", "z"}) do
@@ -440,7 +460,7 @@ end
 local function setting_value(name)
 	return core.settings:get(name) or ""
 end
-local cache_identity = table.concat({"earth-anchor-cache-v6",
+local cache_identity = table.concat({"earth-anchor-cache-v9",
 		"source=" .. setting_fingerprint(source_revision),
 		"earth=" .. setting_fingerprint(core.get_mapgen_setting("mg_earth") or ""),
 		"chunksize=" .. setting_fingerprint(core.get_mapgen_setting("chunksize") or ""),
@@ -1262,6 +1282,10 @@ local function nearby_parks(center, radius, limit, batch_limit)
 	return nearby_anchors(center, 3, radius, limit, batch_limit)
 end
 
+local function nearby_shore_anchors(center, kind)
+	return nearby_anchors(center, kind, POPULATION_RADIUS, 128, 32)
+end
+
 -- Earth-mapped residents can point visitors toward public destinations that
 -- are both currently valid and reachable through the native ground path API.
 function freeminer_earth_mobs.on_citizen_interact(self, clicker)
@@ -1280,6 +1304,10 @@ function freeminer_earth_mobs.on_citizen_interact(self, clicker)
 				"and stay near home overnight.", weekdays[market_day + 1])
 		elseif route.work_shift == "evening" then
 			hours = "I usually work weekdays from 16:00 to 22:00, and stay near home overnight."
+		elseif route.workplace_kind == 8 then
+			hours = "I usually travel to the station weekdays from 08:00 to 16:00, then return home."
+		elseif route.workplace_kind == 9 then
+			hours = "I usually work in the field weekdays from 06:00 to 18:00, then return home."
 		else
 			hours = "I usually work weekdays from 08:00 to 16:00, and stay near home overnight."
 		end
@@ -1309,10 +1337,12 @@ function freeminer_earth_mobs.on_citizen_interact(self, clicker)
 	for _, entry in ipairs(nearby_food_venues(origin, 128, 24, 4)) do
 		consider(entry.anchor, "food place")
 	end
-	for _, entry in ipairs(nearby_street_anchors(origin, 128, 48, 4)) do
+	for _, entry in ipairs(nearby_anchors(origin, 7, 128, 24, 4)) do
 		local workplace = entry.anchor.workplace_kind
-		if workplace == 2 or workplace == 7 then
-			consider(entry.anchor, workplace == 7 and "market" or "shop")
+		if workplace == 2 or workplace == 7 or workplace == 8 or workplace == 9 then
+			local label = workplace == 9 and "field" or (workplace == 8 and "station" or
+				(workplace == 7 and "market" or "shop"))
+			consider(entry.anchor, label)
 		end
 	end
 
@@ -1581,12 +1611,15 @@ local function spawn_pedestrian(entry, anchors)
 	return true
 end
 
+local earth_aquatic = dofile(core.get_modpath("freeminer_earth_mobs") ..
+	"/fm_aquatic_spawn.lua")(core)
 local earth_wildlife = dofile(core.get_modpath("freeminer_earth_mobs") ..
 	"/fm_wildlife_spawn.lua")({
 	MOB_ANCHOR_POSITION_LIMIT = MOB_ANCHOR_POSITION_LIMIT,
 	POPULATION_RADIUS = POPULATION_RADIUS,
 	WILDLIFE_MARKER_RETRY_SECONDS = WILDLIFE_MARKER_RETRY_SECONDS,
 	bounded_integer_setting = bounded_integer_setting,
+	aquatic_habitat_reason = earth_aquatic.habitat_reason,
 	finalize_wildlife_spawn = finalize_wildlife_spawn,
 	find_native_mob_at_home = find_native_mob_at_home,
 	nearby_anchors = nearby_anchors,
@@ -1600,6 +1633,8 @@ local finite_climate_value = earth_wildlife.finite_climate_value
 local spawn_climate_bounds = earth_wildlife.spawn_climate_bounds
 local spawn_climate_reason = earth_wildlife.spawn_climate_reason
 local wildlife_latitude_reason = earth_wildlife.wildlife_latitude_reason
+local shore_habitat_reason = earth_wildlife.shore_habitat_reason
+local aquatic_habitat_reason = earth_aquatic.habitat_reason
 local is_pasture_floor = earth_wildlife.is_pasture_floor
 local pasture_spawn_candidate = earth_wildlife.pasture_spawn_candidate
 local spawn_pasture_species = earth_wildlife.spawn_pasture_species
@@ -1608,6 +1643,12 @@ local unmapped_pasture_entry = earth_wildlife.unmapped_pasture_entry
 local spawn_pasture_sheep = earth_wildlife.spawn_pasture_sheep
 local active_local_wildlife_count = earth_wildlife.active_local_wildlife_count
 local spawn_anchor_wildlife = earth_wildlife.spawn_anchor_wildlife
+
+local citizen_population_target = dofile(core.get_modpath("freeminer_earth_mobs") ..
+	"/fm_population_budget.lua")({
+		bounded_count_setting = bounded_count_setting,
+		schedule_state = schedule_state,
+	})
 
 local function active_pedestrian_count(center, anchors)
 	local count = 0
@@ -1839,6 +1880,8 @@ local update_pedestrian_routes = dofile(core.get_modpath("freeminer_earth_mobs")
 	next_workplace_leg = next_workplace_leg,
 	remember_failed_workplace_leg = remember_failed_workplace_leg,
 	remember_failed_home_leg = remember_failed_home_leg,
+	venue_routes = assert(dofile(core.get_modpath("freeminer_earth_mobs") ..
+		"/fm_venue_routes.lua"))({next_workplace_leg=next_workplace_leg}),
 	resident_friend = resident_friend,
 	route_actors = route_actors,
 	route_component_for = route_component_for,
@@ -2077,8 +2120,7 @@ core.register_globalstep(function(dtime)
 	if not player_pos then return end
 	if citizens_enabled then
 		local anchors = nearby_street_anchors(player_pos)
-		local max_pedestrians = bounded_count_setting(
-			"fm_earth_mob_max_pedestrians", 12, 64)
+		local max_pedestrians = citizen_population_target(player_pos, anchors)
 		if #anchors > 0 and max_pedestrians > 0 and
 				active_pedestrian_count(player_pos, anchors) < max_pedestrians then
 			for _, entry in ipairs(anchors) do
@@ -2111,6 +2153,29 @@ core.register_globalstep(function(dtime)
 				if spawn_anchor_wildlife(entry, "freeminer:bird") then return end
 			end
 		end
+		for _, profile in ipairs({
+			{species="freeminer:reed_bird", kind=8,
+				enabled="fm_earth_mob_reed_birds", maximum="fm_earth_mob_max_reed_birds",
+				cap=4, ready=earth_reed_bird_scheduler_ready},
+			{species="freeminer:gull", kind=9,
+				enabled="fm_earth_mob_gulls", maximum="fm_earth_mob_max_gulls",
+				cap=3, ready=earth_gull_scheduler_ready},
+			{species="freeminer:reed_fish", kind=8,
+				enabled="fm_earth_mob_reed_fish", maximum="fm_earth_mob_max_reed_fish",
+				cap=3, ready=earth_reed_fish_scheduler_ready},
+			{species="freeminer:clownfish", kind=9,
+				enabled="fm_earth_mob_clownfish", maximum="fm_earth_mob_max_clownfish",
+				cap=2, ready=earth_clownfish_scheduler_ready},
+		}) do
+			local maximum = bounded_count_setting(profile.maximum, profile.cap, 16)
+			if profile.ready and core.settings:get_bool(profile.enabled, true) and
+					maximum > 0 and active_local_wildlife_count(
+					player_pos, profile.species) < maximum then
+				for _, entry in ipairs(nearby_shore_anchors(player_pos, profile.kind)) do
+					if spawn_anchor_wildlife(entry, profile.species) then return end
+				end
+			end
+		end
 	end
 	if wildlife_enabled and natural_spawning_enabled and natural_spawning_enabled() then
 		if earth_rabbit_scheduler_ready then
@@ -2137,6 +2202,9 @@ core.register_globalstep(function(dtime)
 			{species = "freeminer:desert_fox", enabled = "fm_earth_mob_desert_foxes",
 					maximum = "fm_earth_mob_max_desert_foxes", cap = 1,
 					ready = earth_desert_fox_scheduler_ready},
+			{species = "freeminer:cliff_goat", enabled = "fm_earth_mob_cliff_goats",
+					maximum = "fm_earth_mob_max_cliff_goats", cap = 2,
+					ready = earth_cliff_goat_scheduler_ready},
 		}
 		for _, profile in ipairs(regional_profiles) do
 			local max_species = bounded_count_setting(profile.maximum, profile.cap, 16)
@@ -2209,7 +2277,7 @@ local function wildlife_anchor_spawn_status(center, entry, species, max_setting,
 			return "wildlife_spawn_pending"
 		end
 	end
-	if marker == "active" or marker == "1" then
+	if marker == "active" or marker == "1" or marker:match("^active:") then
 		return "active_marker_starts_empty_site_delay"
 	end
 	if marker ~= "" then
@@ -2222,6 +2290,16 @@ local function wildlife_anchor_spawn_status(center, entry, species, max_setting,
 	end
 	local spawn_positions = {
 	entry.anchor.pos}
+	local aquatic = species == "freeminer:reed_fish" or species == "freeminer:clownfish"
+	if aquatic then
+		spawn_positions = {}
+		for _, offset in ipairs(pasture_spawn_offsets) do
+			for dy = 0, -2, -1 do
+				spawn_positions[#spawn_positions + 1] = {x=entry.anchor.pos.x+offset.x,
+					y=entry.anchor.pos.y+dy, z=entry.anchor.pos.z+offset.z}
+			end
+		end
+	end
 	if species == "freeminer:rat" then
 		spawn_positions = {
 			{x=entry.anchor.pos.x+2,y=entry.anchor.pos.y,z=entry.anchor.pos.z},
@@ -2230,19 +2308,28 @@ local function wildlife_anchor_spawn_status(center, entry, species, max_setting,
 			{x=entry.anchor.pos.x,y=entry.anchor.pos.y,z=entry.anchor.pos.z-2},
 		}
 	end
-	local saw_site, saw_climate, last_site_reason, last_climate_reason =
-		false, false, nil, nil
+	local saw_site, saw_climate, last_site_reason, last_climate_reason, last_habitat_reason =
+		false, false, nil, nil, nil
 	for _, candidate in ipairs(spawn_positions) do
-		local site_ok, site_reason = freeminer_earth_mobs.check_site(
-			{pos=candidate}, "", species, candidate)
+		local site_ok, site_reason, habitat_rejection = true
+		if aquatic then
+			habitat_rejection = aquatic_habitat_reason(species, candidate)
+		else
+			site_ok, site_reason = freeminer_earth_mobs.check_site(
+				{pos=candidate}, "", species, candidate)
+			habitat_rejection = (species == "freeminer:reed_bird" or
+				species == "freeminer:gull") and shore_habitat_reason(candidate, species) or nil
+		end
 		if site_ok then
 			saw_site = true
-			local climate_reason = spawn_climate_reason(candidate, climate)
-			if not climate_reason then
+			local climate_reason = not habitat_rejection and
+				spawn_climate_reason(candidate, climate) or nil
+			if not habitat_rejection and not climate_reason then
 				saw_climate = true
 				break
 			end
-			last_climate_reason = climate_reason
+			last_habitat_reason = habitat_rejection or last_habitat_reason
+			last_climate_reason = climate_reason or last_climate_reason
 		else
 			last_site_reason = site_reason
 		end
@@ -2250,7 +2337,9 @@ local function wildlife_anchor_spawn_status(center, entry, species, max_setting,
 	if not saw_site then
 		return "site_invalid:" .. tostring(last_site_reason or "unknown")
 	end
-	if not saw_climate then return last_climate_reason or "climate_unavailable" end
+	if not saw_climate then
+		return last_habitat_reason or last_climate_reason or "climate_unavailable"
+	end
 	return "eligible_subject_to_insert_checks"
 end
 
@@ -2292,7 +2381,7 @@ local function pasture_spawn_status(center, entry, species, max_setting,
 		-- pending markers before attempting insertion.
 		marker = ""
 	end
-	if marker == "active" or marker == "1" then
+	if marker == "active" or marker == "1" or marker:match("^active:") then
 		return "active_marker_starts_empty_site_delay"
 	end
 	if marker ~= "" then
@@ -2315,6 +2404,7 @@ local function pasture_spawn_status(center, entry, species, max_setting,
 		return "site_invalid:" .. tostring(result.site_reason or "unknown")
 	end
 	if not result.saw_pasture then return "unsuitable_pasture_floor" end
+	if result.habitat_reason then return "habitat_" .. result.habitat_reason end
 	return "climate_" .. tostring(result.climate_reason or "unavailable")
 end
 
@@ -2466,9 +2556,8 @@ core.register_chatcommand("earth_mob_anchor_info", {
 			elseif not valid then
 				spawn_status = "site_invalid:" .. tostring(reason)
 			else
-				local max_pedestrians = bounded_count_setting(
-					"fm_earth_mob_max_pedestrians", 12, 64)
 				local street_anchors = nearby_street_anchors(pos)
+				local max_pedestrians = citizen_population_target(pos, street_anchors)
 				local record_key = "citizen:" .. source_key(nearest)
 				if max_pedestrians == 0 then
 					spawn_status = "pedestrian_cap_zero"
@@ -2528,13 +2617,42 @@ core.register_chatcommand("earth_mob_anchor_info", {
 				" desert_fox=" .. pasture_spawn_status(pos, selected,
 				"freeminer:desert_fox", "fm_earth_mob_max_desert_foxes", 1,
 				earth_desert_fox_scheduler_ready, "fm_earth_mob_desert_foxes") ..
-					" sheep=" ..
+				" cliff_goat=" .. pasture_spawn_status(pos, selected,
+					"freeminer:cliff_goat", "fm_earth_mob_max_cliff_goats", 2,
+					earth_cliff_goat_scheduler_ready, "fm_earth_mob_cliff_goats") ..
+				" sheep=" ..
 					pasture_spawn_status(pos, selected, "freeminer:sheep",
 					"fm_earth_mob_max_sheep", 3, earth_sheep_scheduler_ready,
 					"fm_earth_mob_sheep") .. " cow=" ..
 					pasture_spawn_status(pos, selected, "freeminer:cow",
 					"fm_earth_mob_max_cows", 3, earth_cow_scheduler_ready,
 					"fm_earth_mob_cows")
+			else
+				spawn_status = "anchor_outside_scheduler_sample"
+			end
+		elseif nearest.kind == 8 or nearest.kind == 9 then
+			local selected
+			for _, entry in ipairs(nearby_shore_anchors(pos, nearest.kind)) do
+				if entry.key == source_key(nearest) then selected = entry; break end
+			end
+			if selected then
+				local profiles = nearest.kind == 8 and {
+					{"reed_bird", "freeminer:reed_bird", "fm_earth_mob_max_reed_birds",
+						4, earth_reed_bird_scheduler_ready, "fm_earth_mob_reed_birds"},
+					{"reed_fish", "freeminer:reed_fish", "fm_earth_mob_max_reed_fish",
+						3, earth_reed_fish_scheduler_ready, "fm_earth_mob_reed_fish"},
+				} or {
+					{"gull", "freeminer:gull", "fm_earth_mob_max_gulls",
+						3, earth_gull_scheduler_ready, "fm_earth_mob_gulls"},
+					{"clownfish", "freeminer:clownfish", "fm_earth_mob_max_clownfish",
+						2, earth_clownfish_scheduler_ready, "fm_earth_mob_clownfish"},
+				}
+				spawn_status = ""
+				for _, profile in ipairs(profiles) do
+					spawn_status = spawn_status .. (#spawn_status > 0 and " " or "") ..
+						profile[1] .. "=" .. wildlife_anchor_spawn_status(pos, selected,
+							profile[2], profile[3], profile[4], profile[5], profile[6])
+				end
 			else
 				spawn_status = "anchor_outside_scheduler_sample"
 			end
@@ -2565,7 +2683,9 @@ core.register_chatcommand("earth_mob_anchor_info", {
 									[4] = "healthcare",
 									[5] = "food",
 					[6] = "civic",
-					[7] = "market"} local workplace =
+					[7] = "market",
+					[8] = "transit",
+					[9] = "farm"} local workplace =
 									nearest.kind == 7 and
 											(" workplace="..(
 													workplace_names

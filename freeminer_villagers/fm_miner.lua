@@ -21,19 +21,24 @@ local function queue_quarry_overburden(village_id, village, area)
 	local existing = queued_quarry_overburden(village)
 	if existing then return existing end
 	local origin = api.find_standing(village.meeting, village.setup_actor or "")
-	if not origin then return end
+	if not origin then return nil, "no reachable meeting stance" end
+	local stone_matches, covered_stone, reachable_caps = 0, 0, 0
+	local sample_stone
+	local queue_error
 	for x = area.min.x, area.max.x do
 		for z = area.min.z, area.max.z do
 			for y = area.max.y - 1, area.min.y, -1 do
 				local stone_pos = {x=x,y=y,z=z}
 				local stone = core.get_node_or_nil(stone_pos)
-				local stone_standing = stone and stone.name == "default:stone" and
-					api.find_standing(stone_pos, area.actor)
-				if stone_standing and api.find_reachable_standing then
-					stone_standing = api.find_reachable_standing(origin, stone_pos,
-						area.actor, 1, nil, nil, 1, 2)
+				if stone and stone.name == "default:stone" then
+					stone_matches = stone_matches + 1
+					if not sample_stone then
+						local cap = core.get_node_or_nil({x=x,y=y+1,z=z})
+						sample_stone = core.pos_to_string(stone_pos) .. ":" ..
+							tostring(cap and cap.name)
+					end
 				end
-				if stone and stone.name == "default:stone" and not stone_standing then
+				if stone and stone.name == "default:stone" then
 					local top_y = y + 1
 					local cap = core.get_node_or_nil({x=x,y=top_y,z=z})
 					local depth = 0
@@ -46,11 +51,11 @@ local function queue_quarry_overburden(village_id, village, area)
 					local work = {x=x,y=top_y-1,z=z}
 					local node = core.get_node_or_nil(work)
 					local above = core.get_node_or_nil({x=x,y=work.y+1,z=z})
-					-- Never mine a vertical dirt column above the miner. Removing
-					-- more than the surface cap turns the quarry into a one-node
-					-- shaft; villagers cannot climb back out. Deeper seams need a
-					-- built stairway route before they can be worked.
-					if depth == 1 and node and quarry_soil[node.name] and above and
+					-- Remove only the uppermost exposed soil node above this stone
+					-- seam. Repeated passes peel a deep cap from the surface downward;
+					-- they never dig a vertical shaft from below the cap.
+					if depth > 0 then covered_stone = covered_stone + 1 end
+					if depth >= 1 and depth <= 8 and node and quarry_soil[node.name] and above and
 							above.name == "air" then
 						local standing = api.find_standing(work, area.actor)
 						if standing and api.find_reachable_standing then
@@ -59,16 +64,25 @@ local function queue_quarry_overburden(village_id, village, area)
 						end
 						if standing and not core.is_protected(work, area.actor) and
 								not core.is_protected(work, "") then
+							reachable_caps = reachable_caps + 1
 							local job = api.queue_gather(village_id, area.id, work, standing,
 								node.name, true, node.name,
 								{adapter="quarry_overburden",role="miner",priority=90})
 							if job then return job end
+							queue_error = "gather queue rejected exposed cap"
 						end
 					end
 				end
 			end
 		end
 	end
+	local reason = queue_error or string.format(
+		"no accessible exposed cap (stone=%d covered=%d reachable=%d bounds=%s..%s sample=%s)",
+		stone_matches, covered_stone, reachable_caps, core.pos_to_string(area.min),
+		core.pos_to_string(area.max), tostring(sample_stone))
+	core.log("action", "[fm_villagers] event=quarry_overburden_survey village=" ..
+		tostring(village_id) .. " area=" .. tostring(area.id) .. " result=none reason=" .. reason)
+	return nil, reason
 end
 
 local function link_stone_jobs(village_id, fetch_id, process_id)
@@ -455,10 +469,12 @@ end
 
 function api.plan_mining_supplies(id)
 	local village = api.get(id)
-	if not village or not village.stockpile_start or village.alarm then return end
+	if not village then return nil, "village unavailable" end
+	if not village.stockpile_start then return nil, "village has no stockpile-start supply plan" end
+	if village.alarm then return nil, "village alarm active" end
 	local actor = village.setup_actor or ""
 	local shortages = api.get_stock_shortages(id, actor)
-	if not shortages then return end
+	if not shortages then return nil, "stockpile shortage data unavailable" end
 	local need, need_cobble, need_ore = false, false, false
 	local needed_ore_drops = {}
 	for _, shortage in ipairs(shortages) do
@@ -476,7 +492,10 @@ function api.plan_mining_supplies(id)
 			if ore_needed then needed_ore_drops[shortage.name] = true end
 		end
 	end
-	if not need then return end
+	if not need then return nil, "no unmet cobble, gravel, or ore stock target" end
+	if not need_cobble and not need_ore then
+		return nil, "only gravel shortage; no mining work planned"
+	end
 
 	local descent_job
 	if need_cobble and api.plan_quarry_descent then
@@ -484,10 +503,42 @@ function api.plan_mining_supplies(id)
 		village = api.get(id)
 	end
 	local quarry
+	local stone_area_ids = {}
 	for _, area in ipairs(village.resource_areas or {}) do
-		if area.kind == "stone" and area.id ~= api.quarry_descent_area_id then quarry = area; break end
+		if area.kind == "stone" then
+			stone_area_ids[area.id] = true
+			if not quarry and area.id ~= api.quarry_descent_area_id then quarry = area end
+		end
 	end
-	if not descent_job and not quarry and api.find_auto_quarry and #(village.resource_areas or {}) < 8 then
+	local stone_job_pending = false
+	for _, job in ipairs(village.jobs or {}) do
+		local actively_claimed = job.harvest_phase ~= nil or job.resident ~= nil
+		if not actively_claimed and job.kind == "gather" and
+				stone_area_ids[job.area_id] and api.get_resident_job then
+			for resident_id in pairs(village.residents or {}) do
+				local resident_job = api.get_resident_job(id, resident_id)
+				if resident_job and resident_job.id == job.id then
+					for _, worker in ipairs(api._active_workers or {}) do
+						if worker.village == id and worker.resident == resident_id and
+								worker.travel and worker.travel.job.id == job.id and
+								core.get_us_time() / 1000000 - worker.started < 60 then
+							actively_claimed = true
+							break
+						end
+					end
+					if actively_claimed then break end
+				end
+			end
+		end
+		if actively_claimed and job.kind == "gather" and stone_area_ids[job.area_id] and
+				job.expected and (job.expected.name == "default:stone" or
+					api.gallery_ore_drops and api.gallery_ore_drops[job.expected.name]) then
+			stone_job_pending = true
+			break
+		end
+	end
+	if not descent_job and not stone_job_pending and api.find_auto_quarry and
+			#(village.resource_areas or {}) < 8 then
 		local now = core.get_us_time() / 1000000
 		if now >= (next_quarry_search[id] or 0) then
 			-- Quarry surveys are intentionally incremental and bounded, so retry
@@ -495,23 +546,29 @@ function api.plan_mining_supplies(id)
 			-- delay per 8k probes made an unclaimed stone shortage look like idle
 			-- villagers for many minutes.
 			next_quarry_search[id] = now + 10
-			local candidate = api.find_auto_quarry(village.meeting, actor)
+			local candidate = api.find_auto_quarry(village.meeting, actor,
+				village.resource_areas or {})
 			if candidate then
 				local areas = api._copy(village.resource_areas or {})
-				local used = {}
-				for _, area in ipairs(areas) do used[area.id] = true end
-				if not used[candidate.id] then
-					areas[#areas + 1] = candidate
-					if api.set_resource_areas(id, areas) then quarry = candidate end
+				areas[#areas + 1] = candidate
+				if api.set_resource_areas(id, areas) then
+					quarry = candidate
+					core.log("action", "[fm_villagers] event=quarry_expansion village=" ..
+						tostring(id) .. " area=" .. tostring(candidate.id) .. " bounds=" ..
+						core.pos_to_string(candidate.min) .. ".." .. core.pos_to_string(candidate.max))
 				end
 			end
 		end
+	end
+	if not descent_job and not quarry then
+		return nil, #(village.resource_areas or {}) >= 8 and
+			"no stone area and resource area limit reached" or
+			"no registered stone area; automatic quarry survey found no site yet"
 	end
 	if quarry and not descent_job then
 		local overburden_job = queue_quarry_overburden(id, village, quarry)
 		if overburden_job then return overburden_job end
 	end
-	if not need_cobble and not need_ore then return end
 	local probe = {kind="gather", expected={name="default:stone"}, drop_name="default:cobble"}
 	local free, resident_best_time = {}, nil
 	local stone_area_ids = {}
@@ -573,12 +630,12 @@ function api.plan_mining_supplies(id)
 	end
 	if resident_best_time then
 		link_stone_jobs(id)
-		return
+		return nil, "resident already has a usable pickaxe; waiting for gather survey"
 	end
-	if #free == 0 then return end
+	if #free == 0 then return nil, "no idle resident can fetch or craft a pickaxe" end
 	local stock = api.get_stockpile(id, actor)
 	local locks = api.get_stockpile_slot_locks(id, actor)
-	if not stock or not locks then return end
+	if not stock or not locks then return nil, "stockpile inventory unavailable" end
 	local best_tool = stock_tool
 	if best_tool then
 		fetch_id = api.queue_tool_pickup(id, free[1], actor, best_tool)
@@ -615,4 +672,5 @@ function api.plan_mining_supplies(id)
 			if recipe then return api.queue_processing(id, actor, recipe) end
 		end
 	end
+	return nil, "no pickaxe in stock and no complete wood pick recipe available"
 end

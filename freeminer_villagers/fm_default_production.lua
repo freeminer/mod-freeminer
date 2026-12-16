@@ -52,6 +52,29 @@ end
 function api.queue_tree(village_id,area_id,base,planned)
 	local village=api._load(village_id)
 	local area=village and api.area_for(village,area_id)
+	if not village or not area or not base or not api.is_safe_node_position(base) then
+		return nil,"invalid tree site"
+	end
+	local observed=core.get_node_or_nil(base)
+	if not observed or not trunks[observed.name] then return nil,"tree unavailable" end
+	base=copy(base)
+	-- Surveys can return any trunk cell. Find the bottom before reserving a
+	-- tree or creating its replant job, and never cross the approved area.
+	for _=1,3 do
+		local below={x=base.x,y=base.y-1,z=base.z}
+		if not api.is_safe_node_position(below) then return nil,"tree base unavailable" end
+		local lower=core.get_node_or_nil(below)
+		if not lower or lower.name=="ignore" then return nil,"tree base unavailable" end
+		if lower.name~=observed.name then break end
+		if not api.in_approved_area(village,below,area_id) then
+			return nil,"tree base outside resource area"
+		end
+		base=below
+	end
+	local below=core.get_node_or_nil({x=base.x,y=base.y-1,z=base.z})
+	if not below or below.name=="ignore" or below.name==observed.name then
+		return nil,"tree exceeds supported height"
+	end
 	local tree_key=base and area_id..":"..base.x..":"..base.y..":"..base.z
 	for _,job in ipairs(village.jobs) do if job.tree_key==tree_key then return nil,"tree already reserved" end end
 	local node=area and base and core.get_node_or_nil(base)
