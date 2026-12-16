@@ -29,11 +29,9 @@ local lava_tree_max_y = tree_game.lava_max_y or -1000
 
 minetest.register_node(":" .. root_name, {
     description = "Lava Tree Root",
-    tiles = {
-        "default_obsidian.png^[colorize:#FF4A18:70",
-        "default_obsidian.png",
-        "default_obsidian.png^[colorize:#FF3010:45",
-    },
+    tiles = {(tree_game.stone_texture or "default_obsidian.png") .. "^[colorize:#FF4A18:70",
+             (tree_game.stone_texture or "default_obsidian.png"),
+             (tree_game.stone_texture or "default_obsidian.png") .. "^[colorize:#FF3010:45"},
     paramtype = "light",
     light_source = 4,
     is_ground_content = false,
@@ -53,11 +51,9 @@ minetest.register_node(":" .. root_name, {
 
 minetest.register_node(":" .. trunk_name, {
     description = "Lava Tree",
-    tiles = {
-        "default_obsidian.png^[colorize:#FF5A20:80",
-        "default_obsidian.png^[colorize:#FF5A20:80",
-        "default_obsidian.png^[colorize:#FF3010:50",
-    },
+    tiles = {(tree_game.stone_texture or "default_obsidian.png") .. "^[colorize:#FF5A20:80",
+             (tree_game.stone_texture or "default_obsidian.png") .. "^[colorize:#FF5A20:80",
+             (tree_game.stone_texture or "default_obsidian.png") .. "^[colorize:#FF3010:50"},
     paramtype = "light",
     light_source = 4,
     is_ground_content = false,
@@ -155,9 +151,7 @@ local function climate_allows_growth(pos)
     end
 
     local heat = core.get_heat and core.get_heat(pos) or 0
-    return heat >= growth_heat_min and
-        minetest.find_node_near(pos, lava_search_radius,
-            {"group:lava"}) ~= nil
+    return heat >= growth_heat_min and minetest.find_node_near(pos, lava_search_radius, {"group:lava"}) ~= nil
 end
 
 local function position_key(pos)
@@ -179,8 +173,7 @@ local function plan_lava_tree(pos)
             for y = -radius, radius do
                 for z = -radius, radius do
                     local distance = math.abs(x) + math.abs(y) + math.abs(z)
-                    if distance <= radius + 1 and
-                            (distance <= radius or math.random(3) ~= 1) then
+                    if distance <= radius + 1 and (distance <= radius or math.random(3) ~= 1) then
                         local target = offset(center, x, y, z)
                         local key = position_key(target)
                         if not plan[key] then
@@ -202,12 +195,19 @@ local function plan_lava_tree(pos)
         add(offset(pos, 0, y, 0), trunk_name)
     end
 
-    local directions = {
-        {x = 1, z = 0},
-        {x = -1, z = 0},
-        {x = 0, z = 1},
-        {x = 0, z = -1},
-    }
+    local directions = {{
+        x = 1,
+        z = 0,
+    }, {
+        x = -1,
+        z = 0,
+    }, {
+        x = 0,
+        z = 1,
+    }, {
+        x = 0,
+        z = -1,
+    }}
 
     for index, direction in ipairs(directions) do
         if math.random(5) ~= 1 then
@@ -216,8 +216,7 @@ local function plan_lava_tree(pos)
             local tip
             for distance = 1, length do
                 local rise = math.floor(distance / 3)
-                tip = offset(pos, direction.x * distance,
-                    branch_y + rise, direction.z * distance)
+                tip = offset(pos, direction.x * distance, branch_y + rise, direction.z * distance)
                 add(tip, trunk_name)
             end
             add_crown_cluster(tip, math.random(1, 2))
@@ -242,17 +241,13 @@ local function can_replace_with_tree(pos)
 end
 
 local function consume_lava(pos, amount)
-    local minp = offset(pos, -lava_search_radius, -lava_search_radius,
-        -lava_search_radius)
-    local maxp = offset(pos, lava_search_radius, lava_search_radius,
-        lava_search_radius)
-    local lava_positions = minetest.find_nodes_in_area(minp, maxp,
-        {"group:lava"})
+    local minp = offset(pos, -lava_search_radius, -lava_search_radius, -lava_search_radius)
+    local maxp = offset(pos, lava_search_radius, lava_search_radius, lava_search_radius)
+    local lava_positions = minetest.find_nodes_in_area(minp, maxp, {"group:lava"})
     local available = 0
 
     for _, lava_pos in ipairs(lava_positions) do
-        available = available +
-            math.max(0, minetest.get_node_level(lava_pos) - 1)
+        available = available + math.max(0, minetest.get_node_level(lava_pos) - 1)
     end
     if available < amount then
         return false
@@ -279,13 +274,11 @@ local function grow_lava_tree(pos)
     end
 
     local below = minetest.get_node_or_nil(offset(pos, 0, -1, 0))
-    if not below or
-            (not root_substrates[below.name] and below.name ~= root_name) then
+    if not below or (not root_substrates[below.name] and below.name ~= root_name) then
         return false
     end
 
-    if minetest.is_area_protected(offset(pos, -7, -1, -7),
-            offset(pos, 7, 14, 7), "", 2) then
+    if minetest.is_area_protected(offset(pos, -7, -1, -7), offset(pos, 7, 14, 7), "", 2) then
         return false
     end
 
@@ -324,13 +317,9 @@ minetest.register_node(":" .. bud_name, {
     description = "Lava Tree Bud",
     drawtype = "plantlike",
     visual_scale = 0.8,
-    tiles = {
-        tree_game.crystal_texture .. "^[colorize:#FF4A10:210",
-    },
-    inventory_image =
-        tree_game.crystal_texture .. "^[colorize:#FF4A10:210",
-    wield_image =
-        tree_game.crystal_texture .. "^[colorize:#FF4A10:210",
+    tiles = {tree_game.crystal_texture .. "^[colorize:#FF4A10:210"},
+    inventory_image = tree_game.crystal_texture .. "^[colorize:#FF4A10:210",
+    wield_image = tree_game.crystal_texture .. "^[colorize:#FF4A10:210",
     paramtype = "light",
     light_source = 7,
     sunlight_propagates = true,
@@ -380,19 +369,19 @@ minetest.register_node(":" .. bud_name, {
         local target = minetest.get_node_or_nil(pos)
         local target_def = target and minetest.registered_nodes[target.name]
         if not target_def or not target_def.buildable_to or
-                not minetest.find_node_near(pos, lava_search_radius,
-                    {"group:lava"}) then
+            not minetest.find_node_near(pos, lava_search_radius, {"group:lava"}) then
             return itemstack
         end
 
         local player_name = placer and placer:get_player_name() or ""
-        if minetest.is_area_protected(offset(pos, -7, -1, -7),
-                offset(pos, 7, 14, 7), player_name, 2) then
+        if minetest.is_area_protected(offset(pos, -7, -1, -7), offset(pos, 7, 14, 7), player_name, 2) then
             minetest.record_protection_violation(pos, player_name)
             return itemstack
         end
 
-        minetest.set_node(pos, {name = bud_name})
+        minetest.set_node(pos, {
+            name = bud_name,
+        })
         if not minetest.is_creative_enabled(player_name) then
             itemstack:take_item()
         end
@@ -418,24 +407,24 @@ minetest.register_abm({
     nodenames = seeding_substrates,
     neighbors = {"group:lava"},
     neighbors_range = lava_search_radius + 1, -- The bud is above the substrate.
-    interval = 60,
-    chance = 100,
+    interval = 300,
+    chance = 15000,
     catch_up = false,
     action = function(pos)
         local bud_pos = offset(pos, 0, 1, 0)
         local target = minetest.get_node_or_nil(bud_pos)
         local target_def = target and minetest.registered_nodes[target.name]
-        if not target_def or not target_def.buildable_to or
-                minetest.is_protected(bud_pos, "") or
-                not climate_allows_growth(bud_pos) then
+        if not target_def or not target_def.buildable_to or minetest.is_protected(bud_pos, "") or
+            not climate_allows_growth(bud_pos) then
             return
         end
 
-        if minetest.find_node_near(bud_pos, 16,
-                {root_name, bud_name, trunk_name}) then
+        if minetest.find_node_near(bud_pos, 16, {root_name, bud_name, trunk_name}) then
             return
         end
 
-        minetest.set_node(bud_pos, {name = bud_name})
+        minetest.set_node(bud_pos, {
+            name = bud_name,
+        })
     end,
 })

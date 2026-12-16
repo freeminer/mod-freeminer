@@ -18,11 +18,8 @@ local frozen_substrates = {
 
 minetest.register_node(":" .. root_name, {
     description = "Ice Tree Root",
-    tiles = {
-        "default_snow.png",
-        "default_ice.png",
-        "default_ice.png",
-    },
+    tiles = {(tree_game.snow_texture or "default_snow.png"), (tree_game.ice_texture or "default_ice.png"),
+             (tree_game.ice_texture or "default_ice.png")},
     paramtype = "light",
     sunlight_propagates = true,
     is_ground_content = false,
@@ -41,7 +38,7 @@ minetest.register_node(":" .. root_name, {
 minetest.register_node(":" .. trunk_name, {
     description = "Ice Tree",
     drawtype = "glasslike",
-    tiles = {"default_ice.png"},
+    tiles = {(tree_game.ice_texture or "default_ice.png")},
     paramtype = "light",
     sunlight_propagates = true,
     use_texture_alpha = true,
@@ -62,7 +59,7 @@ minetest.register_node(":" .. leaves_name, {
     description = "Ice Tree Snow",
     drawtype = "allfaces_optional",
     waving = 1,
-    tiles = {"default_snow.png"},
+    tiles = {(tree_game.snow_texture or "default_snow.png")},
     paramtype = "light",
     sunlight_propagates = true,
     walkable = false,
@@ -99,8 +96,7 @@ local function climate_allows_growth(pos)
     end
 
     local humidity = core.get_humidity and core.get_humidity(pos) or 0
-    return humidity >= 35 or
-        minetest.find_node_near(pos, 2, {"group:water"}) ~= nil
+    return humidity >= 35 or minetest.find_node_near(pos, 2, {"group:water"}) ~= nil
 end
 
 local function position_key(pos)
@@ -122,8 +118,7 @@ local function plan_ice_tree(pos)
             for y = -radius, radius do
                 for z = -radius, radius do
                     local distance = math.abs(x) + math.abs(y) + math.abs(z)
-                    if distance <= radius + 1 and
-                            (distance <= radius or math.random(3) ~= 1) then
+                    if distance <= radius + 1 and (distance <= radius or math.random(3) ~= 1) then
                         local target = offset(center, x, y, z)
                         local key = position_key(target)
                         if not plan[key] then
@@ -142,12 +137,19 @@ local function plan_ice_tree(pos)
         add(offset(pos, 0, y, 0), trunk_name)
     end
 
-    local directions = {
-        {x = 1, z = 0},
-        {x = -1, z = 0},
-        {x = 0, z = 1},
-        {x = 0, z = -1},
-    }
+    local directions = {{
+        x = 1,
+        z = 0,
+    }, {
+        x = -1,
+        z = 0,
+    }, {
+        x = 0,
+        z = 1,
+    }, {
+        x = 0,
+        z = -1,
+    }}
 
     for index, direction in ipairs(directions) do
         if math.random(4) ~= 1 then
@@ -156,8 +158,7 @@ local function plan_ice_tree(pos)
             local tip
             for distance = 1, length do
                 local rise = distance == length and math.random(0, 1) or 0
-                tip = offset(pos, direction.x * distance,
-                    branch_y + rise, direction.z * distance)
+                tip = offset(pos, direction.x * distance, branch_y + rise, direction.z * distance)
                 add(tip, trunk_name)
             end
             add_snow_cluster(tip, math.random(1, 2))
@@ -188,13 +189,11 @@ local function grow_ice_tree(pos)
     end
 
     local below = minetest.get_node_or_nil(offset(pos, 0, -1, 0))
-    if not below or
-            (not frozen_substrates[below.name] and below.name ~= root_name) then
+    if not below or (not frozen_substrates[below.name] and below.name ~= root_name) then
         return false
     end
 
-    if minetest.is_area_protected(offset(pos, -6, -1, -6),
-            offset(pos, 6, 13, 6), "", 2) then
+    if minetest.is_area_protected(offset(pos, -6, -1, -6), offset(pos, 6, 13, 6), "", 2) then
         return false
     end
 
@@ -210,7 +209,9 @@ local function grow_ice_tree(pos)
     end
 
     for _, placement in pairs(plan) do
-        minetest.set_node(placement.pos, {name = placement.name})
+        minetest.set_node(placement.pos, {
+            name = placement.name,
+        })
     end
     return true
 end
@@ -224,13 +225,9 @@ minetest.register_node(":" .. sapling_name, {
     drawtype = "plantlike",
     waving = 1,
     visual_scale = 0.75,
-    tiles = {
-        tree_game.crystal_texture .. "^[colorize:#BDEEFF:190",
-    },
-    inventory_image =
-        tree_game.crystal_texture .. "^[colorize:#BDEEFF:190",
-    wield_image =
-        tree_game.crystal_texture .. "^[colorize:#BDEEFF:190",
+    tiles = {tree_game.crystal_texture .. "^[colorize:#BDEEFF:190"},
+    inventory_image = tree_game.crystal_texture .. "^[colorize:#BDEEFF:190",
+    wield_image = tree_game.crystal_texture .. "^[colorize:#BDEEFF:190",
     paramtype = "light",
     sunlight_propagates = true,
     walkable = false,
@@ -278,13 +275,14 @@ minetest.register_node(":" .. sapling_name, {
         end
 
         local player_name = placer and placer:get_player_name() or ""
-        if minetest.is_area_protected(offset(pos, -6, -1, -6),
-                offset(pos, 6, 13, 6), player_name, 2) then
+        if minetest.is_area_protected(offset(pos, -6, -1, -6), offset(pos, 6, 13, 6), player_name, 2) then
             minetest.record_protection_violation(pos, player_name)
             return itemstack
         end
 
-        minetest.set_node(pos, {name = sapling_name})
+        minetest.set_node(pos, {
+            name = sapling_name,
+        })
         if not minetest.is_creative_enabled(player_name) then
             itemstack:take_item()
         end
@@ -307,37 +305,31 @@ tree_game.register_leafdecay({
 -- Populate cold snowy regions without modifying ordinary snow or ice nodes.
 minetest.register_abm({
     label = "Freeminer ice tree crystal seeding",
-    nodenames = {
-        tree_game.snow,
-        tree_game.snowblock,
-        tree_game.ice,
-        tree_game.cave_ice,
-    },
-    interval = 60,
-    chance = 5000,
+    nodenames = {tree_game.snow, tree_game.snowblock, tree_game.ice, tree_game.cave_ice},
+    interval = 300,
+    chance = 10000,
     catch_up = false,
     action = function(pos)
         local crystal_pos = offset(pos, 0, 1, 0)
         local target = minetest.get_node_or_nil(crystal_pos)
         local target_def = target and minetest.registered_nodes[target.name]
-        if not target_def or not target_def.buildable_to or
-                minetest.is_protected(crystal_pos, "") then
+        if not target_def or not target_def.buildable_to or minetest.is_protected(crystal_pos, "") then
             return
         end
 
         local heat = core.get_heat and core.get_heat(crystal_pos) or 100
-        local humidity = core.get_humidity and
-            core.get_humidity(crystal_pos) or 0
+        local humidity = core.get_humidity and core.get_humidity(crystal_pos) or 0
         local light = minetest.get_node_light(crystal_pos, 0.5) or 0
         if heat > -8 or humidity < 35 or light < 8 then
             return
         end
 
-        if minetest.find_node_near(crystal_pos, 12,
-                {trunk_name, sapling_name}) then
+        if minetest.find_node_near(crystal_pos, 12, {trunk_name, sapling_name}) then
             return
         end
 
-        minetest.set_node(crystal_pos, {name = sapling_name})
+        minetest.set_node(crystal_pos, {
+            name = sapling_name,
+        })
     end,
 })
