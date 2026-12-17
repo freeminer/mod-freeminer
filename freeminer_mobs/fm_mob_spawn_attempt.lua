@@ -62,7 +62,9 @@ return function(core, context)
 				is_swimmer = swims == true
 			end
 		end
-		if not spawn_context or type(core.native_mob_spawn_column_batch) ~= "function" or
+		if not spawn_context or
+				type(core.native_mob_spawn_column_batch) ~= "function" or
+				type(core.native_mob_spawn_context_dominant_rejection) ~= "function" or
 				type(core.native_mob_spawn_validate_candidate_at) ~= "function" then
 			reject("native_spawn_context_unavailable", "native_column")
 			return false, "native_spawn_context_unavailable"
@@ -93,12 +95,11 @@ return function(core, context)
 			local y_offset = math.random(-8, 8)
 			local next_row = 0
 			repeat
-			local query_ok, native_result, native_rejections, native_next_row =
+			local query_ok, native_result, native_next_row =
 				pcall(core.native_mob_spawn_column_batch,
 				x, z, y_start, spawn_context, y_start, climate_cache, y_offset,
 				trace_enabled, next_row)
-			if not query_ok or (trace_enabled and type(native_result) ~= "table") or
-					(not trace_enabled and type(native_rejections) ~= "table") then
+			if not query_ok or (trace_enabled and type(native_result) ~= "table") then
 				reject("native_column_unavailable", "native_column")
 				return false, "native_column_unavailable"
 			end
@@ -116,15 +117,6 @@ return function(core, context)
 						next_native_row > 17 then
 					reject("native_column_unavailable", "native_column")
 					return false, "native_column_unavailable"
-				end
-				for rejection_reason, count in pairs(native_rejections) do
-					if type(rejection_reason) ~= "string" or type(count) ~= "number" or
-							count < 1 or count % 1 ~= 0 then
-						reject("native_column_unavailable", "native_column")
-						return false, "native_column_unavailable"
-					end
-					failures[rejection_reason] =
-						(failures[rejection_reason] or 0) + count
 				end
 			end
 			local row_count = trace_enabled and 17 or (candidate_y and 1 or 0)
@@ -273,17 +265,13 @@ return function(core, context)
 			end
 			until trace_enabled or next_row >= 17
 		end
-		local most_common = "no_candidate"
-		local most_common_count = 0
-		for reason, count in pairs(failures) do
-			-- Empty vertical probes routinely dominate otherwise useful failures.
-			if reason ~= "ground" and (count > most_common_count or
-					(count == most_common_count and reason < most_common)) then
-				most_common = reason
-				most_common_count = count
-			end
+		local summary_ok, most_common = pcall(
+			core.native_mob_spawn_context_dominant_rejection,
+			spawn_context, failures)
+		if not summary_ok or type(most_common) ~= "string" then
+			return false, "native_rejection_summary_unavailable",
+				permanent_population_detail
 		end
-		if most_common_count == 0 and failures.ground then most_common = "ground" end
 		return false, most_common, permanent_population_detail
 	end
 

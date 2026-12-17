@@ -29,7 +29,7 @@ return function(core, common_properties, biome_sets)
 		animation_walk_start = 1,
 		animation_walk_end = 21,
 		animation_walk_fps = 15,
-		hunt_players = core.settings:get_bool("fm_spider_hunt_players", false),
+		hunt_players_setting = "fm_spider_hunt_players",
 		hunt_player_rule = {
 			surface_search = 96, depth_min = 0.01, depth_max = 96,
 			cover_distance = 16, biomes = spider_cave_biomes,
@@ -62,8 +62,7 @@ return function(core, common_properties, biome_sets)
 	}
 	sand_scorpion.initial_properties.visual_size = {x = 0.8, y = 0.8}
 	sand_scorpion.home_radius = 20
-	sand_scorpion.hunt_players = core.settings:get_bool(
-		"fm_sand_scorpion_hunt_players", false)
+	sand_scorpion.hunt_players_setting = "fm_sand_scorpion_hunt_players"
 	sand_scorpion.hunt_species = {"freeminer:dune_hare", "freeminer:rabbit"}
 	sand_scorpion.hunt_groups = {}
 	sand_scorpion.hunt_radius = 8
@@ -100,8 +99,7 @@ return function(core, common_properties, biome_sets)
 		"(fm_mob_spider.png^[colorize:#38323e:70)"
 	}
 	deep_cave_spider.home_radius = 28
-	deep_cave_spider.hunt_players = core.settings:get_bool(
-		"fm_deep_cave_spider_hunt_players", false)
+	deep_cave_spider.hunt_players_setting = "fm_deep_cave_spider_hunt_players"
 	deep_cave_spider.hunt_radius = 12
 	deep_cave_spider.hunt_cover_distance = 16
 	deep_cave_spider.hunt_reach = 1.4
@@ -131,8 +129,7 @@ return function(core, common_properties, biome_sets)
 	}
 	deep_crawler.initial_properties.visual_size = {x = 0.9, y = 0.9}
 	deep_crawler.home_radius = 36
-	deep_crawler.hunt_players = core.settings:get_bool(
-		"fm_deep_crawler_hunt_players", false)
+	deep_crawler.hunt_players_setting = "fm_deep_crawler_hunt_players"
 	deep_crawler.hunt_radius = 14
 	deep_crawler.hunt_reach = 1.5
 	deep_crawler.hunt_damage = 4
@@ -183,8 +180,8 @@ return function(core, common_properties, biome_sets)
 		animation_attack_end = 49,
 		animation_attack_fps = 15,
 		animation_attack_duration = 0.9,
-		hunt_players = core.settings:get_bool(
-			"fm_bramble_prowler_hunt_players", true),
+		hunt_players_setting = "fm_bramble_prowler_hunt_players",
+		hunt_players_setting_default = true,
 		hunt_player_rule = {
 			surface_search = 96, depth_min = 0, depth_max = 2,
 			max_light = 8, target_light_only = true,
@@ -223,8 +220,7 @@ return function(core, common_properties, biome_sets)
 	frost_stalker.home_radius = 20
 	frost_stalker.hunt_leash = 16
 	frost_stalker.hunt_duration = 16
-	frost_stalker.hunt_players = core.settings:get_bool(
-		"fm_frost_stalker_hunt_players", true)
+	frost_stalker.hunt_players_setting = "fm_frost_stalker_hunt_players"
 	frost_stalker.spawn_min_level = 2
 	frost_stalker.spawn_max_level = 4
 	frost_stalker.spawn_min_temperature = -25

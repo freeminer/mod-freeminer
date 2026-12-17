@@ -135,6 +135,24 @@ assert(not v.record_planned_gather_failure("quarry_retry",1))
 assert(v.record_planned_gather_failure("quarry_retry",1))
 assert(v.is_gather_site_avoided("quarry_retry",pos(9)))
 assert(#v.get("quarry_retry").jobs == 0)
+do
+local idle_retry = v._load("quarry_retry")
+idle_retry.jobs = {{id=2,kind="gather",area_id="idle_gather",planned=false,
+	work_pos=pos(11),target=pos(10)}}
+assert(v._save(idle_retry))
+assert(not v.record_planned_gather_failure("quarry_retry",2))
+assert(not v.record_planned_gather_failure("quarry_retry",2))
+assert(v.record_planned_gather_failure("quarry_retry",2))
+assert(v.is_gather_site_avoided("quarry_retry",pos(11)) and
+	#v.get("quarry_retry").jobs == 0,
+	"legacy automatic idle gathering must retire after repeated route failures")
+idle_retry = v._load("quarry_retry")
+idle_retry.jobs = {{id=3,kind="gather",area_id="idle_gather",planned=false,
+	harvest_phase="harvested",work_pos=pos(12),target=pos(10)}}
+assert(v._save(idle_retry))
+for _=1,4 do assert(not v.record_planned_gather_failure("quarry_retry",3)) end
+assert(#v.get("quarry_retry").jobs == 1, "harvest journals must not be discarded")
+end
 local definition = definitions["freeminer_villagers:villager"]
 core.add_native_mob = function(_, _, options)
 	local object = {set_properties = function() end}

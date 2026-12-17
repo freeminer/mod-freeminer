@@ -1,6 +1,12 @@
 -- Exercise real lease release and planned-site retry accounting.
 local api = freeminer_villagers
 core.register_on_mods_loaded(function() core.after(0, function()
+	local eligible = assert(core.native_mob_gather_recovery_eligible)
+	assert(eligible({kind="gather",area_id="idle_gather",planned=false}))
+	assert(eligible({kind="gather",planned=true}))
+	assert(not eligible({kind="gather",area_id="manual",planned=false}))
+	assert(not eligible({kind="gather",area_id="idle_gather",harvest_phase="harvested"}))
+	assert(not eligible({kind="gather",area_id="idle_gather",resident="worker"}))
 	local p = {x=0,y=10,z=0}
 	assert(api.create("retryprobe",p,p))
 	assert(api.add_homeless_resident("retryprobe","worker","farmer"))

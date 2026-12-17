@@ -56,7 +56,7 @@ core.register_native_mob("freeminer:wolf", {
 		"freeminer:snow_hare", "freeminer:dune_hare",
 		"freeminer:cliff_goat"},
 	hunt_lua_entities = wolf_lua_prey,
-	hunt_players = core.settings:get_bool("fm_wolf_hunt_players", false),
+	hunt_players_setting = "fm_wolf_hunt_players",
 	hunt_player_habitat = "any",
 	hunt_radius = 12,
 	hunt_reach = 1.5,

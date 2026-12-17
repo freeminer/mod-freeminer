@@ -30,7 +30,7 @@ return function(core)
 	-- Keep the guardian anchored to its saved chamber instead of allowing a
 	-- cave prey sighting to pull it into a neighboring cave system.
 	guardian.hunt_territory_radius = 20
-	guardian.hunt_players = core.settings:get_bool("fm_stone_guardian_hunt_players", false)
+	guardian.hunt_players_setting = "fm_stone_guardian_hunt_players"
 	guardian.hunt_groups = {"cave_prey"}
 	guardian.hunt_radius = 12
 	guardian.hunt_leash = 16

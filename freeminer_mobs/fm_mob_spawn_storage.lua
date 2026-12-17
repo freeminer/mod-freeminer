@@ -111,6 +111,79 @@ local function save_spawn_markers()
 	end
 	return true
 end
+local function try_native_spawn_marker_mutation(key, operation, arguments)
+	if type(core.native_mob_spawn_marker_mutate) ~= "function" or
+			type(core.native_mob_spawn_marker_rollback) ~= "function" then
+		return nil
+	end
+	local ok, changed, journal = pcall(core.native_mob_spawn_marker_mutate,
+		spawn_markers, key, operation, arguments)
+	if not ok or type(changed) ~= "boolean" then
+		spawn_marker_index = nil
+		return false
+	end
+	if not changed then return false end
+	if journal == nil then return true end
+	if type(journal) ~= "table" or type(journal.exists) ~= "boolean" or
+			(journal.exists and type(journal.marker) ~= "table") then
+		spawn_marker_index = nil
+		return false
+	end
+	if save_spawn_markers() then return true end
+	local rollback_ok, rolled_back = pcall(core.native_mob_spawn_marker_rollback,
+		spawn_markers, key, journal)
+	if not rollback_ok or rolled_back ~= true then
+		spawn_marker_index = nil
+	elseif spawn_marker_index and
+			type(core.native_mob_spawn_marker_index_sync) == "function" then
+		local sync_ok, count = pcall(core.native_mob_spawn_marker_index_sync,
+			spawn_marker_index, key, journal.exists)
+		if not sync_ok or type(count) ~= "number" then spawn_marker_index = nil end
+	end
+	return false
+end
+local function sync_spawn_marker_index(key, present)
+	if not spawn_marker_index or
+			type(core.native_mob_spawn_marker_index_sync) ~= "function" then
+		return
+	end
+	local ok, count = pcall(core.native_mob_spawn_marker_index_sync,
+		spawn_marker_index, key, present)
+	if not ok or type(count) ~= "number" then spawn_marker_index = nil end
+end
+local function try_native_spawn_marker_resolve(key, species, now)
+	if type(core.native_mob_spawn_marker_resolve) ~= "function" or
+			type(core.native_mob_spawn_marker_rollback) ~= "function" then
+		return nil
+	end
+	local ok, blocked, journal, present, reason = pcall(
+		core.native_mob_spawn_marker_resolve, spawn_markers, key, species, now,
+		SPAWN_MARKER_RETRY_SECONDS)
+	if not ok or type(blocked) ~= "boolean" or type(present) ~= "boolean" then
+		return nil
+	end
+	if journal == nil then
+		spawn_marker_scan_warned = false
+		return blocked
+	end
+	if type(journal) ~= "table" or type(journal.exists) ~= "boolean" or
+			(journal.exists and type(journal.marker) ~= "table") then
+		return nil
+	end
+	if not save_spawn_markers() then
+		local rollback_ok, rolled_back = pcall(core.native_mob_spawn_marker_rollback,
+			spawn_markers, key, journal)
+		if rollback_ok and rolled_back == true then
+			sync_spawn_marker_index(key, journal.exists)
+		else
+			spawn_marker_index = nil
+		end
+		return true
+	end
+	sync_spawn_marker_index(key, present)
+	spawn_marker_scan_warned = false
+	return blocked
+end
 local function load_spawn_markers(now)
 	if not valid_spawn_gametime(now) then return false end
 	spawn_markers = {}
@@ -387,6 +460,8 @@ local function native_mob_home_coordinate(position)
 end
 local function resolve_spawn_marker(species, block, now)
 	local key = spawn_cooldown_key(species, block)
+	local native_result = try_native_spawn_marker_resolve(key, species, now)
+	if native_result ~= nil then return native_result end
 	local marker = spawn_markers[key]
 	if not marker then
 		return false
@@ -465,6 +540,18 @@ local function begin_spawn_marker(species, block, cooldown, now, landmark_cell_s
 		for _ in pairs(spawn_markers) do count = count + 1 end
 		if count >= MAX_SPAWN_MARKERS then return false end
 	end
+	local native_result = try_native_spawn_marker_mutation(key, "begin", {
+		created=now, cooldown=math.max(0, cooldown or 0),
+		landmark=(type(landmark_cell_size) == "number" and
+			landmark_cell_size > 0) or species == "freeminer:stone_guardian"})
+	if native_result ~= nil then
+		if not native_result and index_reserved and spawn_marker_index then
+			local ok, count = pcall(core.native_mob_spawn_marker_index_sync,
+				spawn_marker_index, key, false)
+			if not ok or type(count) ~= "number" then spawn_marker_index = nil end
+		end
+		return native_result
+	end
 	set_spawn_marker(key, {state="pending", created=now,
 		landmark=(type(landmark_cell_size) == "number" and
 			landmark_cell_size > 0) or species == "freeminer:stone_guardian",
@@ -474,7 +561,10 @@ local function begin_spawn_marker(species, block, cooldown, now, landmark_cell_s
 	return false
 end
 local function record_spawn_marker_position(species, block, position)
-	local marker = spawn_markers[spawn_cooldown_key(species, block)]
+	local key = spawn_cooldown_key(species, block)
+	local native_result = try_native_spawn_marker_mutation(key, "position", position)
+	if native_result ~= nil then return native_result end
+	local marker = spawn_markers[key]
 	if not marker or marker.state ~= "pending" then return false end
 	local home = {x=native_mob_home_coordinate(position.x),
 		y=native_mob_home_coordinate(position.y),
@@ -494,7 +584,11 @@ local function record_spawn_marker_guid(species, block, position, guid)
 	if not valid_spawn_guid(guid) then
 		return false
 	end
-	local marker = spawn_markers[spawn_cooldown_key(species, block)]
+	local key = spawn_cooldown_key(species, block)
+	local arguments = {x=position.x, y=position.y, z=position.z, guid=guid}
+	local native_result = try_native_spawn_marker_mutation(key, "guid", arguments)
+	if native_result ~= nil then return native_result end
+	local marker = spawn_markers[key]
 	if not marker or marker.state ~= "pending" then return false end
 	local x, y, z = native_mob_home_coordinate(position.x),
 		native_mob_home_coordinate(position.y), native_mob_home_coordinate(position.z)
@@ -510,7 +604,10 @@ local function record_spawn_marker_guid(species, block, position, guid)
 	return false
 end
 local function forget_spawn_marker_position(species, block, position)
-	local marker = spawn_markers[spawn_cooldown_key(species, block)]
+	local key = spawn_cooldown_key(species, block)
+	local native_result = try_native_spawn_marker_mutation(key, "forget", position)
+	if native_result ~= nil then return native_result end
+	local marker = spawn_markers[key]
 	if not marker or marker.state ~= "pending" then return false end
 	local x, y, z = native_mob_home_coordinate(position.x),
 		native_mob_home_coordinate(position.y),
@@ -527,6 +624,9 @@ local function forget_spawn_marker_position(species, block, position)
 end
 local function finish_spawn_marker(species, block, cooldown, now)
 	local key = spawn_cooldown_key(species, block)
+	local native_result = try_native_spawn_marker_mutation(key, "finish", {
+		now=now, cooldown=cooldown or 0, retry=SPAWN_MARKER_RETRY_SECONDS})
+	if native_result ~= nil then return native_result end
 	local marker = spawn_markers[key]
 	if not marker then
 		return false

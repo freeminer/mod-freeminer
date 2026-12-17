@@ -110,7 +110,7 @@ function api.plan_idle_gather(village_id, resident_id, object)
 				end,1,1,4)
 			if standing then
 				local id = api.queue_gather(village_id,AREA_ID,match,standing,
-					name,false,drop)
+					name,true,drop)
 				if id then
 					local updated=api._load(village_id)
 					for _, job in ipairs(updated and updated.jobs or {}) do

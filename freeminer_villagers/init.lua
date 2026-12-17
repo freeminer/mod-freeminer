@@ -716,10 +716,15 @@ function api.record_planned_gather_failure(village_id, job_id)
 	local village = load(village_id)
 	if not village or expire(village_id)[job_id] then return false end
 	for index, job in ipairs(village.jobs) do
-		local retryable_quarry_cut = job.managed_adapter == "quarry_descent"
-		if job.id == job_id and job.kind == "gather" and
-				(job.planned or retryable_quarry_cut) and
-				not job.harvest_phase and not job.resident then
+		local eligible
+		if core.native_mob_gather_recovery_eligible then
+			eligible = core.native_mob_gather_recovery_eligible(job)
+		else
+			eligible = job.kind == "gather" and (job.planned or
+				job.managed_adapter == "quarry_descent" or job.area_id == "idle_gather") and
+				not job.harvest_phase and not job.resident
+		end
+		if job.id == job_id and eligible then
 			local key_id = village_id .. ":" .. job_id
 			local failures = math.min(3, (failed_planned_gathers[key_id] or 0) + 1)
 			if failures < 3 then failed_planned_gathers[key_id] = failures; return false end

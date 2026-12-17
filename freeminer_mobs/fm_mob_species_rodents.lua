@@ -42,44 +42,9 @@ local function rat_definition(level_salt, min_level, max_level, min_temperature,
 }
 end
 
-		local function
-		configure_rat_brain(definition, prefix)
-	local mode = core.settings:get(prefix .. "_brain_mode") or "rules"
-	local model = core.settings:get(prefix .. "_brain_model") or ""
-	local inherit = core.settings:get_bool(prefix .. "_brain_inherit", false)
-	local mutation_chance = tonumber(core.settings:get(prefix .. "_brain_mutation_chance")) or 0
-	if mutation_chance ~= math.floor(mutation_chance) or
-			mutation_chance < 0 or mutation_chance > 1000 then
-		core.log("warning", "[freeminer_mobs] invalid " .. prefix .. "_brain_mutation_chance; using 0")
-		mutation_chance = 0
-	end
-	if mode ~= "rules" and mode ~= "shadow" and mode ~= "active" then
-		core.log("warning", "[freeminer_mobs] invalid " .. prefix .. "_brain_mode; using rules")
-		mode = "rules"
-	end
-	if (mode ~= "rules" or inherit) and
-			(model == "" or #model > 128 or model:find("\0", 1, true) or
-				model:find("/", 1, true) or model:find("\\", 1, true) or
-				model == "." or model == "..") then
-		core.log("warning", "[freeminer_mobs] missing or invalid " .. prefix .. "_brain_model; using rules")
-		mode = "rules"
-		inherit = false
-		mutation_chance = 0
-	end
-	if not inherit and mutation_chance > 0 then
-		core.log("warning", "[freeminer_mobs] " .. prefix .. " brain mutation needs inheritance; using 0")
-		mutation_chance = 0
-	end
-	definition.brain_mode = mode
-	definition.brain_model = (mode ~= "rules" or inherit) and model or ""
-	definition.brain_inherit = inherit
-	definition.brain_mutation_chance = mutation_chance
-	return definition
-end
-
-core.register_native_mob("freeminer:rat", configure_rat_brain(
+core.register_native_mob("freeminer:rat", core.native_mob_configure_brain(
 	rat_definition(19, 1, 3, -10, 55), "fm_mob_rat"))
-local cave_rat = configure_rat_brain(
+local cave_rat = core.native_mob_configure_brain(
 	rat_definition(83, 1, 4, -5, 45, 25), "fm_mob_cave_rat")
 cave_rat.groups = {"cave_prey"}
 core.register_native_mob("freeminer:cave_rat", cave_rat)

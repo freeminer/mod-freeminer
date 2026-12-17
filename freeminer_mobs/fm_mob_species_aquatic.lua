@@ -114,7 +114,7 @@ return function(core, common_properties, fish_food_nodes, fish_food_regrowth,
 			hunt_species = {"freeminer:fish", "freeminer:clownfish"}, hunt_radius = 12,
 			hunt_reach = 1.5, hunt_damage = 3, hunt_interval = 2, hunt_duration = 20,
 			hunt_leash = 24,
-			hunt_players = core.settings:get_bool("fm_shark_hunt_players", false),
+			hunt_players_setting = "fm_shark_hunt_players",
 			hunt_player_habitat = "water",
 			spawn_min_temperature = 0, spawn_max_temperature = 100,
 		})
@@ -193,6 +193,8 @@ return function(core, common_properties, fish_food_nodes, fish_food_regrowth,
 		cave_shark.water_cold_below = -20
 		cave_shark.water_hot_above = 28
 		cave_shark.hunt_players = false
+		cave_shark.hunt_players_setting = nil
+		cave_shark.hunt_players_setting_default = nil
 		cave_shark.hunt_species = {"freeminer:blind_cavefish"}
 		cave_shark.hunt_radius = 7
 		cave_shark.hunt_reach = 1.1
