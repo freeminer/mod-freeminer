@@ -26,3 +26,10 @@ From the engine checkout, run the game-independent checks with:
 With VoxeLibre installed in `games/VoxeLibre`, run the isolated server probe:
 
     python3 mods/freeminer/freeminer_weather/tests/run_voxelibre.py build_-20/freeminer
+
+## Repixture
+
+Repixture's `rp_weather` continues to control storms and the sky. With
+`weather = true`, cold exposed surfaces can accumulate Freeminer snow during
+a storm when `freeminer_trees` is enabled. The native weather API remains
+available to Repixture mods.
