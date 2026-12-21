@@ -14,7 +14,6 @@ return function(core, mob_texture)
 
 	local snow_texture = mob_texture("default_snow.png")
 	local den_texture = mob_texture("default_dry_grass_1.png")
-	local periodic = type(core.register_native_periodic_step) == "function"
 	local function update_tracks()
 		local call_ok, result = pcall(core.get_native_mobs_for_tracks, nil,
 			context, core.get_gametime(), snow_texture, den_texture)
@@ -23,10 +22,19 @@ return function(core, mob_texture)
 				tostring(result))
 		end
 	end
-	if periodic then
-		periodic = core.register_native_periodic_step(1, update_tracks, 1) == true
+	if type(core.register_native_mob_track_step) == "function" then
+		local step_ok, registered = pcall(core.register_native_mob_track_step,
+			context, snow_texture, den_texture)
+		if step_ok and registered == true then return end
+		core.log("error", "[freeminer_mobs] could not register native mob track step")
 	end
-	if not periodic then
+	if type(core.register_native_periodic_step) == "function" then
+		local step_ok, registered = pcall(core.register_native_periodic_step, 1,
+			update_tracks, 1)
+		if step_ok and registered == true then return end
+		core.log("error", "[freeminer_mobs] could not register native track cadence")
+	end
+	if type(core.register_globalstep) == "function" then
 		local elapsed = 0
 		core.register_globalstep(function(dtime)
 			elapsed = elapsed + math.min(dtime, 1)

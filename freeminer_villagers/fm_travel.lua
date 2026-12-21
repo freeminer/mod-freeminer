@@ -9,21 +9,46 @@ local same_position = deps.same_position
 local save = deps.save
 
 local travel_by_object = {}
-local travel_check_elapsed = 0
-core.register_globalstep(function(dtime)
-	travel_check_elapsed = travel_check_elapsed + dtime
-	if travel_check_elapsed < 1 then return end
-	travel_check_elapsed = 0
-	for object, travel in pairs(travel_by_object) do
-		local active = expire(travel.village)
-		local lease = active[travel.job.id]
-		if not lease or lease.token ~= travel.token then
-			core.set_native_mob_task_target(object, nil)
-			travel_by_object[object] = nil
+local function queued_job(village, job_id)
+	local jobs = village and village.jobs or {}
+	if type(core.native_mob_job_index) == "function" then
+		local ok, index = pcall(core.native_mob_job_index, jobs, job_id)
+		if ok and type(index) == "number" and index % 1 == 0 and index >= 1 and
+				index <= #jobs then
+			local job = jobs[index]
+			if type(job) == "table" and job.id == job_id then return index, job end
 		end
 	end
-end)
-function api.start_travel(id, resident_id, object, duration, reach, eligible)
+	for index, job in ipairs(jobs) do
+		if job.id == job_id then return index, job end
+	end
+end
+local function sweep_travel_leases()
+	if type(core.native_mob_travel_sweep) == "function" then
+		core.native_mob_travel_sweep(travel_by_object)
+	else
+		for object, travel in pairs(travel_by_object) do
+			local lease = expire(travel.village)[travel.job.id]
+			if not lease or lease.token ~= travel.token then
+				core.set_native_mob_task_target(object, nil)
+				travel_by_object[object] = nil
+			end
+		end
+	end
+end
+local periodic = type(core.register_native_periodic_step) == "function" and
+	core.register_native_periodic_step(1, sweep_travel_leases, 1) == true
+if not periodic then
+	local travel_check_elapsed = 0
+	core.register_globalstep(function(dtime)
+		travel_check_elapsed = travel_check_elapsed + dtime
+		if travel_check_elapsed < 1 then return end
+		travel_check_elapsed = 0
+		sweep_travel_leases()
+	end)
+end
+function api.start_travel(id, resident_id, object, duration, reach, eligible,
+		neural_job_brain)
 	if object == nil then return nil, "invalid object" end
 	local previous = travel_by_object[object]
 	if previous then
@@ -70,7 +95,7 @@ function api.start_travel(id, resident_id, object, duration, reach, eligible)
 		end
 	end
 	local job, token = api.claim(id, resident_id, duration, eligible,
-			object.get_pos and object:get_pos() or nil, true, object)
+			object.get_pos and object:get_pos() or nil, true, object, neural_job_brain)
 	if not job then return nil, token end
 	local stock_kind = job.kind == "deliver" or job.kind == "process" or
 		job.kind == "cook" or job.kind == "return_fuel" or job.kind == "build" or
@@ -87,19 +112,17 @@ function api.start_travel(id, resident_id, object, duration, reach, eligible)
 			return nil, "stockpile inaccessible", job
 		end
 		job.target, job.reach, job.stock_target = position(standing), 1, copy(standing)
-		for _, queued in ipairs(village.jobs) do
-			if queued.id == job.id then
-				local previous_target, previous_reach, previous_stock_target =
-					queued.target, queued.reach, queued.stock_target
-				queued.target, queued.reach = copy(job.target), 1
-				queued.stock_target = copy(standing)
-				if not save(village) then
-					queued.target, queued.reach, queued.stock_target =
-						previous_target, previous_reach, previous_stock_target
-					api.release(id, resident_id, job.id, token)
-					return nil, "village storage unavailable", job
-				end
-				break
+		local _, queued = queued_job(village, job.id)
+		if queued then
+			local previous_target, previous_reach, previous_stock_target =
+				queued.target, queued.reach, queued.stock_target
+			queued.target, queued.reach = copy(job.target), 1
+			queued.stock_target = copy(standing)
+			if not save(village) then
+				queued.target, queued.reach, queued.stock_target =
+					previous_target, previous_reach, previous_stock_target
+				api.release(id, resident_id, job.id, token)
+				return nil, "village storage unavailable", job
 			end
 		end
 		local lease = expire(id)[job.id]
@@ -113,18 +136,16 @@ function api.start_travel(id, resident_id, object, duration, reach, eligible)
 				not same_position(job.target, job.standing) then
 			job.target, job.reach = position(job.standing), 1
 			local updated = false
-			for _, queued in ipairs(village.jobs) do
-				if queued.id == job.id then
-					local previous_target, previous_reach = queued.target, queued.reach
-					queued.target, queued.reach = copy(job.target), 1
-					if not save(village) then
-						queued.target, queued.reach = previous_target, previous_reach
-						api.release(id, resident_id, job.id, token)
-						return nil, "village storage unavailable", job
-					end
-					updated = true
-					break
+			local _, queued = queued_job(village, job.id)
+			if queued then
+				local previous_target, previous_reach = queued.target, queued.reach
+				queued.target, queued.reach = copy(job.target), 1
+				if not save(village) then
+					queued.target, queued.reach = previous_target, previous_reach
+					api.release(id, resident_id, job.id, token)
+					return nil, "village storage unavailable", job
 				end
+				updated = true
 			end
 			if not updated then
 				api.release(id, resident_id, job.id, token)

@@ -43,17 +43,19 @@ assert(fallback.x == 1 and fallback.y == -1,
 core.native_mob_standing_candidates = nil
 
 local origin = {x=8,y=0,z=0}
-local batch_from, batch_targets, batch_limits, batch_stop
-core.native_mob_has_ground_paths = function(from, targets, jump, drop, stop_after_first)
+local batch_from, batch_targets, batch_limits, batch_stop, batch_clearance
+core.native_mob_has_ground_paths = function(from, targets, jump, drop, stop_after_first,
+		clearance)
 	batch_from, batch_targets = from, targets
 	batch_limits, batch_stop = {jump, drop}, stop_after_first
+	batch_clearance = clearance
 	return {false, true}
 end
 local selected = assert(api.find_reachable_standing(origin, work, "tester", nil,
 	nil, nil, 1, 2))
 assert(selected.z == 1 and batch_from == origin and batch_targets[1].x == 1 and
 	batch_targets[2].z == 1 and batch_limits[1] == 1 and batch_limits[2] == 2 and
-	batch_stop)
+	batch_stop and batch_clearance == 2)
 
 local many_candidates = {}
 for index = 1, 20 do many_candidates[index] = {x=index,y=0,z=0} end
@@ -73,18 +75,20 @@ assert(selected.x == 18 and chunk_calls == 2)
 
 local goal = {x=30,y=0,z=0}
 local origins = {{x=1,y=0,z=0}, {x=2,y=0,z=0}}
-core.native_mob_has_ground_paths_to = function(starts, target, jump, drop, stop_after_first)
+core.native_mob_has_ground_paths_to = function(starts, target, jump, drop,
+		stop_after_first, clearance)
 	assert(#starts == 2 and starts[1] == origins[1] and starts[2] == origins[2] and
 		target == goal and jump == 2 and drop == 1 and
-		stop_after_first)
+		stop_after_first and clearance == 2)
 	return {false, true}
 end
 selected = assert(api.find_reachable_origin(origins, goal, 2, 1))
 assert(selected == origins[2])
 
 local path_calls = 0
-core.native_mob_has_ground_path = function(_, target)
+core.native_mob_has_ground_path = function(_, target, _, _, clearance)
 	path_calls = path_calls + 1
+	assert(clearance == 2)
 	return target.z == -1
 end
 core.native_mob_has_ground_paths = nil
@@ -98,8 +102,9 @@ assert(selected.z == -1 and path_calls == 4)
 
 core.native_mob_has_ground_paths_to = function() return {"malformed"} end
 path_calls = 0
-core.native_mob_has_ground_path = function(start, target)
+core.native_mob_has_ground_path = function(start, target, _, _, clearance)
 	path_calls = path_calls + 1
+	assert(clearance == 2)
 	return start == origins[2] and target == goal
 end
 selected = assert(api.find_reachable_origin(origins, goal, 2, 1))

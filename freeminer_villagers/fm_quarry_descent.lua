@@ -534,6 +534,10 @@ function api.resident_is_in_quarry(village_id, object)
 	local village = api.get(village_id)
 	local pos = object and object.get_pos and object:get_pos()
 	if not village or not pos then return false end
+	if type(core.native_mob_in_quarry) == "function" then
+		local ok, result = pcall(core.native_mob_in_quarry, village, pos, AREA)
+		if ok and type(result) == "boolean" then return result end
+	end
 	local plan = village.quarry_descent
 	if plan then
 		for step=0,plan.steps or 0 do
@@ -548,25 +552,48 @@ function api.quarry_cargo_return_needed(village_id,resident_id,object)
 	local village=api.get(village_id)
 	local resident=village and village.residents and village.residents[resident_id]
 	if not resident then return false end
-	local inventory_count=api.resident_inventory_deliverable_count and
+	local summary=api.resident_inventory_summary and
+		api.resident_inventory_summary(resident)
+	local inventory_count=summary and summary.deliverable_count or
+		api.resident_inventory_deliverable_count and
 		api.resident_inventory_deliverable_count(resident) or 0
 	local has_cargo=inventory_count>0 or (resident.carried or "")~=""
+	local in_quarry=not resident.quarry_cargo and has_cargo and
+		api.resident_is_in_quarry(village_id,object) or false
+	if summary and type(core.native_mob_quarry_cargo_decision)=="function" then
+		local ok, decision=pcall(core.native_mob_quarry_cargo_decision,
+			resident,summary,in_quarry)
+		if ok and type(decision)=="table" and
+				type(decision.action)=="string" and
+				type(decision.return_needed)=="boolean" then
+			if decision.action=="set" then
+				resident.quarry_cargo=true
+				api._save(village)
+			elseif decision.action=="clear" then
+				resident.quarry_cargo=nil
+				api._save(village)
+			elseif decision.action~="none" then
+				decision=nil
+			end
+			if decision then return decision.return_needed end
+		end
+	end
 	if resident.quarry_cargo then
 		if has_cargo then
 			-- A mined block is temporary cargo, not a reason to interrupt the
 			-- cut. Carry the batch until all eight inventory slots are occupied.
 			return api.resident_inventory_quarry_batch_full and
-				api.resident_inventory_quarry_batch_full(resident) or false
+				api.resident_inventory_quarry_batch_full(resident,summary) or false
 		end
 		resident.quarry_cargo=nil
 		api._save(village)
 		return false
 	end
-	if has_cargo and api.resident_is_in_quarry(village_id,object) then
+	if has_cargo and in_quarry then
 		resident.quarry_cargo=true
 		api._save(village)
 		return api.resident_inventory_quarry_batch_full and
-			api.resident_inventory_quarry_batch_full(resident) or false
+			api.resident_inventory_quarry_batch_full(resident,summary) or false
 	end
 	return false
 end

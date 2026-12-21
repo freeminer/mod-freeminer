@@ -40,10 +40,27 @@ deep cave spiders, cave salamanders, bramble prowlers, frost stalkers, sand scor
 basalt salamander, fish, clownfish, sharks, and the deep-water shark have
 natural spawn rules.
 Rat neural decision models are opt-in per species through the
-`fm_mob_rat_brain_mode` and `fm_mob_cave_rat_brain_mode` settings. Set the
+`fm_mob_rat_brain_mode` and `fm_mob_cave_rat_brain_mode` settings. Each species
+can select FMB1, FMB2, or FMB3 with its matching `*_brain_schema` setting. Set the
 world-level `fm_mob_brain_enabled = false` to force rule-based decisions and
 disable inherited brains for both species; changing this setting requires a
 server restart.
+Other native tree profiles can share an FMB1, FMB2, or FMB3 model through their `fm_mob_<profile>_brain_mode`,
+`fm_mob_<profile>_brain_schema`, and `fm_mob_<profile>_brain_model` settings. FMB1 selects the
+six wildlife goals; FMB2 adds validated Hunt; FMB3 adds Follow as a separate
+goal and uses an FMB3 asset. Follow is eligible only when the native mob
+definition has a positive `follow_radius` and at least one follow selector
+(`follow_players`, `follow_species`, `follow_factions`, `follow_groups`,
+`follow_lua_entities`, or `follow_lua_groups`). FMB3 does not support inherited
+brains. Profiles include `cow`, `bird`,
+`predatory_bird`, `predator`, `aquatic`, `aquatic_predator`, `wander`, `npc`,
+`amphibious`, `homebound`, and `generic`; each profile has its own action mask and tree
+ordering. These profiles remain in rules mode unless a model is configured.
+Create a zero-residual FMB2 asset with
+`python3 util/fm_mob_brain_tool.py zero WORLD/mob_models/predator.fmb --schema fmb2`.
+The tool can export, evaluate, and select FMB2 snapshots, replay/verify FMB2
+runtime traces, extract schema-tagged datasets, and train seven-output FMB2
+models with `util/fm_mob_brain_train.py --schema fmb2`.
 Natural spawning makes at most 3 species/mapblock attempts, checks at most
 192 mapblock offsets, and samples at most 64 candidate columns per
 ten-second cycle by default. The mapblock-check budget scales with the attempt

@@ -7,11 +7,12 @@ local function allowed(village, pos, actor)
 		not core.is_protected(pos,actor) and not core.is_protected(pos,"")
 end
 
-local function valid_plan(village, plan, actor)
+local function valid_plan(village, plan, actor, rotation)
 	local origin = plan and api._position(plan.origin)
 	if not origin or type(plan.grade) ~= "number" or plan.origin.y ~= plan.grade+1 or
 			not allowed(village,origin,actor) then return nil end
-	local result = {origin=api._copy(origin),grade=plan.grade,cuts={},fills={}}
+	local result = {origin=api._copy(origin),grade=plan.grade,rotation=rotation or 0,
+		cuts={},fills={}}
 	local edits = 0
 	for _, proposed in ipairs(plan.cuts or {}) do
 		local pos, expected = api._position(proposed.pos), proposed.expected
@@ -51,10 +52,14 @@ end
 
 -- Propose at most 32 origins using real loaded node definitions. A missing
 -- native function leaves the conservative legacy plot survey in charge.
-function api.plan_native_pads(village, template_id, origins, actor)
+function api.plan_native_pads(village, template_id, origins, actor, rotation)
 	if type(core.native_village_plan_pads) ~= "function" or
 			type(origins) ~= "table" or #origins == 0 or #origins > 32 then return nil end
-	local cells, floor = api.get_template_cells(template_id,0), {}
+	rotation = rotation or 0
+	if rotation ~= 0 and rotation ~= 90 and rotation ~= 180 and rotation ~= 270 then
+		return nil
+	end
+	local cells, floor = api.get_template_cells(template_id,rotation), {}
 	if not cells then return nil end
 	for _, cell in pairs(cells) do
 		if cell.pos.y == 0 then
@@ -70,7 +75,7 @@ function api.plan_native_pads(village, template_id, origins, actor)
 	if type(plans) ~= "table" then return nil end
 	local result = {}
 	for _, proposal in ipairs(plans) do
-		local plan = valid_plan(village,proposal,actor)
+		local plan = valid_plan(village,proposal,actor,rotation)
 		if plan then result[#result+1] = plan end
 	end
 	table.sort(result,function(a,b)

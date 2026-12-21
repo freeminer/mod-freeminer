@@ -52,6 +52,12 @@ assert(registered.bootstrap_cistern.steps[4].item == "default:water_source",
 assert(registered.bootstrap_cistern.steps[5].item == "default:stone")
 village.resource_areas = {}
 village.projects = {}
+api.add_build_project=function(_,template,origin)
+	planned=planned+1
+	local key=template=="bootstrap_furnace" and "furnace" or "cistern"
+	village.projects[key]={template=template,origin=origin,complete=false}
+	return nil,"job deferred"
+end
 api.default_wheat_irrigation_near = function() return false end
 api.plan_bootstrap_food("v")
 assert(planned == 3 and village.projects.cistern.template == "bootstrap_cistern")
@@ -130,4 +136,27 @@ local _, reason = api.plan_bootstrap_food("v")
 assert(reason == "cistern site clearance queued" and clearance_request and
 	clearance_request.id == "v" and clearance_request.template == "bootstrap_cistern",
 	"an obstructed cistern should schedule site clearance")
+
+-- An unloaded soil candidate inside a stone-area footprint must be rejected
+-- without indexing the missing node; later loaded soil can still start a field.
+village.resource_areas = {{id="quarry",kind="stone",actor="village",
+	min={x=-32,y=-16,z=-32},max={x=32,y=16,z=32}}}
+village.projects = {}
+village.bootstrap_field_cursor = 120
+village.bootstrap_field_anchor = nil
+village.jobs = {}
+api.default_wheat_irrigation_near = function() return true end
+core.get_node_or_nil = function(pos)
+	if pos.x == -3 and pos.y == -2 and pos.z == -3 then return nil end
+	return {name=pos.y <= -1 and "soil" or "air"}
+end
+api.plan_bootstrap_food("v")
+local found_field = false
+for _, area in ipairs(village.resource_areas) do
+	if area.kind == "field" then found_field = true; break end
+end
+assert(found_field, "bootstrap should skip an unloaded candidate and continue surveying soil")
+
+-- A stale incomplete cistern project with no active cursor must not block
+-- trying the remaining nearby candidates after its first cell changed.
 print("bootstrap food planning checks passed")

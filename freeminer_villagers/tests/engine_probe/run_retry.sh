@@ -4,8 +4,6 @@ root="$(cd "$(dirname "$0")/../../../../.." && pwd)"
 world="$(mktemp -d /tmp/fm_village_retry.XXXXXX)"
 port="$(python3 -c 'import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
 mkdir -p "$world/worldmods"
-ln -s "$root/mods/freeminer/freeminer_mobs" "$world/worldmods/freeminer_mobs"
-ln -s "$root/mods/freeminer/freeminer_villagers" "$world/worldmods/freeminer_villagers"
 ln -s "$root/mods/freeminer/freeminer_villagers/tests/engine_probe" "$world/worldmods/village_probe"
 printf '%s\n' 'gameid = minetest_game' 'backend = sqlite3' 'mg_name = singlenode' \
 	'load_mod_freeminer_mobs = true' 'load_mod_freeminer_villagers = true' \

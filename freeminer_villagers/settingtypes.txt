@@ -14,3 +14,27 @@ fm_village_auto_gallery_length (Automatic gallery maximum length) int 8 1 16
 fm_village_night_light_target (Village light target at midnight) int 8 0 14
 # A travelling villager only switches to a job this many priority points higher.
 fm_village_job_preempt_priority_delta (Urgency margin for changing jobs while travelling) int 20 1 100
+# Optional NPC neural models; shadow observes choices and active applies eligible choices.
+fm_village_brain_mode (Villager activity brain mode) enum rules rules,shadow,active
+# NPC FVN1 activity model filename, or a legacy single FVN2 job model filename.
+fm_village_brain_model (Villager activity model filename) string
+fm_village_brain_job_model (Optional FVN2 NPC job-category model filename) string
+# Optional role-specific FVN1 model filenames; empty values use the fallback above.
+fm_village_brain_farmer_mode (Farmer neural mode; empty uses shared mode) string
+fm_village_brain_farmer_model (Farmer FVN1 activity model filename) string
+fm_village_brain_farmer_job_model (Farmer FVN2 job-category model filename) string
+fm_village_brain_lumberjack_mode (Lumberjack neural mode; empty uses shared mode) string
+fm_village_brain_lumberjack_model (Lumberjack FVN1 activity model filename) string
+fm_village_brain_lumberjack_job_model (Lumberjack FVN2 job-category model filename) string
+fm_village_brain_guard_mode (Guard neural mode; empty uses shared mode) string
+fm_village_brain_guard_model (Guard FVN1 activity model filename) string
+fm_village_brain_guard_job_model (Guard FVN2 job-category model filename) string
+fm_village_brain_builder_mode (Builder neural mode; empty uses shared mode) string
+fm_village_brain_builder_model (Builder FVN1 activity model filename) string
+fm_village_brain_builder_job_model (Builder FVN2 job-category model filename) string
+fm_village_brain_miner_mode (Miner neural mode; empty uses shared mode) string
+fm_village_brain_miner_model (Miner FVN1 activity model filename) string
+fm_village_brain_miner_job_model (Miner FVN2 job-category model filename) string
+fm_village_brain_gatherer_mode (Gatherer neural mode; empty uses shared mode) string
+fm_village_brain_gatherer_model (Gatherer FVN1 activity model filename) string
+fm_village_brain_gatherer_job_model (Gatherer FVN2 job-category model filename) string

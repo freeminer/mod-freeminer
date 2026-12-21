@@ -24,7 +24,7 @@ end
 
 local storage = core.get_mod_storage()
 local known, village_ids, cursors = {}, {}, {}
-local village_cursor, elapsed = 0, 0
+local village_cursor = 0
 local function remember(id)
 	if type(id) ~= "string" or not id:match("^[%w_-]+$") or known[id] then return end
 	known[id] = true
@@ -293,10 +293,7 @@ function api.plan_default_village_lighting(village_id)
 	return nil, "village lighting meets target or no supported site"
 end
 
-core.register_globalstep(function(dtime)
-	elapsed = elapsed + math.min(dtime, 30)
-	if elapsed < 30 then return end
-	elapsed = 0
+local function maintain_village_lighting()
 	if #village_ids == 0 then return end
 	local players = core.get_connected_players()
 	if #players == 0 then return end
@@ -308,4 +305,15 @@ core.register_globalstep(function(dtime)
 			api.plan_default_village_lighting(id)
 		end
 	end
-end)
+end
+local periodic = type(core.register_native_periodic_step) == "function" and
+	core.register_native_periodic_step(30, maintain_village_lighting, 30) == true
+if not periodic then
+	local elapsed = 0
+	core.register_globalstep(function(dtime)
+		elapsed = elapsed + math.min(dtime, 30)
+		if elapsed < 30 then return end
+		elapsed = 0
+		maintain_village_lighting()
+	end)
+end

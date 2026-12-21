@@ -65,7 +65,7 @@ local function guard_weapon(worker,resident)
 	return best,best and best:get_name()==wielded:get_name()
 end
 
-local function nearest_shelter(village, worker, resident)
+local function nearest_shelter(village, worker, resident, stand_filter)
 	local from = worker.object:get_pos()
 	if not from then return nil end
 	local actor = village.setup_actor or ""
@@ -74,7 +74,7 @@ local function nearest_shelter(village, worker, resident)
 		if type(bed) == "table" and bed.usable == true and type(bed.pos) == "table" and
 				api.is_safe_node_position(bed.pos) then
 			local stand = api.get_bed_standing(bed.pos, actor, village)
-			if stand then
+			if stand and (not stand_filter or stand_filter(stand)) then
 				local dx, dy, dz = stand.x-from.x, stand.y-from.y, stand.z-from.z
 				beds[#beds+1] = {pos=api._copy(bed.pos), stand=stand,
 					distance=dx*dx+dy*dy+dz*dz}
@@ -99,12 +99,12 @@ local function nearest_shelter(village, worker, resident)
 	local home = api.inspect_bed(village, resident, actor)
 	local home_pos = resident.bed or resident.pos
 	local fallback_targets, fallback_kinds = {}, {}
-	if home then
+	if home and (not stand_filter or stand_filter(home)) then
 		fallback_targets[#fallback_targets + 1] = home
 		fallback_kinds[#fallback_kinds + 1] = "home"
 	end
 	local meeting = api._copy(village.meeting)
-	if meeting then
+	if meeting and (not stand_filter or stand_filter(meeting)) then
 		fallback_targets[#fallback_targets + 1] = meeting
 		fallback_kinds[#fallback_kinds + 1] = "meeting"
 	end
@@ -115,8 +115,11 @@ local function nearest_shelter(village, worker, resident)
 	if fallback_index and fallback_kinds[fallback_index] == "meeting" then
 		return {stand=meeting}
 	end
+	if stand_filter then return nil end
 	return home and {stand=home} or (meeting and {stand=meeting})
 end
+
+api.find_village_shelter = nearest_shelter
 
 local function active_shelter(worker, village, resident)
 	local shelter=worker.defense_shelter

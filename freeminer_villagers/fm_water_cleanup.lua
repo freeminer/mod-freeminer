@@ -457,6 +457,36 @@ api.register_job_handler("clear_water",function(_, object, village_id, resident_
 			(job.resident and job.resident~=resident_id) then return "retry" end
 	local tool_item=job.tool_item or "bucket:bucket_empty"
 	if resident.transfer then api.resolve_transfer(village_id,resident_id,job.actor); return "wait" end
+	-- A crash, recovery, or interrupted inventory transfer can leave a cleanup
+	-- job pinned to a resident whose saved hand no longer contains its tool.
+	-- Before the water is touched it is safe to release that stale reservation
+	-- and return the task to the shared queue for a replacement attempt.
+	if not job.cleanup_phase and job.bucket_before and
+			resident.carried~=job.bucket_before then
+		local current=core.get_node_or_nil(job.work_pos)
+		if current and current.name==job.expected.name and
+				(current.param2 or 0)==(job.expected.param2 or 0) then
+			local old_target,old_bucket_before,old_bucket_after,old_resident=
+				job.target,job.bucket_before,job.bucket_after,job.resident
+			job.bucket_before=nil
+			job.bucket_after=nil
+			job.resident=nil
+			job.target=copy(village.stockpile)
+			if not api._save(village) then
+				job.target,job.bucket_before,job.bucket_after,job.resident=
+					old_target,old_bucket_before,old_bucket_after,old_resident
+				return "wait"
+			end
+			if api._release_stock_reservation then
+				api._release_stock_reservation(village_id,resident_id,job.id,lease.token)
+			end
+			core.log("action","[fm_villagers] event=water_tool_recovery village="..
+				tostring(village_id).." resident="..tostring(resident_id)..
+				" job="..tostring(job.id).." tool="..tostring(tool_item)..
+				" reason=carried_tool_missing")
+			return "retry"
+		end
+	end
 	if job.cleanup_phase=="prepared" then
 		if tool_item~=PAD then return "wait" end -- bucket callbacks may have additional effects
 		local current=core.get_node_or_nil(job.work_pos)

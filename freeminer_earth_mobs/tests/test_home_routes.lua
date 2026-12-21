@@ -56,8 +56,7 @@ local function next_leg(origin, destination, saved_home, _, _, _, failed)
 	return nil
 end
 
-local update = dofile(
-	"mods/freeminer/freeminer_earth_mobs/fm_pedestrian_routes.lua")({
+local dependencies = {
 	MAX_ROUTE_ACTORS = 64, MAX_WEEKEND_SEATS = 16,
 	bounded_count_setting = default_setting,
 	bounded_integer_setting = default_setting,
@@ -110,7 +109,11 @@ local update = dofile(
 	weekend_seat_count = function() return 0 end,
 	weekend_visit_open = function() return false end,
 	work_start_time = function() return 1 end,
-})
+}
+local function make_update()
+	return dofile("mods/freeminer/freeminer_earth_mobs/fm_pedestrian_routes.lua")(dependencies)
+end
+local update = make_update()
 
 
 local function new_actor(overrides)
@@ -198,5 +201,65 @@ end
 assert_meal_home_leg("dinner", 0.77, "day", 20, {work_shift="evening"})
 assert_meal_home_leg("emergency", 0.3, "day", 5)
 assert_meal_home_leg("lunch_home", 0.5, "day", 20)
+
+for actor in pairs(route_actors) do route_actors[actor] = nil end
+timeofday, schedule, hunger = 0.26, "day", 100
+local brain_calls = 0
+local brain_timing = {}
+core.settings.get = function(_, key)
+	if key == "fm_earth_citizen_brain_mode" then return "active" end
+	return "fixture.fvn"
+end
+core.native_village_brain_context = function() return io.stdout end
+core.native_village_brain_decide = function(_, _, actor)
+	local timing = brain_timing[actor] or {next_check=0, rest_until=0}
+	brain_timing[actor] = timing
+	if clock < timing.rest_until then return "rest" end
+	if clock < timing.next_check then return "work" end
+	timing.next_check = clock + 30
+	timing.rest_until = clock + 5
+	brain_calls = brain_calls + 1
+	return "rest", "rest", false, true, false, true
+end
+core.log = function() end
+update = make_update()
+object, route = new_actor({workplace_kind=9})
+update(2)
+assert(brain_calls == 1 and not object.target and route.work_retry == 6,
+	"the activity model may defer an unassigned workplace search")
+clock = clock + 2; update(2)
+clock = clock + 2; update(2)
+clock = clock + 2; update(2)
+assert(brain_calls == 1 and object.target and object.target.x == 24,
+	"workplace search must resume after the bounded rest")
+clock = clock + 30
+update(2)
+assert(brain_calls == 1, "an active workplace route must not be interrupted")
+route_actors[object] = nil
+timeofday, schedule, hunger = 0.3, "day", 5
+object, route = new_actor({workplace_kind=9})
+update(2)
+assert(brain_calls == 1 and route.home_goal_kind == "emergency" and object.target,
+	"urgent meals must take precedence over the activity model")
+route_actors[object] = nil
+timeofday, hunger = 0.26, 100
+core.settings.get = function(_, key)
+	if key == "fm_earth_citizen_brain_mode" then return "shadow" end
+	return "fixture.fvn"
+end
+core.native_village_brain_decide = function(_, _, actor)
+	local timing = brain_timing[actor] or {next_check=0, rest_until=0}
+	brain_timing[actor] = timing
+	if clock < timing.rest_until then return "rest" end
+	if clock < timing.next_check then return "work" end
+	timing.next_check = clock + 30
+	brain_calls = brain_calls + 1
+	return "work", "rest", false, true, false, false
+end
+update = make_update()
+object, route = new_actor({workplace_kind=9})
+update(2)
+assert(brain_calls == 2 and object.target and object.target.x == 24,
+	"shadow proposals must not delay the rule-based workplace search")
 
 print("Earth multihop home, blocked-leg, and meal return checks passed")

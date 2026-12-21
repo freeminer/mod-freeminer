@@ -1,8 +1,8 @@
 -- Native horse profile used for best-effort legacy horse conversion.
-return function(core, common_properties, grazer_food_items,
+return function(core, grazer_food_items,
 		cow_food_nodes, cow_food_top_only, cow_food_regrowth)
 	core.register_native_mob("freeminer:horse", {
-		initial_properties = common_properties({
+		initial_properties = {
 			hp_max = 23,
 			physical = true,
 			collide_with_objects = true,
@@ -12,7 +12,7 @@ return function(core, common_properties, grazer_food_items,
 			mesh = "fm_mob_horse.x",
 			visual_size = {x = 1.2, y = 1.2},
 			textures = {"fm_mob_horse.png"},
-		}),
+		},
 		behavior = "cow",
 		groups = {"grazing_herd"},
 		herd_groups = {"grazing_herd"},

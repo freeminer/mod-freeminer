@@ -1,10 +1,10 @@
 -- Rats and cats registered before the other species groups.
-return function(core, common_properties, rat_food_items,
+return function(core, rat_food_items,
 		rat_lua_threats)
 local function rat_definition(level_salt, min_level, max_level, min_temperature,
 				  max_temperature, min_humidity) return
 {
-	initial_properties = common_properties({
+	initial_properties = {
 			hp_max = 4,
 			physical = true,
 			collide_with_objects = false,
@@ -13,7 +13,7 @@ local function rat_definition(level_salt, min_level, max_level, min_temperature,
 			visual = "mesh",
 			mesh = "fm_mob_rat.b3d",
 			textures = {"fm_mob_rat.png"},
-	}),
+	},
 	behavior = "rat", attacker_memory_flee = true,
 	hazard_avoid_radius = 4, hazard_avoid_cost = 2, jump_height = 1.25,
 	weight = 0.35, fall_damage_speed = 8, fall_damage_per_speed = 0.45,
@@ -50,7 +50,7 @@ cave_rat.groups = {"cave_prey"}
 core.register_native_mob("freeminer:cave_rat", cave_rat)
 
 core.register_native_mob("freeminer:cat", {
-	initial_properties = common_properties({
+	initial_properties = {
 		hp_max = 8, physical = true, collide_with_objects = true,
 		collisionbox = {-0.3, -0.3, -0.3, 0.3, 0.1, 0.3},
 		selectionbox = {-0.35, -0.35, -0.35, 0.35, 0.15, 0.35},
@@ -58,7 +58,7 @@ core.register_native_mob("freeminer:cat", {
 		visual_size = {x = 0.5, y = 0.5},
 		textures = {"fm_mob_cat_striped.png", "fm_mob_cat_splotchy.png",
 			"fm_mob_cat_ginger.png", "fm_mob_cat_sandy.png"},
-	}),
+	},
 	behavior = "wander", home_radius = 32, walk_speed = 0.75, run_speed = 1.25,
 	weight = 0.8, fall_damage_speed = 9, fall_damage_per_speed = 0.4,
 	jump_height = 1.5, drop_height = 2, decision_interval = 0.3,

@@ -18,19 +18,17 @@ spawn_queries.matches_biome = matches_biome
 spawn_queries.has_cave_cover = has_cave_cover
 local matches_entrance = spawn_filters.matches_entrance
 local matches_water_depth = spawn_filters.matches_water_depth
-local choose_rule = spawn_filters.choose_rule
-local population_cap_stops_candidate = spawn_filters.population_cap_stops_candidate
+local get_rule_context = spawn_filters.get_rule_context
 local finite_climate_value = spawn_filters.finite_climate_value
 
 local spawn_rejection_trace = dofile(
 	core.get_modpath("freeminer_mobs") .. "/fm_spawn_trace.lua")(core)
 
-local try_spawn_near = dofile(mob_modpath .. "/fm_mob_spawn_attempt.lua")(
+local try_spawn_near, try_spawn_group = dofile(mob_modpath .. "/fm_mob_spawn_attempt.lua")(
 		core, {
 			position_limit = position_limit,
 			spawn_center = spawn_center,
 			progression_band_width = progression_band_width,
-			population_cap_stops_candidate = population_cap_stops_candidate,
 			finite_climate_value = finite_climate_value,
 			spawn_rejection_trace = spawn_rejection_trace,
 		})
@@ -48,8 +46,8 @@ local try_spawn_near = dofile(mob_modpath .. "/fm_mob_spawn_attempt.lua")(
 		has_cave_cover = has_cave_cover,
 		matches_entrance = matches_entrance,
 		matches_water_depth = matches_water_depth,
-		choose_rule = choose_rule,
-		population_cap_stops_candidate = population_cap_stops_candidate,
+		get_rule_context = get_rule_context,
+		try_spawn_group = try_spawn_group,
 		finite_climate_value = finite_climate_value,
 		spawn_rejection_trace = spawn_rejection_trace,
 		try_spawn_near = try_spawn_near,

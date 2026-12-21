@@ -18,6 +18,18 @@ end
 
 api._room_extension_plank_templates = {}
 
+function api.register_room_extension_family(source_template, resolved_template)
+	local function bind(template)
+		api._room_extension_plank_templates[template] = resolved_template
+		local original = template:match("^(.*)_flexible$")
+		if original then api._room_extension_plank_templates[original] = resolved_template end
+	end
+	bind(source_template)
+	local family = api.house_layout_alternatives and
+		api.house_layout_alternatives(source_template) or {source_template}
+	for _, member in ipairs(family) do bind(member) end
+end
+
 local function register_extension(source_template, extension_template, wood)
 	if not core.registered_nodes[wood] or not core.registered_items[wood] or
 			not core.registered_nodes["default:cobble"] or
@@ -69,9 +81,7 @@ local function register_extension(source_template, extension_template, wood)
 				["default:cobble"]={name="masonry",groups={"stone"}},
 			}) or resolved
 		end
-		api._room_extension_plank_templates[source_template] = resolved
-		local original = source_template:match("^(.*)_flexible$")
-		if original then api._room_extension_plank_templates[original] = resolved end
+		api.register_room_extension_family(source_template,resolved)
 	end
 end
 
@@ -265,6 +275,19 @@ local function advance(village_id, plan)
 	return job_id, plan.origin
 end
 
+function api.room_extension_material_template(house)
+	if type(house) ~= "table" then return nil end
+	local template = api._room_extension_plank_templates[house.template]
+	if not template and house.base_template then
+		template = api._room_extension_plank_templates[house.base_template]
+	end
+	if not template then
+		local family = house.template and house.template:match("^(.*_flexible)_%d+$")
+		template = family and api._room_extension_plank_templates[family]
+	end
+	return template
+end
+
 local function begin(village_id, village)
 	local actor = village.setup_actor
 	if not authorized(village, actor) then return nil, "room extension is not authorized" end
@@ -273,13 +296,7 @@ local function begin(village_id, village)
 	table.sort(ids)
 	for _, id in ipairs(ids) do
 		local house = village.projects[id]
-		local template = house and api._room_extension_plank_templates[house.template]
-		if house and not template then
-			-- A frozen flexible project retains its registered family name and
-			-- adds a numeric instance suffix. This also survives a restart.
-			local family = house.template:match("^(.*_flexible)_%d+$")
-			template = family and api._room_extension_plank_templates[family]
-		end
+		local template = api.room_extension_material_template(house)
 		if house and house.complete and not house.room_extended and template and
 				occupied_source_bed(village, house, actor) and source_matches(house) then
 			local stock = stock_available(village, actor)

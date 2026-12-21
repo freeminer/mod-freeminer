@@ -1,7 +1,7 @@
 -- Warm-rock predators that stay on safe, dry terrain beside lava.
-return function(core, common_properties)
+return function(core)
 	local salamander = {
-		initial_properties = common_properties({
+		initial_properties = {
 			hp_max = 10,
 			physical = true,
 			collide_with_objects = true,
@@ -11,7 +11,7 @@ return function(core, common_properties)
 			mesh = "fm_mob_bramble_prowler.b3d",
 			visual_size = {x = 0.62, y = 0.62},
 			textures = {"(fm_mob_bramble_prowler.png^[colorize:#514b43:100)"},
-		}),
+		},
 		behavior = "wander",
 		wander = true,
 		groups = {"lava_edge_predator"},
@@ -61,7 +61,7 @@ return function(core, common_properties)
 	core.register_native_mob("freeminer:basalt_salamander", salamander)
 
 	local magma_elemental = {
-		initial_properties = common_properties({
+		initial_properties = {
 			hp_max = 18,
 			physical = true,
 			collide_with_objects = true,
@@ -71,7 +71,7 @@ return function(core, common_properties)
 			mesh = "fm_mob_magma_elemental.b3d",
 			visual_size = {x = 1, y = 1},
 			textures = {"fm_mob_magma_elemental.png"},
-		}),
+		},
 		behavior = "wander",
 		wander = true,
 		swims = true,

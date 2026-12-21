@@ -1,12 +1,12 @@
 -- Aquatic native species registrations.
-return function(core, common_properties, fish_food_nodes, fish_food_regrowth,
+return function(core, fish_food_nodes, fish_food_regrowth,
 			wolf_food_items)
 		local function register_fish(name, mesh, texture, spawn_min_temperature,
 				spawn_max_temperature)
 			local water_cold_below = (spawn_min_temperature or 5) - 10
 			local water_hot_above = (spawn_max_temperature or 45) + 10
 			core.register_native_mob(name, {
-				initial_properties = common_properties({
+				initial_properties = {
 					hp_max = 5,
 					physical = true,
 					collide_with_objects = false,
@@ -16,7 +16,7 @@ return function(core, common_properties, fish_food_nodes, fish_food_regrowth,
 					mesh = mesh,
 					textures = {texture},
 					visual_size = {x = 0.75, y = 0.75},
-				}),
+				},
 				behavior = "wander", swims = true, breathes_in_air = false,
 				breathes_in_water = true,
 				fall_damage_enabled = true, fall_damage_speed = 10,
@@ -86,7 +86,7 @@ return function(core, common_properties, fish_food_nodes, fish_food_regrowth,
 		core.register_native_mob("freeminer:reed_fish", reed_fish)
 
 		core.register_native_mob("freeminer:shark", {
-			initial_properties = common_properties({
+			initial_properties = {
 				hp_max = 24,
 				physical = true,
 				collide_with_objects = true,
@@ -95,7 +95,7 @@ return function(core, common_properties, fish_food_nodes, fish_food_regrowth,
 				visual = "mesh",
 				mesh = "fm_mob_shark.b3d",
 				textures = {"(fm_mob_shark_first.png^[colorize:#404040:150)^(fm_mob_shark_second.png^[colorize:#a0a0a0:150)^fm_mob_shark_third.png"},
-			}),
+			},
 			behavior = "wander", swims = true, hazard_avoid_radius = 4,
 			hazard_avoid_cost = 2,
 			fall_damage_enabled = true, fall_damage_speed = 10,

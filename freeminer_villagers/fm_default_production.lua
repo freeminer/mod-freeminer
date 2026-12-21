@@ -950,9 +950,12 @@ function api.perform_managed_harvest(job,object,village_id,resident_id,lease)
 	local path_repair_cut=job.managed_adapter=="path_repair_cut" and
 		api.path_repair_cut_valid and api.path_repair_cut_valid(village_id,job) and
 		api.near(object:get_pos(),job.work_pos,2.5)
+	local stuck_path_cut=job.managed_adapter=="stuck_path_cut" and
+		api.stuck_path_cut_valid and api.stuck_path_cut_valid(village_id,job) and
+		api.near(object:get_pos(),job.work_pos,2.5)
 	if not def or (not clear_line and not quarry_cut and not quarry_overburden and
 			not quarry_clearance and not quarry_escape and not field_clearance and not bootstrap_clearance and
-			not path_repair_cut) then
+			not path_repair_cut and not stuck_path_cut) then
 		if not clear_line and retarget_lumber_cut(job, object, village_id, resident_id,
 				lease) then
 			return "wait"
@@ -963,7 +966,8 @@ function api.perform_managed_harvest(job,object,village_id,resident_id,lease)
 			" quarry_overburden=" .. tostring(quarry_overburden) ..
 			" clearance=" .. tostring(quarry_clearance) ..
 			" field_clearance=" .. tostring(field_clearance) ..
-			" bootstrap_clearance=" .. tostring(bootstrap_clearance))
+			" bootstrap_clearance=" .. tostring(bootstrap_clearance) ..
+			" stuck_path_cut=" .. tostring(stuck_path_cut))
 	end
 	local params={diggable=true,time=choice.time}
 	if type(params.time)~="number" or params.time<0 or params.time>30 then

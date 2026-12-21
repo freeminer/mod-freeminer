@@ -1,5 +1,5 @@
 -- Mob species registration module.
-return function(core, common_properties, grazer_food_items, cow_food_nodes, cow_food_top_only, cow_food_regrowth)
+return function(core, grazer_food_items, cow_food_nodes, cow_food_top_only, cow_food_regrowth)
 	-- A rocky-gully grazer reuses the rat's bounded den search and short-range
 	-- foraging, but responds only to configured predators and human approach.
 	local rock_hyrax = table.copy(core.registered_native_mobs["freeminer:rat"])
@@ -56,7 +56,7 @@ return function(core, common_properties, grazer_food_items, cow_food_nodes, cow_
 	core.register_native_mob("freeminer:rock_hyrax", rock_hyrax)
 
 	core.register_native_mob("freeminer:cow", {
-		initial_properties = common_properties({
+		initial_properties = {
 				hp_max = 20,
 				physical = true,
 				collide_with_objects = true,
@@ -65,7 +65,7 @@ return function(core, common_properties, grazer_food_items, cow_food_nodes, cow_
 				visual = "mesh",
 				mesh = "fm_mob_cow.b3d",
 				textures = {"fm_mob_cow.png"},
-		}),
+		},
 		behavior = "cow", home_radius = 48, hazard_avoid_radius = 4, hazard_avoid_cost = 2,
 		groups = {"grazing_herd"}, herd_groups = {"grazing_herd"},
 		water_max = 100, water_initial = 0, water_drain = 0.1,

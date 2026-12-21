@@ -210,6 +210,143 @@ core={
 	after=function() end,formspec_escape=function(text) return text end,
 }
 
+do
+	-- Test double for fm_l_village_retry.cpp. All six APIs are required by the
+	-- current engine; this is not a production fallback or optional-version gate.
+	-- A context has one retry_after table shared by claimed-failure writes,
+	-- scalar lookups, prefix clearing and batch snapshots, just like the binding.
+	-- The newproxy/upvalueid branch only supplies a real opaque userdata token on
+	-- standalone Lua 5.1 versus 5.2+ runners; production still requires userdata.
+	local retry_contexts=setmetatable({}, {__mode="k"})
+	local function finite_number(value)
+		return type(value)=="number" and value==value and
+			value~=math.huge and value~=-math.huge
+	end
+	local function checked_number(value, argument, name)
+		local number=tonumber(value)
+		if not number then
+			error("bad argument #"..argument.." to '"..name.."' (number expected)",3)
+		end
+		return number
+	end
+	local function scalar_string(value)
+		if type(value)~="string" and type(value)~="number" then return nil end
+		return tostring(value)
+	end
+	local function retry_position(job,field,label)
+		local position=job[field]
+		if position==nil or position==false then return "" end
+		if type(position)~="table" then return nil end
+		local values={}
+		for _,axis in ipairs({"x","y","z"}) do
+			values[#values+1]=scalar_string(position[axis])
+			if not values[#values] then return nil end
+		end
+		return label..table.concat(values,":")
+	end
+	local function retry_make_key(village_id,job,resident_id)
+		local village=scalar_string(village_id)
+		if not village or type(job)~="table" then return nil end
+		local id,kind=scalar_string(job.id),scalar_string(job.kind)
+		if not id or not kind then return nil end
+		local work=retry_position(job,"work_pos",":work:")
+		local target=retry_position(job,"target",":target:")
+		if not work or not target then return nil end
+		local result=village..":"..id..":"..kind..work..target
+		if resident_id~=nil and resident_id~=false then
+			local resident=scalar_string(resident_id)
+			if not resident then return nil end
+			result=result..":"..resident
+		end
+		return #result<=4096 and result or nil
+	end
+	local function retry_active(retry_after,key,now)
+		local deadline=retry_after[key]
+		if deadline==nil then return false end
+		if deadline<=now then
+			retry_after[key]=nil
+			return false
+		end
+		return true
+	end
+	core.native_village_retry_context=function()
+		local retry_after={}
+		local context,keepalive
+		if type(newproxy)=="function" then
+			context=newproxy(true)
+		elseif debug and type(debug.upvalueid)=="function" then
+			local function anchor() return retry_after end
+			keepalive=anchor
+			context=debug.upvalueid(anchor,1)
+		else
+			error("standalone retry mock needs an opaque userdata facility")
+		end
+		-- Light-userdata upvalue ids do not retain their closure by themselves.
+		retry_contexts[context]={retry_after=retry_after,keepalive=keepalive}
+		return context
+	end
+	core.native_village_retry_get=function(context,key,now)
+		local state=retry_contexts[context]
+		now=checked_number(now,3,"native_village_retry_get")
+		key=scalar_string(key)
+		if not state or not key or #key==0 or #key>4096 or
+				not finite_number(now) then return nil end
+		local retry_after=state.retry_after
+		local deadline=retry_after[key]
+		if deadline==nil or deadline<=now then
+			retry_after[key]=nil
+			return nil
+		end
+		return deadline
+	end
+	core.native_village_retry_set=function(context,key,deadline)
+		local state=retry_contexts[context]
+		deadline=checked_number(deadline,3,"native_village_retry_set")
+		key=scalar_string(key)
+		if not state or not key or #key==0 or #key>4096 or
+				not finite_number(deadline) or deadline<0 then return false end
+		state.retry_after[key]=deadline
+		return true
+	end
+	core.native_village_retry_clear_prefix=function(context,prefix)
+		local state=retry_contexts[context]
+		prefix=scalar_string(prefix)
+		if not state or not prefix or #prefix==0 or #prefix>4096 then return 0 end
+		local removed=0
+		for key in pairs(state.retry_after) do
+			if key:sub(1,#prefix)==prefix then
+				state.retry_after[key]=nil
+				removed=removed+1
+			end
+		end
+		return removed
+	end
+	core.native_village_retry_states=function(context,village_id,jobs,resident_id,now)
+		local state=retry_contexts[context]
+		if not state or type(village_id)~="string" or type(jobs)~="table" or
+				type(resident_id)~="string" then return nil end
+		now=tonumber(now)
+		if not finite_number(now) or #jobs>512 then return nil end
+		local results={}
+		for index=1,#jobs do
+			local job=rawget(jobs,index)
+			if type(job)~="table" then return nil end
+			local shared_key=retry_make_key(village_id,job,resident_id)
+			local resident_key=retry_make_key(village_id,job)
+			if not shared_key or not resident_key then return nil end
+			local shared_blocked=retry_active(state.retry_after,shared_key,now)
+			local resident_blocked=retry_active(state.retry_after,resident_key,now)
+			if type(job.id)~="number" and type(job.id)~="string" then return nil end
+			results[job.id]=shared_blocked or resident_blocked
+		end
+		return results
+	end
+	core.native_village_retry_key=function(village_id,job,resident_id)
+		if type(village_id)~="string" or type(job)~="table" then return nil end
+		return retry_make_key(village_id,job,resident_id)
+	end
+end
+
 farming={registered_plants={wheat={steps=8}},place_seed=function(stack,user,pt,name)
 	assert(name=="farming:wheat_1","seed placement should start at the first crop node")
 	default.log_player_action(nil,"places node",name)
@@ -282,6 +419,7 @@ invoke_deactivate=function(object)
 	return native_mob_deactivate(object,object.mob_name,object.guid,false,object.mob_data)
 end
 package.path="./mods/freeminer/freeminer_villagers/?.lua;"..package.path
+dofile("mods/freeminer/freeminer_villagers/tests/native_claim_stub.lua")
 dofile("mods/freeminer/freeminer_villagers/init.lua")
 assert(species["freeminer_villagers:villager"].initial_properties.automatic_face_movement_dir == 0,
 	"NPC mesh should face the movement direction without a yaw offset")
@@ -353,6 +491,16 @@ local function item_count(name, village_id)
 	end
 	return total
 end
+function resident_inventory_count(name, resident_id, village_id)
+	local resident=v.get(village_id or "town").residents[resident_id]
+	local total=ItemStack(resident.carried or ""):get_name()==name and
+		ItemStack(resident.carried or ""):get_count() or 0
+	for _,value in ipairs(resident.inventory or {}) do
+		local stack=ItemStack(value)
+		if stack:get_name()==name then total=total+stack:get_count() end
+	end
+	return total
+end
 local function food_account(village_id)
 	local food=v.get(village_id).food or {}
 	return item_count("farming:bread",village_id)+(food.meals or 0)
@@ -383,7 +531,9 @@ protected[key(pos(20,2,0))]=true
 clock=clock+70
 local before=node(pos(20,2,0)).name
 for i=1,15 do tick() end
-assert(node(pos(20,2,0)).name==before and item_count("default:stone")==16)
+assert(node(pos(20,2,0)).name==before and
+	item_count("default:stone")+resident_inventory_count("default:stone","builder")==16,
+	"blocked construction must preserve prefetched materials in stockpile or worker inventory")
 protected[key(pos(20,2,0))]=nil
 assert(until_done(function() return v.get("town").projects["1"].complete end,800))
 assert(v.inspect_bed(v.get("town"),{bed={x=21,y=2,z=0}},"alice"))
@@ -1747,6 +1897,7 @@ record.food_checked_at=clock
 v._save(record)
 local function drive(predicate,limit)
 	for _=1,limit or 800 do
+		if predicate() then return true end
 		local current=v.get(village_id)
 		if current.grade_plan and #current.jobs==0 then v.advance_grade_plan(village_id) end
 		if predicate() then return true end

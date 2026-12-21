@@ -40,4 +40,21 @@ freeminer_villagers.find_reachable_standing=function(_, _, _, _, _, accept)
 end
 assert(freeminer_villagers.refresh_build_standing(travel,{get_pos=function() return old end},true))
 assert(saved == 2 and job.standing.x == 1)
+local far_replacement = {x=3,y=0,z=1}
+freeminer_villagers.validate_template_step=function(_, candidate)
+	return candidate.target.x == far_replacement.x
+end
+freeminer_villagers.find_reachable_standing=function(_, _, _, _, _, accept,
+		max_jump, max_drop, radius)
+	assert(max_jump == 1 and max_drop == 1 and radius == 2,
+		"blocked build recovery should search one extra reachable standing ring")
+	if accept and accept(far_replacement) and core.native_mob_has_ground_path() then
+		return far_replacement
+	end
+end
+job.standing,job.target,travel.job.standing,travel.job.target = old,old,old,old
+assert(freeminer_villagers.refresh_build_standing(travel,
+	{get_pos=function() return old end},true))
+assert(saved == 3 and job.standing.x == far_replacement.x,
+	"build recovery should retarget to a reachable in-range approach around a blocked side")
 print("build approach recovery checks passed")

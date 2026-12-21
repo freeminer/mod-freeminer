@@ -80,7 +80,11 @@ local function release_destroyed_orphan_beds(village)
 	for resident_id, resident in pairs(village.residents or {}) do
 		local pos = resident.bed
 		local node = pos and api.is_safe_node_position(pos) and core.get_node_or_nil(pos)
-		if node and node.name == "air" and
+		local missing_bed = node and node.name == "air"
+		if node and node.name ~= "ignore" and type(core.get_item_group) == "function" then
+			missing_bed = core.get_item_group(node.name, "bed") ~= 1
+		end
+		if missing_bed and
 				not core.is_protected(pos, village.setup_actor or "") and
 				not core.is_protected(pos, "") and not bed_has_repair_project(village, pos) then
 			for _, bed in pairs(village.beds or {}) do
@@ -333,25 +337,7 @@ function api.recruit_resident(id,bedid)
 	if not spawn then return nil,"no safe public entrance position" end
 	local rid="arrival_"..sequence
 	if village.residents[rid] then return nil,"resident ID already exists" end
-	local role_counts={farmer=0,lumberjack=0,guard=0}
-	for _,existing in pairs(village.residents) do
-		if role_counts[existing.role] then
-			role_counts[existing.role]=role_counts[existing.role]+1
-		end
-	end
-	local next_population=resident_count+1
-	local role_targets={
-		farmer=math.max(1,math.ceil(next_population/6)),
-		lumberjack=math.max(1,math.ceil(next_population/8)),
-		guard=math.max(1,math.ceil(next_population/8)),
-	}
-	local role="gatherer"
-	for _,candidate in ipairs({"farmer","lumberjack","guard"}) do
-		if role_counts[candidate]<role_targets[candidate] then
-			role=candidate
-			break
-		end
-	end
+	local role=api.select_resident_role(village,resident_count+1,food)
 	-- Commit the new resident, bed claim, and recruitment cooldown together.
 	-- A failed write must not leave the bed reserved for an unregistered ID.
 	local recruited_at=time()
@@ -570,17 +556,37 @@ function api.plan_initial_housing(village_id)
 			return nil, "starter housing is already under construction"
 		end
 	end
-	local level_template=template:match("^(.*)_stairs$")
+	local level_template
 	local templates={}
+	local family = api.house_layout_alternatives and
+		api.house_layout_alternatives(template)
+	local has_family = family and #family > 1
+	if has_family then
+		level_template=family[2]
+	else
+		level_template=template:match("^(.*)_stairs$")
+	end
+	local seen={}
+	local function add_candidate(candidate)
+		if candidate and not seen[candidate] then
+			templates[#templates+1]=candidate
+			seen[candidate]=true
+		end
+	end
 	if level_template and api.get_template_bounds(level_template,0) then
 		-- The level template sits directly on the surveyed surface. Prefer it
 		-- where the starter world's natural dirt uses Freeminer flowing-sand
 		-- physics; the stair variant cuts one node into that unstable layer.
-		templates[#templates+1]=level_template
+		add_candidate(level_template)
 	else
 		level_template=nil
 	end
-	templates[#templates+1]=template
+	add_candidate(template)
+	if has_family then
+		for _,variant in ipairs(family) do
+			if variant ~= family[2] then add_candidate(variant) end
+		end
+	end
 	-- Survey a few plots per pass. Project admission checks the entire
 	-- footprint, foundation, protection and objects before saving a project.
 	local offsets = {{6,0},{0,6},{-9,0},{0,-9},{6,6},{-9,6},{6,-9},{-9,-9},
@@ -593,7 +599,12 @@ function api.plan_initial_housing(village_id)
 		local origin = {x=village.meeting.x+offset[1], y=village.meeting.y,
 			z=village.meeting.z+offset[2]}
 		for _,candidate in ipairs(templates) do
-			local bounds = api.get_template_bounds(candidate, 0)
+			local clearance_bounds
+			local layouts = api.house_layout_candidates and
+				api.house_layout_candidates(candidate,origin) or
+				{{rotation=0,bounds=api.get_template_bounds(candidate,0)}}
+			for _,layout in ipairs(layouts) do
+			local bounds = layout.bounds
 			if not bounds then return nil, "starter house bounds unavailable" end
 			local free = true
 			for _, area in ipairs(village.resource_areas or {}) do
@@ -623,17 +634,19 @@ function api.plan_initial_housing(village_id)
 			local job
 			local existing_projects={}
 			for id in pairs(village.projects or {}) do existing_projects[id]=true end
-			if free then job = api.add_build_project(village_id, candidate, origin, village.setup_actor, 0,
-					nil, nil, nil, true) end
+			if free then job = api.add_build_project(village_id, candidate, origin,
+				village.setup_actor, layout.rotation, nil, nil, nil, true) end
 			local updated = api._load(village_id)
 			-- Admission may save a project even when its first job cannot yet be
 			-- queued; plan_build will retry it, so do not create a second one.
 			for id, project in pairs(updated.projects or {}) do
 				if not project.complete and not existing_projects[id] then return job, origin end
 			end
-			if free and api.start_bootstrap_clearance and
-					api.start_bootstrap_clearance(village_id, origin, candidate, bounds,
-						nil, true) then return nil, "clearing starter plot" end
+			if free and layout.rotation == 0 then clearance_bounds = bounds end
+			end
+			if clearance_bounds and api.start_bootstrap_clearance and
+					api.start_bootstrap_clearance(village_id, origin, candidate,
+						clearance_bounds, nil, true) then return nil, "clearing starter plot" end
 		end
 	end
 	village = api._load(village_id)

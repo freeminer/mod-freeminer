@@ -2,6 +2,33 @@
 local api = freeminer_villagers
 local next_scan = {}
 local last_diagnostic = {}
+function api.note_auto_forage_failure(village_id, job_id, failures)
+	if type(village_id) ~= "string" or type(job_id) ~= "number" or
+			type(failures) ~= "number" then return false end
+	local village=api._load(village_id)
+	for _,job in ipairs(village and village.jobs or {}) do
+		if job.id==job_id and job.area_id=="auto_forage" and
+				job.kind=="gather" and not job.harvest_phase then
+			local lease = job.resident and api.get_resident_job and
+				api.get_resident_job(village_id, job.resident)
+			if lease and lease.id == job.id then return false end
+			job.route_failures=math.max(job.route_failures or 0,math.min(3,failures))
+			return api._save(village)
+		end
+	end
+	return true
+end
+
+local function mark_auto_forage_job(village_id, job_id)
+	local village=api._load(village_id)
+	for _,job in ipairs(village and village.jobs or {}) do
+		if job.id==job_id and job.area_id=="auto_forage" then
+			job.route_failures=0
+			return api._save(village)
+		end
+	end
+	return false
+end
 -- Search the plots nearest the meeting point first, then work outward.
 local scan_offsets = {-12,12,-36,36}
 local fallback_foods = {
@@ -101,7 +128,33 @@ function api.plan_auto_forage(id)
 	if previous then
 		for _,job in ipairs(village.jobs or {}) do
 			if job.area_id==previous.id then
-				diagnostic("existing_forage_job", "area=" .. previous.id)
+				local failures=job.route_failures or 0
+				local lease = job.resident and api.get_resident_job and
+					api.get_resident_job(id, job.resident)
+				local actively_leased = lease and lease.id == job.id
+				if failures<3 or actively_leased or job.harvest_phase or job.depends_on then
+					diagnostic("existing_forage_job", "area=" .. previous.id ..
+						" job=" .. tostring(job.id) .. " failures=" .. tostring(failures))
+					return
+				end
+				if job.kind=="gather" then
+					local jobs={}
+					for _,candidate in ipairs(village.jobs or {}) do
+						if candidate.id~=job.id then jobs[#jobs+1]=candidate end
+					end
+					village.jobs=jobs
+					if api._save(village) then
+						local areas={}
+						for _,area in ipairs(village.resource_areas or {}) do
+							if area.id~=previous.id then areas[#areas+1]=area end
+						end
+						if api.set_resource_areas(id,areas) then
+							diagnostic("stale_forage_retired", "job=" .. tostring(job.id))
+							return api.plan_auto_forage(id)
+						end
+					end
+					return
+				end
 				return
 			end
 		end
@@ -143,6 +196,8 @@ function api.plan_auto_forage(id)
 	local can_single_path = type(core.native_mob_has_ground_path) == "function"
 	local can_check_path = can_batch_paths or can_single_path
 	local path_candidates = {}
+	local nearest_blocked_candidate
+	local checked_routes, reachable_routes = 0, 0
 	local function candidate_still_valid(candidate)
 		local pos, stand = candidate.pos, candidate.stand
 		local node = core.get_node_or_nil(pos)
@@ -158,7 +213,9 @@ function api.plan_auto_forage(id)
 		return a and a.name=="air" and c and c.name=="air" and bd and bd.walkable and
 			api.is_stable_build_support(b,bd,{x=stand.x,y=stand.y-1,z=stand.z}) and
 			forage_reachable(village,stand) and not core.is_protected(stand,actor) and
-			not core.is_protected(stand,"")
+			not core.is_protected(stand,"") and
+			math.abs(pos.x-stand.x)+math.abs(pos.z-stand.z)==1 and
+			(pos.y-stand.y)^2+(pos.x-stand.x)^2+(pos.z-stand.z)^2<=4
 	end
 	local function commit_candidate(candidate)
 		if not candidate_still_valid(candidate) then return false end
@@ -196,7 +253,14 @@ function api.plan_auto_forage(id)
 			targets[drop]={base=target_count,per_resident=0}
 			if not api.set_stock_targets(id,targets) then return true,false end
 		end
-		if api.set_resource_areas(id,areas) then return true, true end
+		if api.set_resource_areas(id,areas) then
+			for _,job in ipairs(village.jobs or {}) do
+				if job.area_id=="auto_forage" then
+					mark_auto_forage_job(id,job.id)
+				end
+			end
+			return true, true
+		end
 		return true, false
 	end
 	local function resolve_path_candidates()
@@ -231,12 +295,16 @@ function api.plan_auto_forage(id)
 			end
 		end
 		for i, reachable in ipairs(routes) do
+			checked_routes = checked_routes + 1
 			if reachable then
+				reachable_routes = reachable_routes + 1
 				local stop, result = commit_candidate(path_candidates[i])
 				if stop then
 					path_candidates = {}
 					return stop, result
 				end
+			elseif not nearest_blocked_candidate then
+				nearest_blocked_candidate = path_candidates[i]
 			end
 		end
 		path_candidates = {}
@@ -249,31 +317,33 @@ function api.plan_auto_forage(id)
 		local def=node and core.registered_nodes[node.name]
 		if drop and def and type(def.on_dig)=="function" and forage_reachable(village,pos) and
 				not core.is_protected(pos,actor) and not core.is_protected(pos,"") then
-			for _,d in ipairs({{1,0},{-1,0},{0,1},{0,-1}}) do
-				local stand={x=pos.x+d[1],y=pos.y,z=pos.z+d[2]}
-				local a=core.get_node_or_nil(stand)
-				local b=core.get_node_or_nil({x=stand.x,y=stand.y-1,z=stand.z})
-				local c=core.get_node_or_nil({x=stand.x,y=stand.y+1,z=stand.z})
-				local bd=b and core.registered_nodes[b.name]
-				if a and a.name=="air" and c and c.name=="air" and bd and bd.walkable and
-						api.is_stable_build_support(b,bd,{x=stand.x,y=stand.y-1,z=stand.z}) and
-						forage_reachable(village,stand) and not core.is_protected(stand,actor) and
-						not core.is_protected(stand,"") then
-					local candidate = {pos=pos, drop=drop, stand=stand}
-					if not can_check_path then
-						local _, result = commit_candidate(candidate)
-						diagnostic(result and "site_registered" or "candidate_rejected",
-							"node=" .. tostring(pos.x) .. "," .. tostring(pos.y) .. "," ..
-							tostring(pos.z) .. " drop=" .. drop)
-						return result
-					end
-					path_candidates[#path_candidates + 1] = candidate
-					if not can_batch_paths or #path_candidates >= 16 then
-						local stop, result = resolve_path_candidates()
-						if stop then
+			for _,dy in ipairs({0,-1}) do
+				for _,d in ipairs({{1,0},{-1,0},{0,1},{0,-1}}) do
+					local stand={x=pos.x+d[1],y=pos.y+dy,z=pos.z+d[2]}
+					local a=core.get_node_or_nil(stand)
+					local b=core.get_node_or_nil({x=stand.x,y=stand.y-1,z=stand.z})
+					local c=core.get_node_or_nil({x=stand.x,y=stand.y+1,z=stand.z})
+					local bd=b and core.registered_nodes[b.name]
+					if a and a.name=="air" and c and c.name=="air" and bd and bd.walkable and
+							api.is_stable_build_support(b,bd,{x=stand.x,y=stand.y-1,z=stand.z}) and
+							forage_reachable(village,stand) and not core.is_protected(stand,actor) and
+							not core.is_protected(stand,"") then
+						local candidate = {pos=pos, drop=drop, stand=stand}
+						if not can_check_path then
+							local _, result = commit_candidate(candidate)
 							diagnostic(result and "site_registered" or "candidate_rejected",
-								"matches=" .. tostring(#matches))
+								"node=" .. tostring(pos.x) .. "," .. tostring(pos.y) .. "," ..
+								tostring(pos.z) .. " drop=" .. drop)
 							return result
+						end
+						path_candidates[#path_candidates + 1] = candidate
+						if not can_batch_paths or #path_candidates >= 16 then
+							local stop, result = resolve_path_candidates()
+							if stop then
+								diagnostic(result and "site_registered" or "candidate_rejected",
+									"matches=" .. tostring(#matches))
+								return result
+							end
 						end
 					end
 				end
@@ -286,7 +356,18 @@ function api.plan_auto_forage(id)
 			"matches=" .. tostring(#matches))
 		return result
 	end
+	if nearest_blocked_candidate then
+		local stop, result = commit_candidate(nearest_blocked_candidate)
+		if stop then
+			diagnostic(result and "route_repair_site_registered" or
+				"route_repair_site_retained", "matches=" .. tostring(#matches) ..
+				" checked_routes=" .. tostring(checked_routes) ..
+				" reachable_routes=" .. tostring(reachable_routes))
+			return true
+		end
+	end
 	diagnostic("no_reachable_food", "matches=" .. tostring(#matches) ..
-		" route_candidates=" .. tostring(#path_candidates) ..
+		" checked_routes=" .. tostring(checked_routes) ..
+		" reachable_routes=" .. tostring(reachable_routes) ..
 		" food_nodes=" .. tostring(#names) .. " names=" .. table.concat(names, ","))
 end

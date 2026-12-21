@@ -73,12 +73,50 @@ fm_mob_far_weather_interval (Far mob weather interval) float 4 0.05 4
 
 # Optional rat brain evaluation. Rules remain the default.
 fm_mob_brain_enabled (Enable neural mob brains and inheritance) bool true
-fm_mob_brain_trace_limit (Maximum captured mob brain decisions per server start) int 1000 0 100000
+fm_mob_brain_trace_limit (Maximum captured mob and NPC brain decisions per server start) int 1000 0 100000
+fm_mob_rat_brain_schema (Rat neural output schema) enum fmb1 fmb1,fmb2,fmb3
 fm_mob_rat_brain_mode (Rat brain mode) enum rules rules,shadow,active
 fm_mob_rat_brain_model (Rat brain model filename in world mob_models directory) string
 fm_mob_rat_brain_inherit (Rat offspring inherit brain) bool false
 fm_mob_rat_brain_mutation_chance (Rat offspring brain mutation per 1000) int 0 0 1000
+fm_mob_cave_rat_brain_schema (Cave rat neural output schema) enum fmb1 fmb1,fmb2,fmb3
 fm_mob_cave_rat_brain_mode (Cave rat brain mode) enum rules rules,shadow,active
 fm_mob_cave_rat_brain_model (Cave rat brain model filename in world mob_models directory) string
 fm_mob_cave_rat_brain_inherit (Cave rat offspring inherit brain) bool false
 fm_mob_cave_rat_brain_mutation_chance (Cave rat offspring brain mutation per 1000) int 0 0 1000
+
+# Optional shared FMB1 models for native species by their C++ behavior tree profile.
+# Each species still gets a distinct native tree and eligibility mask; rules remain the default.
+fm_mob_cow_brain_schema (Grazer neural output schema) enum fmb1 fmb1,fmb2,fmb3
+fm_mob_cow_brain_mode (Grazer brain mode) enum rules rules,shadow,active
+fm_mob_cow_brain_model (Grazer brain model filename in world mob_models directory) string
+fm_mob_bird_brain_schema (Bird neural output schema) enum fmb1 fmb1,fmb2,fmb3
+fm_mob_bird_brain_mode (Bird brain mode) enum rules rules,shadow,active
+fm_mob_bird_brain_model (Bird brain model filename in world mob_models directory) string
+fm_mob_wander_brain_schema (Land wanderer neural output schema) enum fmb1 fmb1,fmb2,fmb3
+fm_mob_wander_brain_mode (Land wanderer brain mode) enum rules rules,shadow,active
+fm_mob_wander_brain_model (Land wanderer brain model filename in world mob_models directory) string
+fm_mob_aquatic_brain_schema (Aquatic neural output schema) enum fmb1 fmb1,fmb2,fmb3
+fm_mob_aquatic_brain_mode (Aquatic brain mode) enum rules rules,shadow,active
+fm_mob_aquatic_brain_model (Aquatic brain model filename in world mob_models directory) string
+fm_mob_npc_brain_schema (Humanoid NPC neural output schema) enum fmb1 fmb1,fmb2,fmb3
+fm_mob_npc_brain_mode (Humanoid NPC brain mode) enum rules rules,shadow,active
+fm_mob_npc_brain_model (Humanoid NPC brain model filename in world mob_models directory) string
+fm_mob_predator_brain_schema (Predator neural output schema) enum fmb1 fmb1,fmb2,fmb3
+fm_mob_predator_brain_mode (Predator brain mode) enum rules rules,shadow,active
+fm_mob_predator_brain_model (Predator brain model filename in world mob_models directory) string
+fm_mob_predatory_bird_brain_schema (Predatory bird neural output schema) enum fmb1 fmb1,fmb2,fmb3
+fm_mob_predatory_bird_brain_mode (Predatory bird brain mode) enum rules rules,shadow,active
+fm_mob_predatory_bird_brain_model (Predatory bird brain model filename in world mob_models directory) string
+fm_mob_aquatic_predator_brain_schema (Aquatic predator neural output schema) enum fmb1 fmb1,fmb2,fmb3
+fm_mob_aquatic_predator_brain_mode (Aquatic predator brain mode) enum rules rules,shadow,active
+fm_mob_aquatic_predator_brain_model (Aquatic predator brain model filename in world mob_models directory) string
+fm_mob_amphibious_brain_schema (Amphibious neural output schema) enum fmb1 fmb1,fmb2,fmb3
+fm_mob_amphibious_brain_mode (Amphibious brain mode) enum rules rules,shadow,active
+fm_mob_amphibious_brain_model (Amphibious brain model filename in world mob_models directory) string
+fm_mob_homebound_brain_schema (Home-bound mob neural output schema) enum fmb1 fmb1,fmb2,fmb3
+fm_mob_homebound_brain_mode (Home-bound mob brain mode) enum rules rules,shadow,active
+fm_mob_homebound_brain_model (Home-bound mob brain model filename in world mob_models directory) string
+fm_mob_generic_brain_schema (Generic mob neural output schema) enum fmb1 fmb1,fmb2,fmb3
+fm_mob_generic_brain_mode (Generic mob brain mode) enum rules rules,shadow,active
+fm_mob_generic_brain_model (Generic mob brain model filename in world mob_models directory) string

@@ -13,7 +13,7 @@ local village={stockpile_start=false,setup_actor="v",stockpile={x=-3,y=0,z=0},
 	residents={a={carried=""}},projects={}}
 core={registered_items={ ["bucket:bucket_empty"]={} },
 	get_node_or_nil=function(p) return nodes[key(p)] or {name="air"} end,
-	is_protected=function() return false end}
+	is_protected=function() return false end,log=function() end}
 bucket={liquids={["default:water_source"]={itemname="bucket:bucket_water"}}}
 local api={_copy=function(t) local r={};for k,v in pairs(t) do r[k]=v end;return r end,
 	_load=function() return village end,_save=function() return true end,
@@ -28,6 +28,7 @@ local api={_copy=function(t) local r={};for k,v in pairs(t) do r[k]=v end;return
 	has_job_lease=function() return true end,
 	line_to_node_clear=function() return true end,
 	queue_delivery=function() delivered=true;return 3 end,
+	_release_stock_reservation=function() end,
 }
 freeminer_villagers=api
 dofile("mods/freeminer/freeminer_villagers/fm_water_cleanup.lua")
@@ -52,6 +53,21 @@ local lease={job_id=2,token=1}
 assert(handler({},worker,"v","a",lease)=="wait" and job.cleanup_phase=="committed")
 assert(village.residents.a.carried=="bucket:bucket_water")
 assert(handler({},worker,"v","a",lease)=="done" and delivered)
+-- Recover a pre-cleanup job whose saved assignment says the resident has a
+-- pad, while the resident inventory says the pad was lost during recovery.
+nodes["1:0:0"]={name="default:water_source",param2=0}
+village.residents.a.carried=""
+local lost_tool={id=3,kind="clear_water",resident="a",actor="v",target={x=1,y=1,z=0},
+	work_pos={x=1,y=0,z=0},field_target={x=1,y=1,z=0},
+	expected={name="default:water_source",param2=0},
+	tool_item="freeminer_villagers:absorbent_pad",
+	bucket_before="freeminer_villagers:absorbent_pad"}
+village.jobs[3]=lost_tool
+assert(handler({},worker,"v","a",{job_id=3,token=2})=="retry")
+assert(lost_tool.bucket_before==nil and lost_tool.resident==nil and
+	lost_tool.target.x==-3,"lost water-cleanup tool must release its assignment for another worker")
+village.jobs[3]=nil
+nodes["1:0:0"]={name="air"}
 local retired
 api.retire_job_prerequisite=function(_,id,kind) retired={id,kind}; return true end
 job.cleanup_phase=nil;job.bucket_before=nil;job.bucket_after=nil;job.resident=nil

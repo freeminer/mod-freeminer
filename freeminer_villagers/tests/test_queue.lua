@@ -6,6 +6,7 @@ local definitions = {}
 local native_deactivate_callback
 local nodes = {}
 local commands = {}
+route_query_count, route_probe = 0, false
 ItemStack = function(value)
 	local name, count = tostring(value or ""):match("^(%S+)%s*(%d*)")
 	return {get_name=function() return name or "" end,
@@ -56,14 +57,24 @@ core = {
 		if pos.x == 1 and pos.y == -1 and pos.z == 1 then return {name="default:dirt"} end
 		return {name = "air"}
 	end,
+	get_item_group = function() return 0 end,
 	native_mob_has_ground_paths = function(_, candidates)
 		local reachable = {}
 		for i = 1, #candidates do reachable[i] = true end
 		return reachable
 	end,
 	native_mob_has_ground_path = function() return true end,
+	native_mob_route_cache_context = function() return io.tmpfile() end,
+	native_mob_route_cache_query = function()
+		route_query_count = route_query_count + 1
+		if not route_probe then return nil, "failed" end
+		if route_query_count == 1 then return nil, "pending" end
+		return {-1,8}
+	end,
+	native_mob_route_cache_clear = function(context) context:close() end,
 	registered_nodes = {air={walkable=false},["default:dirt"]={walkable=true}},
 }
+dofile("mods/freeminer/freeminer_villagers/tests/native_claim_stub.lua")
 local path = "mods/freeminer/freeminer_villagers/init.lua"
 ticks = {}
 dofile(path)
@@ -237,23 +248,28 @@ assert(v.create("route_starvation",pos(400),pos(401)))
 assert(v.add_homeless_resident("route_starvation","worker","builder"))
 local blocked_id = assert(v.enqueue("route_starvation","visit",pos(410),100,"builder"))
 local reachable_id = assert(v.enqueue("route_starvation","visit",pos(411),10,"builder"))
-core.native_mob_ground_path_costs = function(origin, targets)
-	if type(targets) == "table" then return 100 end
+route_probe, route_query_count = true, 0
+core.native_mob_route_cache_context = function() return io.tmpfile() end
+core.native_mob_route_cache_query = function()
+	route_query_count = route_query_count + 1
+	if route_query_count == 1 then return nil, "pending" end
 	return {-1,8}
 end
-local route_pending, route_pending_token = v.claim("route_starvation","worker",10,nil,pos(400),true)
+core.native_mob_route_cache_clear = function(context) context:close() end
+route_object = {}
+local route_pending, route_pending_token = v.claim("route_starvation","worker",10,nil,pos(400),true,route_object)
 assert(route_pending and route_pending.id == blocked_id)
 assert(v.release("route_starvation","worker",blocked_id,route_pending_token))
-local route_job, route_token = assert(v.claim("route_starvation","worker",10,nil,pos(400),true))
+local route_job, route_token = assert(v.claim("route_starvation","worker",10,nil,pos(400),true,route_object))
 assert(route_job.id == reachable_id)
 assert(v.release("route_starvation","worker",reachable_id,route_token))
 local pending_record = assert(v.get("route_starvation"))
 pending_record.jobs[1].depends_on = {reachable_id}
 v._save(pending_record)
-local runnable, runnable_token = v.claim("route_starvation","worker",10,nil,pos(400),true)
+local runnable, runnable_token = v.claim("route_starvation","worker",10,nil,pos(400),true,route_object)
 assert(runnable and runnable.id == reachable_id and runnable_token)
 assert(v.complete("route_starvation","worker",reachable_id,runnable_token))
-local fallback, fallback_token = v.claim("route_starvation","worker",10,nil,pos(400),true)
+local fallback, fallback_token = v.claim("route_starvation","worker",10,nil,pos(400),true,route_object)
 assert(fallback and fallback.id == blocked_id and fallback_token)
 assert(v.release("route_starvation","worker",blocked_id,fallback_token))
 assert(v.create("prerequisite_retry",pos(420),pos(421)))
@@ -270,8 +286,55 @@ for _=1,3 do
 end
 retry_record = assert(v.get("prerequisite_retry"))
 assert(#retry_record.jobs == 2 and retry_record.jobs[1].depends_on[1] == child_job_id)
-assert(retry_record.jobs[2].dependency_retry_at > 0)
-core.native_mob_ground_path_costs = nil
+assert(retry_record.jobs[2].dependency_retry_at > 0 and
+	retry_record.jobs[2].route_failure_count == 3,
+	"blocked gather failure counts must persist with the prerequisite job")
+assert(not v.record_planned_gather_failure("prerequisite_retry",child_job_id))
+assert(v.record_planned_gather_failure("prerequisite_retry",child_job_id))
+retry_record = assert(v.get("prerequisite_retry"))
+assert(#retry_record.jobs == 1 and retry_record.jobs[1].id == parent_job_id and
+	#(retry_record.jobs[1].depends_on or {}) == 0,
+	"repeatedly unreachable prerequisite work must be retired without dropping its parent")
+do
+assert(v.create("assigned_retry",pos(430),pos(431)))
+local assigned_record=assert(v.get("assigned_retry"))
+assigned_record.jobs[1]={id=1,kind="gather",target=pos(432),planned=true,
+	resident="worker",area_id="woodlot",expected={name="default:tree"}}
+assigned_record.next_job=2
+assert(v._save(assigned_record))
+assert(not v.record_planned_gather_failure("assigned_retry",1))
+assert(not v.record_planned_gather_failure("assigned_retry",1))
+assert(v.record_planned_gather_failure("assigned_retry",1),
+	"an assigned gather with no live lease must retire after repeated blocked routes")
+assert(#v.get("assigned_retry").jobs==0,
+	"retired assigned work must stop blocking the resident's job queue")
+assigned_record=assert(v.get("assigned_retry"))
+assigned_record.jobs[1]={id=2,kind="gather",target=pos(432),planned=false,
+	resident="worker",area_id="woodlot",expected={name="default:tree"}}
+assigned_record.next_job=3
+assert(v._save(assigned_record))
+assert(not v.record_planned_gather_failure("assigned_retry",2))
+assert(not v.record_planned_gather_failure("assigned_retry",2))
+assert(v.record_planned_gather_failure("assigned_retry",2),
+	"repeatedly unreachable caller-assigned gather work must retire too")
+assert(#v.get("assigned_retry").jobs==0,
+	"unreachable assigned work must release its resident for new jobs")
+assigned_record=assert(v.get("assigned_retry"))
+assigned_record.jobs[1]={id=3,kind="gather",target=pos(432),planned=false,
+	resident="worker",area_id="path_repair",managed_adapter="stuck_path_cut",
+	expected={name="default:dirt"}}
+assigned_record.next_job=4
+assert(v._save(assigned_record))
+assert(not v.record_planned_gather_failure("assigned_retry",3))
+assert(not v.record_planned_gather_failure("assigned_retry",3))
+assert(v.record_planned_gather_failure("assigned_retry",3),
+	"repeatedly unreachable path-cut prerequisites must retire instead of looping")
+assert(#v.get("assigned_retry").jobs==0,
+	"failed path-cut work must release its dependent job")
+end
+core.native_mob_route_cache_context = nil
+core.native_mob_route_cache_query = nil
+core.native_mob_route_cache_clear = nil
 
 assert(v.create("stock_route", pos(30), pos(31)))
 assert(v.add_resident("stock_route", "worker", pos(32), "builder"))
@@ -678,6 +741,7 @@ run_ticks()
 assert(auto_resident.status == "moving")
 auto_resident.status = "arrived"
 run_ticks()
+run_ticks()
 assert(v.get_resident_carry("auto", "worker").stack == "")
 assert(v.get_resident_carry("auto", "worker").transfer.phase == "committed")
 assert(slots[1] == "example:wood 4 17 metadata")
@@ -912,8 +976,20 @@ local _, plant_lease = v.claim("field_test", "farmer", 30)
 assert(not v.record_planned_plant_failure("field_test", failing_plant))
 assert(v.release("field_test", "farmer", failing_plant, plant_lease))
 assert(not v.record_planned_plant_failure("field_test", failing_plant))
-assert(not v.record_planned_plant_failure("field_test", failing_plant))
-assert(v.record_planned_plant_failure("field_test", failing_plant))
+-- The third failed attempt must retire a plant that no longer has a usable
+-- seed-fetch prerequisite.
+do
+	assert(v.record_planned_plant_failure("field_test", failing_plant))
+	local failed_plant_jobs = v.get("field_test").jobs
+	local plant_index, fetch_index
+	for index, candidate in ipairs(failed_plant_jobs) do
+		if candidate.id == failing_plant then plant_index = index end
+		if candidate.kind == "fetch_wheat_seed" then fetch_index = index end
+	end
+	assert(not plant_index and (not fetch_index or
+		#(failed_plant_jobs[fetch_index].depends_on or {}) == 0),
+		"retiring failed planting must not leave a blocked seed fetch")
+end
 assert(v.is_plant_site_avoided("field_test", {x=0,y=0,z=0}))
 assert(not v.plan_default_wheat("field_test"))
 local before_plant_expiry = now

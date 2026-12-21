@@ -51,8 +51,18 @@ local api = {
 	_house_plank_templates={["default:wood"]="test_house"},
 	sector_housing_offsets=function(v)
 		local result={}
-		for _,plot in ipairs({{-6,-6},{-6,2},{2,-6},{2,2}}) do
-			result[#result+1]={x=origin.x+plot[1],z=origin.z+plot[2]}
+		local ids={}
+		for id in pairs(v.sectors or {}) do ids[#ids+1]=tostring(id) end
+		table.sort(ids)
+		for _,id in ipairs(ids) do
+			local anchor=v.sectors[id].anchor
+			local x_near=anchor.x>=v.meeting.x and {-6,2} or {2,-6}
+			local z_near=anchor.z>=v.meeting.z and {-6,2} or {2,-6}
+			for _,plot in ipairs({{x_near[1],z_near[1]},{x_near[1],z_near[2]},
+					{x_near[2],z_near[1]},{x_near[2],z_near[2]}}) do
+				result[#result+1]={x=anchor.x-v.meeting.x+plot[1],
+					z=anchor.z-v.meeting.z+plot[2]}
+			end
 		end
 		return result
 	end,
@@ -146,12 +156,20 @@ for slot=1,4 do
 	end
 	set_bed(created)
 end
-for expected=5,8 do
+assert(api.reconcile_sector_goals("v",8)==1,
+	"a completed housing branch should admit only one resident at a time")
+goal=village.goals["sector:east"]
+assert(goal.phase=="recruitment" and goal.steps.recruit.status=="planned" and
+	goal.steps.recruit.receipt==nil,
+	"the sector goal must stay in recruitment until its population target is met")
+for expected=6,8 do
 	local job,reason=api.reconcile_sector_goals("v",8)
 	assert(job==1,"recruit "..expected.." returned "..tostring(job)..": "..tostring(reason))
 	local count=0 for _ in pairs(village.residents) do count=count+1 end
 	assert(count==expected)
 end
+assert(api.reconcile_sector_goals("v",8)==0,
+	"the population receipt should settle without admitting an extra resident")
 goal=village.goals["sector:east"]
 assert(goal.phase=="complete" and goal.steps.houses.status=="complete" and
 	goal.steps.recruit.status=="complete")
@@ -173,13 +191,62 @@ nodes[key(first_pos)]={name="default:cobble",param2=0}
 assert(api.reconcile_sector_goals("v",8)==0)
 assert(village.goals["sector:east"].phase=="complete")
 assert(saved>0)
+
+-- A later sector gets its own house branch and raises shared resident
+-- capacity. The completed first sector must not recruit past its target.
+local west={id="west",anchor={x=-32,y=10,z=0},actor="alice",
+	boundary={min={x=-40,y=6,z=-8},max={x=-24,y=14,z=8}},
+	population_base=8,population_target=12,road_ready=true,
+	path={source_road={x=-30,y=10,z=0},entrance={x=-33,y=10,z=0}},
+	road_project_id="road_west",road_cells={{x=-32,y=10,z=0},{x=-33,y=10,z=0}},
+	road_surfaces={['-32:10:0']={name="default:cobble",param2=0},
+		['-33:10:0']={name="default:stonebrick",param2=0}},
+	road_entrance={x=-33,y=10,z=0}}
+village.sectors.west=west
+village.population_cap=12
+village.projects.road_west={id="road_west",template="test_road",origin={x=-32,y=10,z=0},
+	complete=true,template_definition={version=1,steps={
+		{pos={x=0,y=0,z=0},node={name="default:cobble"}},
+		{pos={x=-1,y=0,z=0},node={name="default:stonebrick"}},
+	}}}
+nodes['-32:10:0']=copy(west.road_surfaces['-32:10:0'])
+nodes['-33:10:0']=copy(west.road_surfaces['-33:10:0'])
+for slot=1,4 do
+	local admitted=api.reconcile_sector_goals("v",8)
+	assert(admitted==4+slot,"second sector house admission slot " .. slot ..
+		" returned " .. tostring(admitted))
+	local project=village.projects[tostring(4+slot)]
+	assert(project and project.sector_id=="west" and project.sector_slot==slot,
+		"second sector admitted a wrong or duplicate house slot")
+	set_bed(project)
+end
+assert(api.reconcile_sector_goals("v",8)==1,
+	"the second sector should recruit only after its four homes are usable")
+local residents=0 for _ in pairs(village.residents) do residents=residents+1 end
+assert(residents==9,"the completed first sector must not recruit past its target")
+assert(api.reconcile_sector_goals("v",8)==1,
+	"the second sector should continue toward its own population target")
+residents=0 for _ in pairs(village.residents) do residents=residents+1 end
+assert(residents==10)
+for expected=11,12 do
+	assert(api.reconcile_sector_goals("v",8)==1,
+		"second sector failed to resume its own population target")
+	local residents=0 for _ in pairs(village.residents) do residents=residents+1 end
+	assert(residents==expected)
+end
+assert(api.reconcile_sector_goals("v",8)==0)
+assert(village.goals["sector:east"].phase=="complete" and
+	village.goals["sector:west"].phase=="complete" and
+	village.goals["sector:west"].steps.houses.receipt.count==4 and
+	village.population_cap==12)
+assert(recruited==8,"sector population targets should be cumulative without duplicate recruitment")
 local commands={}
 core.register_chatcommand=function(name,spec) commands[name]=spec end
 dofile("mods/freeminer/freeminer_villagers/fm_goal_commands.lua")
-local command_ok,report=commands.village_goal.func("admin","v east")
+local command_ok,report=commands.village_goal.func("admin","v west")
 assert(command_ok and report:match("complete") and report:match("verified_population"),tostring(report))
 assert(report:match("road") and report:match("houses") and report:match("recruit"))
 local missing_ok,missing=commands.village_goal.func("admin","v invalid_sector")
 assert(missing_ok and missing:match("Unknown goal"))
-print("sector access, four houses, recruitment receipts and live invalidation passed")
+print("multi-sector roads, house branches, cumulative recruitment and live invalidation passed")
 

@@ -167,6 +167,21 @@ assert(village.residents.resident_3.inventory[1] == "default:wood 1" and
 	village.residents.resident_3.inventory[2] == "freeminer_villagers:stockpile 1",
 	"crafting should consume eight wood and retain the remaining stack")
 
+-- When all eight inventory slots are occupied by wood stacks, consuming the
+-- recipe inputs does not open a slot. The separate carried slot must hold the
+-- crafted stockpile so a last survivor can still rebuild storage.
+local full_wood_inventory = {}
+for index=1,8 do full_wood_inventory[index] = "default:wood 99" end
+village = {id="site",meeting={x=2,y=1,z=0},stockpile={x=2,y=1,z=0},
+	setup_actor="test",residents={resident_3={inventory=full_wood_inventory}},
+	projects={},jobs={},resource_areas={},next_project=1}
+assert(freeminer_villagers.plan_destroyed_stockpile_recovery("site") == 1)
+assert(village.residents.resident_3.carried == "freeminer_villagers:stockpile 1" and
+	village.residents.resident_3.inventory[1] == "default:wood 91" and
+	village.bootstrap_stockpile_recovery and
+	village.jobs[1].resident == "resident_3",
+	"a full inventory survivor should craft and carry a stockpile without losing wood")
+
 village = {id="site",meeting={x=2,y=1,z=0},stockpile={x=2,y=1,z=0},
 	setup_actor="test",residents={resident_3={inventory={"default:tree 2"}}},
 	projects={},jobs={},resource_areas={},next_project=1}
@@ -203,9 +218,8 @@ end
 freeminer_villagers.set_resource_areas=function(_, areas) village.resource_areas=areas; return true end
 freeminer_villagers.inspect_resource_site=function() return {} end
 freeminer_villagers.find_standing_candidates=function(work, _, _, accept, radius)
-	assert(radius == 1 and not accept({x=work.x-2,y=1,z=work.z}) and
-		not accept({x=work.x-1,y=1,z=work.z-1}),
-		"tree recovery should reject positions that can leave the worker out of reach")
+	assert(radius == 2 and not accept({x=work.x-2,y=1,z=work.z}),
+		"tree recovery should reject a stance at the edge of reach where movement can stop short")
 	local adjacent = {x=work.x-1,y=1,z=work.z}
 	assert(accept(adjacent))
 	return {adjacent}
@@ -227,10 +241,43 @@ assert(freeminer_villagers.plan_destroyed_stockpile_recovery("site") == 2 and
 	village.jobs[1].work_pos.y == 2,
 	"the next exposed trunk should be gathered without another distant survey")
 
+-- A survivor with no free inventory slots can accumulate recovery planks in
+-- the durable emergency buffer while carrying and harvesting successive logs.
+village = {id="site",meeting={x=2,y=1,z=0},stockpile={x=2,y=1,z=0},
+	setup_actor="test",residents={resident_3={inventory={
+		"default:stone 99","default:stone 99","default:stone 99","default:stone 99",
+		"default:stone 99","default:stone 99","default:stone 99","default:stone 99",
+	},carried="default:tree 1"}},projects={},jobs={},resource_areas={},next_project=1}
+freeminer_villagers.resident_inventory_has_free_slot=function() return false end
+freeminer_villagers.find_auto_woodlot=function()
+	return {id="woodlot",kind="wood",actor="test",item="default:tree",
+		min={x=4,y=1,z=0},max={x=4,y=2,z=0}}
+end
+assert(not freeminer_villagers.plan_destroyed_stockpile_recovery("site"))
+assert(village.residents.resident_3.bootstrap_recovery_wood == "default:wood 4" and
+	village.residents.resident_3.carried == "",
+	"planks from a carried trunk should be saved without a free inventory slot")
+assert(freeminer_villagers.plan_destroyed_stockpile_recovery("site") == 2,
+	"a full inventory survivor should still be assigned another recovery trunk")
+village.jobs = {}
+village.residents.resident_3.carried = "default:tree 1"
+assert(not freeminer_villagers.plan_destroyed_stockpile_recovery("site"))
+assert(village.residents.resident_3.bootstrap_recovery_wood == "default:wood 8" and
+	village.residents.resident_3.carried == "",
+	"successive trunks should accumulate enough durable planks for the stockpile")
+assert(freeminer_villagers.plan_destroyed_stockpile_recovery("site") == 1)
+assert(village.residents.resident_3.carried == "freeminer_villagers:stockpile 1" and
+	not village.residents.resident_3.bootstrap_recovery_wood,
+	"the full inventory recovery chain should finish by carrying the crafted stockpile: " ..
+	tostring(village.residents.resident_3.carried) .. "/" ..
+	tostring(village.residents.resident_3.bootstrap_recovery_wood))
+
 village.stockpile = {x=2,y=1,z=0}
 village.bootstrap_stockpile_recovery = true
 village.bootstrap_stockpile_pending = true
 village.jobs = {}
+village.residents.resident_3.carried = ""
+village.residents.resident_3.bootstrap_recovery_wood = "default:wood 4"
 nodes[key(village.stockpile)] = {name="freeminer_villagers:stockpile"}
 core.get_meta=function()
 	return {get_inventory=function() return {get_size=function() return 32 end} end}
@@ -240,4 +287,11 @@ assert(freeminer_villagers.complete_bootstrap_stockpile(village,
 	{managed_adapter="bootstrap_stockpile"}, {resident="resident_3",work_pos=village.stockpile}))
 assert(not village.bootstrap_stockpile_pending and #village.resource_areas == 0,
 	"completed recovery should release its temporary woodlot")
+assert(village.residents.resident_3.bootstrap_recovery_wood == "default:wood 4" and
+	village.residents.resident_3.carried == "",
+	"bootstrap completion should retain leftover recovery wood until its own save")
+assert(not freeminer_villagers.plan_destroyed_stockpile_recovery("site"))
+assert(village.residents.resident_3.carried == "default:wood 4" and
+	not village.residents.resident_3.bootstrap_recovery_wood,
+	"leftover emergency wood should return to ordinary stockpile delivery")
 print("bootstrap stockpile site recovery checks passed")

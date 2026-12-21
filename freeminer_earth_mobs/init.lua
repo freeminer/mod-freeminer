@@ -627,10 +627,10 @@ local function local_calendar(longitude)
 end
 
 local function schedule_state(position, longitude)
-	if not core.settings:get_bool("fm_earth_mob_schedule", true) then
-		return "day", 9
-	end
-	if position and core.settings:get_bool("fm_earth_mob_rain_shelter", true) then
+	local schedule_enabled = core.settings:get_bool("fm_earth_mob_schedule", true)
+	local rain_shelter = false
+	if schedule_enabled and position and
+			core.settings:get_bool("fm_earth_mob_rain_shelter", true) then
 		local get_rain = rawget(_G, "get_rain")
 		if type(get_rain) == "function" then
 			local ok, intensity = pcall(get_rain, position, false)
@@ -642,35 +642,28 @@ local function schedule_state(position, longitude)
 			threshold = math.max(0, math.min(1, threshold))
 			if ok and type(intensity) == "number" and intensity == intensity and
 					intensity >= threshold then
-				return "home", 0, true
+				rain_shelter = true
 			end
 		end
 	end
 	local day_count, timeofday = local_calendar(longitude)
 	local weekday_origin = bounded_integer_setting(
 		"fm_earth_mob_weekday_origin", 0, 0, 6)
-	local day = (day_count + weekday_origin) % 7
 	local weekend_mask = bounded_integer_setting(
 		"fm_earth_mob_weekend_mask", 65, 0, 127)
-	local weekend = math.floor(weekend_mask / (2 ^ day)) % 2 == 1
-	local start_time, end_time = weekend and 0.333 or 0.25, weekend and 0.708 or 0.75
-	if timeofday < start_time or timeofday >= end_time then return "home", 0 end
-	return weekend and "weekend" or "day", weekend and 6 or 9
+	return core.native_village_brain_earth_mob_schedule(day_count, timeofday,
+		weekday_origin, weekend_mask, schedule_enabled, rain_shelter)
 end
 
 local function work_start_time(route, day)
 	if route.work_start_day ~= day then
-		local hash = (day + 1) % 2147483647
-		for i = 1, #route.home_key do
-			hash = (hash * 131 + route.home_key:byte(i)) % 2147483647
-		end
 		local stagger_minutes = bounded_integer_setting(
 			"fm_earth_mob_commute_stagger_minutes", 20, 0, 120)
 		route.work_start_day = day
-		route.work_start_delay = stagger_minutes > 0 and
-			(hash % (stagger_minutes * 60 + 1)) / 86400 or 0
+		route.work_start_time = core.native_village_brain_work_start(
+			day, route.home_key, stagger_minutes)
 	end
-	return 0.333333 + route.work_start_delay
+	return route.work_start_time
 end
 
 local function resident_friend(route)
@@ -686,45 +679,21 @@ end
 local function weekend_visit_open(route, day, timeofday)
 	if route.weekend_visit_day ~= day then
 		local friend_key = resident_friend(route)
-		local hash = ((day + 1) * 131) % 2147483647
-		local group_key
-		if friend_key then
-			group_key = route.home_key < friend_key and
-				route.home_key .. "|" .. friend_key or friend_key .. "|" .. route.home_key
-		else
-			local home_hash = 0
-			for i = 1, #route.home_key do
-				home_hash = (home_hash * 131 + route.home_key:byte(i)) % 2147483647
-			end
-			-- Homes on a mapped street segment form four stable outing cohorts.
-			group_key = route.home_route_id or route.home_key
-			hash = (hash + home_hash % 4) % 2147483647
-		end
-		for i = 1, #group_key do
-			hash = (hash * 131 + group_key:byte(i)) % 2147483647
-		end
+		local group_key = route.home_route_id or route.home_key
 		route.weekend_visit_day = day
-		-- Spread cohort visits across the configured weekend window.
-		route.weekend_visit_start = 0.375 + (hash % 121) / 1440
-		route.weekend_visit_end = route.weekend_visit_start + 0.125
+		route.weekend_visit_start, route.weekend_visit_end =
+			core.native_village_brain_visit_window("weekend", day, route.home_key,
+				group_key, friend_key or "")
 	end
 	return timeofday >= route.weekend_visit_start and timeofday < route.weekend_visit_end
 end
 
 local function market_visit_open(route, day, timeofday)
 	if route.market_visit_day ~= day then
-		local hash = ((day + 1) * 131) % 2147483647
 		local group_key = route.home_route_id or route.home_key
-		for i = 1, #route.home_key do
-			hash = (hash * 131 + route.home_key:byte(i)) % 2147483647
-		end
-		for i = 1, #group_key do
-			hash = (hash * 131 + group_key:byte(i)) % 2147483647
-		end
 		route.market_visit_day = day
-		-- Spread shoppers across 08:00-10:45, before the lunch window starts.
-		route.market_visit_start = 0.333333 + (hash % 61) / 1440
-		route.market_visit_end = route.market_visit_start + 105 / 1440
+		route.market_visit_start, route.market_visit_end =
+			core.native_village_brain_visit_window("market", day, route.home_key, group_key)
 	end
 	return timeofday >= route.market_visit_start and
 		timeofday < route.market_visit_end
@@ -866,7 +835,7 @@ local function meal_hunger_limit(setting, fallback)
 	return math.max(0, math.min(100, math.floor(value)))
 end
 
-local function maybe_feed_ambient_meal(object, route, pos)
+local function maybe_feed_ambient_meal(object, route, pos, should_eat)
 	local info = (core.get_native_mob_identity or core.get_native_mob_info)(object)
 	if not info or info.name ~= "freeminer:npc" or type(info.guid) ~= "string" or
 #info.guid == 0 then return end
@@ -955,26 +924,9 @@ local function maybe_feed_ambient_meal(object, route, pos)
 	local day, timeofday = local_calendar(route.longitude)
 	local low_satiety = type(info.hunger) == "number" and
 		info.hunger <= early_meal_limit
-	local slot, early_meal
-	if timeofday >= 0.22 and timeofday < 0.27 then
-		slot = "breakfast"
-	elseif timeofday >= 0.45 and timeofday < 0.55 then
-		slot = "lunch"
-	elseif timeofday >= 0.75 and timeofday < 0.82 then
-		slot = "dinner"
-	elseif low_satiety then
-		-- Bring forward a missed meal only at home. This lets a resident eat
-		-- during a safe pause without canceling a workplace or venue route.
-		early_meal = true
-		if timeofday < 0.45 then
-			slot = "breakfast"
-		elseif timeofday < 0.75 then
-			slot = "lunch"
-		else
-			slot = "dinner"
-		end
-	end
-	if not slot then return end
+	local _, _, _, slot, meal_due, early_meal =
+		core.native_village_brain_meal_windows(timeofday, low_satiety)
+	if not meal_due then return end
 	local meal_pos = slot == "lunch" and not early_meal and
 		route.meal_venue_pos or route.home
 	if not meal_pos then return end
@@ -998,6 +950,9 @@ local function maybe_feed_ambient_meal(object, route, pos)
 		meal = food
 	end
 	if not core.can_feed_native_mob(object, meal) then return end
+	if type(should_eat) == "function" and should_eat(day, slot) == false then
+		return
+	end
 	local receipt = "earthmeal:" .. route.home_key .. ":" .. day .. ":" .. slot
 	if #receipt > 128 then return end
 	local pending = {
@@ -2462,7 +2417,7 @@ core.register_chatcommand("earth_mob_anchor_info", {
 									path_checks = path_checks + 1
 									if path_checks > 8 then break end
 									if type(core.native_mob_has_ground_path) == "function" and
-											core.native_mob_has_ground_path(p, target, 1, 2) then
+										core.native_mob_has_ground_path(p, target, 1, 2) then
 										connected = true
 										break
 									end

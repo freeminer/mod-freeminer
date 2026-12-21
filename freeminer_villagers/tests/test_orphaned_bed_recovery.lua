@@ -10,6 +10,9 @@ local village = {id="v",setup_actor="village",residents={survivor={bed=copy(bed)
 local node, protected, saves = {name="air"}, false, 0
 core = {
 	get_node_or_nil=function() return node end,
+	get_item_group=function(name, group)
+		return group == "bed" and name == "beds:bed_bottom" and 1 or 0
+	end,
 	is_protected=function() return protected end,
 }
 freeminer_villagers = {
@@ -46,4 +49,26 @@ protected=false
 assert(api.assign_homeless_beds("v") == 0 and not village.residents.survivor.bed and
 	not village.beds.home.usable and not village.beds.home.resident and saves == 1,
 	"destroyed orphan bed must make its survivor eligible for housing")
+village.residents.survivor.bed=copy(bed)
+village.beds.home.usable=true
+village.beds.home.resident="survivor"
+node={name="default:dirt"}
+assert(api.assign_homeless_beds("v") == 0 and not village.residents.survivor.bed and
+	 not village.beds.home.usable and not village.beds.home.resident and saves == 2,
+	"rubble replacing a bed must also release the destroyed housing assignment")
+local starter_housing_calls=0
+api.plan_initial_housing=function(id)
+	assert(id=="v")
+	starter_housing_calls=starter_housing_calls+1
+	return "starter_house"
+end
+assert(api.plan_default_housing("v")=="starter_house" and starter_housing_calls==1,
+	"the newly homeless survivor must enter starter shelter recovery")
+village.residents.survivor.bed=copy(bed)
+village.beds.home.usable=true
+village.beds.home.resident="survivor"
+node={name="beds:bed_bottom"}
+assert(api.assign_homeless_beds("v") == 0 and village.residents.survivor.bed and
+	village.beds.home.usable and village.beds.home.resident == "survivor" and saves == 2,
+	"a legitimate bed must retain its assignment for shelter or access repair")
 print("orphaned bed recovery checks passed")

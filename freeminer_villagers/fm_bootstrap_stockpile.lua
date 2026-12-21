@@ -255,12 +255,25 @@ local function craft_survivor_planks(village, resident)
 						end
 					end
 				end
+				local recovery_wood = ItemStack(resident.bootstrap_recovery_wood or "")
+				if not output:is_empty() and recovery_wood:is_empty() then
+					recovery_wood, output = output, ItemStack("")
+				elseif not output:is_empty() and recovery_wood:get_name() == output:get_name() then
+					output = recovery_wood:add_item(output)
+				end
 				if not output:is_empty() then return false end
 				local old, old_carry = resident.inventory, resident.carried
+				local old_recovery_wood = resident.bootstrap_recovery_wood
 				resident.inventory = inventory
+				if recovery_wood:is_empty() then
+					resident.bootstrap_recovery_wood = nil
+				else
+					resident.bootstrap_recovery_wood = recovery_wood:to_string()
+				end
 				if index == 0 then resident.carried = source:to_string() end
 				if not api._save(village) then
 					resident.inventory, resident.carried = old, old_carry
+					resident.bootstrap_recovery_wood = old_recovery_wood
 					return false
 				end
 				return true
@@ -276,6 +289,7 @@ local function craft_survivor_stockpile(village, resident)
 	end
 	local inventory = api._copy(resident.inventory or {})
 	local ingredients, cells = {}, {1,2,3,4,6,7,8,9}
+	local recovery_wood = ItemStack(resident.bootstrap_recovery_wood or "")
 	for i=1,9 do ingredients[i] = ItemStack("") end
 	local selected = 0
 	for slot=1,api.resident_inventory_size or 8 do
@@ -289,6 +303,10 @@ local function craft_survivor_stockpile(village, resident)
 		end
 		if selected == 8 then break end
 	end
+	while selected < 8 and not recovery_wood:is_empty() do
+		selected = selected + 1
+		ingredients[cells[selected]] = recovery_wood:take_item(1)
+	end
 	if selected ~= 8 then return false end
 	local result, remaining = core.get_craft_result({method="normal",width=3,items=ingredients})
 	local output = result and ItemStack(result.item or "")
@@ -301,23 +319,69 @@ local function craft_survivor_stockpile(village, resident)
 	for i=1,api.resident_inventory_size or 8 do
 		if ItemStack(inventory[i] or ""):is_empty() then slot = i; break end
 	end
-	if not slot then return false end
-	inventory[slot] = output:to_string()
-	local old_inventory = resident.inventory
-	resident.inventory = inventory
-	if not api._save(village) then resident.inventory = old_inventory; return false end
+	local old_inventory, old_carry = resident.inventory, resident.carried
+	local old_recovery_wood = resident.bootstrap_recovery_wood
+	if slot then
+		inventory[slot] = output:to_string()
+		resident.inventory = inventory
+	elseif ItemStack(resident.carried or ""):is_empty() then
+		-- The eight-slot resident inventory can stay full when wood stacks have
+		-- spare capacity. Keep the crafted bootstrap block in the separate carry
+		-- slot so a survivor never waits for a slot that crafting cannot free.
+		resident.inventory = inventory
+		resident.carried = output:to_string()
+	else
+		return false
+	end
+	if recovery_wood:is_empty() then
+		resident.bootstrap_recovery_wood = nil
+	else
+		resident.bootstrap_recovery_wood = recovery_wood:to_string()
+	end
+	if not api._save(village) then
+		resident.inventory, resident.carried = old_inventory, old_carry
+		resident.bootstrap_recovery_wood = old_recovery_wood
+		return false
+	end
+	return true
+end
+
+local function stash_carried_recovery_wood(village, resident)
+	if type(core.get_item_group) ~= "function" then return false end
+	local carried = ItemStack(resident.carried or "")
+	if carried:is_empty() or core.get_item_group(carried:get_name(), "wood") <= 0 then
+		return false
+	end
+	local stored = ItemStack(resident.bootstrap_recovery_wood or "")
+	if not stored:is_empty() and stored:get_name() ~= carried:get_name() then return false end
+	local leftover
+	if stored:is_empty() then
+		stored, leftover = carried, ItemStack("")
+	else
+		leftover = stored:add_item(carried)
+	end
+	if not leftover:is_empty() then return false end
+	local old_carried, old_stored = resident.carried, resident.bootstrap_recovery_wood
+	resident.carried = ""
+	resident.bootstrap_recovery_wood = stored:to_string()
+	if not api._save(village) then
+		resident.carried, resident.bootstrap_recovery_wood = old_carried, old_stored
+		return false
+	end
 	return true
 end
 
 local function queue_survivor_wood(village, resident_id, object)
 	if type(api.find_auto_woodlot) ~= "function" or
 			type(api.find_reachable_standing) ~= "function" or
-			type(api.queue_gather) ~= "function" then return nil end
+		type(api.queue_gather) ~= "function" then
+		return nil, "wood gathering helpers are unavailable"
+	end
 	for _, job in ipairs(village.jobs or {}) do
 		if job.stockpile_recovery_wood then return job.id end
 	end
 	local origin = object:get_pos()
-	if not origin then return nil end
+	if not origin then return nil, "survivor position is unavailable" end
 	-- Keep using the exposed trunk of the same tree after a dig. Starting the
 	-- incremental survey after its previous cursor can otherwise leave the
 	-- survivor waiting for an entire distant search before finding it again.
@@ -339,32 +403,45 @@ local function queue_survivor_wood(village, resident_id, object)
 		end
 	end
 	area = area or api.find_auto_woodlot(village.meeting, village.setup_actor, nil, true)
-	if not area or not area.min or not area.max or not area.item then return nil end
+	if not area or not area.min or not area.max or not area.item then
+		return nil, "no reachable woodlot was found"
+	end
 	local work = {x=area.min.x,y=area.max.y,z=area.min.z}
 	local node = core.get_node_or_nil(work)
 	local below = core.get_node_or_nil({x=work.x,y=work.y-1,z=work.z})
 	if not node or node.name ~= area.item or not below or below.name ~= node.name or
 			core.is_protected(work, village.setup_actor) or core.is_protected(work, "") then
-		return nil
+		return nil, "selected woodlot has no exposed safe trunk node"
 	end
 	area.id = "stockpile_recovery_wood"
 	local areas = {}
 	for _, current in ipairs(village.resource_areas or {}) do
 		if current.id ~= area.id then areas[#areas+1] = api._copy(current) end
 	end
-	if #areas >= (api.MAX_RESOURCE_AREAS or 32) then return nil end
+	if #areas >= (api.MAX_RESOURCE_AREAS or 32) then
+		return nil, "resource area limit prevents wood recovery"
+	end
 	areas[#areas+1] = area
-	if not api.set_resource_areas(village.id, areas) then return nil end
+	if not api.set_resource_areas(village.id, areas) then
+		return nil, "wood recovery area could not be saved"
+	end
 	-- The worker can stop short of its path target. A diagonal or two-node
 	-- standing position may pass site validation but leave the exposed trunk
 	-- outside the actual digging reach when the movement task completes.
 	local function reachable_wood_stance(candidate)
-		return math.abs(candidate.x-work.x) + math.abs(candidate.z-work.z) == 1 and
+		-- The worker can stop short of its path target. Leave room inside the
+		-- shared worksite's larger interaction radius so this remains reachable
+		-- from the resident's actual collision-box position after movement.
+		local dx, dy, dz = work.x-candidate.x, work.y-candidate.y, work.z-candidate.z
+		if dy > 0 then dy = math.max(0, dy-1) end
+		return dx*dx+dy*dy+dz*dz <= 2.25 and
+			(candidate.x ~= work.x or candidate.z ~= work.z) and
 			api.inspect_resource_site(village.id, area.id, work, candidate,
 				{name=node.name,param2=node.param2 or 0}) ~= nil
 	end
 	local candidates = api.find_standing_candidates and
-		api.find_standing_candidates(work, village.setup_actor, 2, reachable_wood_stance, 1)
+		api.find_standing_candidates(work, village.setup_actor, 2,
+			reachable_wood_stance, 2)
 	if candidates then
 		table.sort(candidates, function(a, b)
 			return (a.x-origin.x)^2+(a.y-origin.y)^2+(a.z-origin.z)^2 <
@@ -375,17 +452,20 @@ local function queue_survivor_wood(village, resident_id, object)
 		api.find_reachable_candidate(origin, candidates, 1, 2) or
 		api.find_reachable_standing(origin, work, village.setup_actor, 2,
 			nil, reachable_wood_stance, 1, 2, 1)
-	if not standing then return nil end
+	if not standing then
+		return nil, "no reachable standing cell is close enough to the trunk"
+	end
 	local job_id = api.queue_gather(village.id, area.id, work, standing, node.name, true, node.name)
-	if not job_id then return nil end
+	if not job_id then return nil, "wood recovery job was rejected" end
 	local updated = api._load(village.id)
 	for _, job in ipairs(updated and updated.jobs or {}) do
 		if job.id == job_id then
 			job.resident, job.priority, job.stockpile_recovery_wood = resident_id, 100, true
 			if api._save(updated) then return job_id end
-			return nil
+			return nil, "wood recovery job ownership could not be saved"
 		end
 	end
+	return nil, "wood recovery job disappeared after queueing"
 end
 
 -- Recover a destroyed store when a surviving resident holds or can craft its item.
@@ -401,7 +481,26 @@ function api.plan_destroyed_stockpile_recovery(village_id)
 	end
 	local node = api.is_safe_node_position(village.stockpile) and
 		core.get_node_or_nil(village.stockpile)
-	if not node or node.name == "ignore" or node.name == NODE then return end
+	if not node or node.name == "ignore" then return end
+	if node.name == NODE then
+		for _, resident in pairs(village.residents or {}) do
+			local recovery_wood = ItemStack(resident.bootstrap_recovery_wood or "")
+			if not recovery_wood:is_empty() and not resident.transfer and
+					(resident.carried or "") == "" then
+				local old_carried, old_recovery_wood = resident.carried,
+					resident.bootstrap_recovery_wood
+				resident.carried = recovery_wood:to_string()
+				resident.bootstrap_recovery_wood = nil
+				if not api._save(village) then
+					resident.carried, resident.bootstrap_recovery_wood = old_carried,
+						old_recovery_wood
+					return nil, "could not release recovery wood for delivery"
+				end
+				return nil, "recovery wood is ready for stockpile delivery"
+			end
+		end
+		return
+	end
 	for _, resident in pairs(village.residents or {}) do
 		if resident.transfer then return nil, "stockpile transfer needs reconciliation" end
 	end
@@ -411,6 +510,14 @@ function api.plan_destroyed_stockpile_recovery(village_id)
 		if object and not api.is_resident_busy(village_id, resident_id) then
 			local has_item = carry:get_name() == NODE or
 				api.resident_inventory_item_count(resident, NODE) > 0
+			if not has_item and core.get_item_group(carry:get_name(), "wood") > 0 and
+					stash_carried_recovery_wood(village, resident) then
+				-- Move recovery-only wood into its saved buffer so the worker can
+				-- gather another trunk even when every inventory slot is occupied.
+				village = api._load(village_id)
+				resident = village.residents[resident_id]
+				carry = ItemStack(resident.carried or "")
+			end
 			if not has_item and (carry:is_empty() or
 					core.get_item_group(carry:get_name(), "tree") > 0) then
 				has_item = craft_survivor_stockpile(village, resident)
@@ -418,10 +525,12 @@ function api.plan_destroyed_stockpile_recovery(village_id)
 					-- Reload on the next pass before crafting the stockpile itself.
 					return nil, "survivor crafted planks for stockpile recovery"
 				end
-				if not has_item and api.resident_inventory_has_free_slot and
-						api.resident_inventory_has_free_slot(resident) then
-					local wood_job = queue_survivor_wood(village, resident_id, object)
+				if not has_item and (resident.carried or "") == "" then
+					local wood_job, wood_reason = queue_survivor_wood(village, resident_id, object)
 					if wood_job then return wood_job end
+					if wood_reason then
+						return nil, "stockpile wood recovery: " .. wood_reason
+					end
 				end
 			end
 			if has_item then return api.queue_bootstrap_stockpile(village_id, resident_id) end

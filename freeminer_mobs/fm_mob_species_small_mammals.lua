@@ -1,12 +1,12 @@
 -- Mob species registration module.
-return function(core, common_properties, grazer_food_items, cow_food_nodes, cow_food_top_only, cow_food_regrowth, wolf_food_items)
+return function(core, grazer_food_items, cow_food_nodes, cow_food_top_only, cow_food_regrowth, wolf_food_items)
 	core.register_native_mob("freeminer:rabbit", {
-		initial_properties = common_properties({
+		initial_properties = {
 			hp_max = 5, physical = true, collide_with_objects = false,
 			collisionbox = {-0.268, -0.5, -0.268, 0.268, 0.167, 0.268},
 			selectionbox = {-0.30, -0.5, -0.30, 0.30, 0.2, 0.30},
 			visual = "mesh", mesh = "fm_mob_rabbit.b3d", textures = {"fm_mob_rabbit.png"},
-		}),
+		},
 		behavior = "wander", walk_speed = 0.8, jump_height = 1.5, drop_height = 2, decision_interval = 0.25,
 		attacker_memory_flee = true,
 		weight = 0.5, fall_damage_speed = 8, fall_damage_per_speed = 0.35,
@@ -160,7 +160,7 @@ return function(core, common_properties, grazer_food_items, cow_food_nodes, cow_
 	core.register_native_mob("freeminer:desert_fox", desert_fox)
 
 	core.register_native_mob("freeminer:sheep", {
-		initial_properties = common_properties({
+		initial_properties = {
 				hp_max = 12,
 				physical = true,
 				collide_with_objects = true,
@@ -169,7 +169,7 @@ return function(core, common_properties, grazer_food_items, cow_food_nodes, cow_
 				visual = "mesh",
 				mesh = "fm_mob_sheep.b3d",
 				textures = {"fm_mob_sheep_base.png^fm_mob_sheep_wool.png"},
-		}),
+		},
 		behavior = "cow", attacker_memory_flee = true, home_radius = 48,
 		groups = {"grazing_herd"}, herd_groups = {"grazing_herd"},
 		water_max = 100, water_initial = 0, water_drain = 0.1,

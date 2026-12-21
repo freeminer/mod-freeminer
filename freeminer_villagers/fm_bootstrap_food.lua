@@ -143,10 +143,22 @@ local function plan_cistern(village)
 			if job_id then return job_id end
 			last_error = add_error
 			local updated = api._load(village.id)
+			local matching_project
 			for _, project in pairs(updated.projects or {}) do
 				if not project.complete then
-					return nil, "project " .. tostring(project.id) .. " is already under construction"
+					local same_stale_site = project.template == "bootstrap_cistern" and project.origin and
+						project.origin.x == pos.x and project.origin.y == pos.y and
+						project.origin.z == pos.z and not project.next_step and
+						not project.repair_scan
+					if same_stale_site then
+						matching_project = project
+					else
+						return nil, "project " .. tostring(project.id) .. " is already under construction"
+					end
 				end
+			end
+			if matching_project and add_error ~= "construction site changed or protected" then
+				return nil, "project " .. tostring(matching_project.id) .. " is already under construction"
 			end
 			if updated and api.start_bootstrap_clearance and api.get_template_bounds then
 				local bounds = api.get_template_bounds("bootstrap_cistern", 0)
@@ -256,7 +268,8 @@ local function plan_field(village)
 					-- A quarry survey can cover the starter's only irrigated dirt.
 					-- Its gather planner filters for stone, so do not forbid farming
 					-- that soil merely because both authorized regions overlap.
-					not (area.kind == "stone" and core.get_item_group(node.name,"soil") == 1) then
+					not (area.kind == "stone" and node and
+						core.get_item_group(node.name,"soil") == 1) then
 				free = false; break
 			end
 		end

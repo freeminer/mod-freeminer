@@ -792,11 +792,7 @@ if core.register_on_leaveplayer then core.register_on_leaveplayer(function(playe
 	local name = player_state(player)
 	if name then sessions[name]=nil end
 end) end
-local elapsed=0
-core.register_globalstep(function(dtime)
-	elapsed=elapsed+dtime
-	if elapsed<1 then return end
-	elapsed=0
+local function maintain_interaction_sessions()
 	for name,session in pairs(sessions) do
 		local player=core.get_player_by_name(name)
 		local village=api._load(session.village)
@@ -837,4 +833,15 @@ core.register_globalstep(function(dtime)
 			clear_escort(name, "The route was interrupted; the escort has ended.", false)
 		end
 	end
-end)
+end
+local periodic = type(core.register_native_periodic_step) == "function" and
+	core.register_native_periodic_step(1, maintain_interaction_sessions, 1) == true
+if not periodic then
+	local elapsed = 0
+	core.register_globalstep(function(dtime)
+		elapsed = elapsed + dtime
+		if elapsed < 1 then return end
+		elapsed = 0
+		maintain_interaction_sessions()
+	end)
+end

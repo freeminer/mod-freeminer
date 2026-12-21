@@ -272,34 +272,36 @@ function api.gallery_plan_return_path_valid(village, plan, _standing, worker_pos
 		has_ground_path(destination, worker_position)
 end
 
-local function request_gallery_retreat(village_id, village, plan, job, standing)
+local function request_gallery_retreat(village_id, village, plan, job, standing, resident_id)
 	local entry = api.gallery_plan_return_position(village, plan)
 	if not entry then return false end
 	for _, worker in ipairs(api._active_workers or {}) do
 		local travel = worker.village == village_id and worker.travel
-		if travel and travel.job and travel.job.id == job.id and worker.object then
+		local matches_job = job and travel and travel.job and travel.job.id == job.id
+		local matches_idle_resident = resident_id and worker.village == village_id and
+			worker.resident == resident_id and not travel
+		if (matches_job or matches_idle_resident) and worker.object then
 			local from = worker.object.get_pos and worker.object:get_pos()
 			if from then
 				local route_plan = api._copy(plan)
 				local route_standing = api._copy(standing)
-				local retreat = {target=entry, retry_at=0, plan_id=plan.id,
-					plan=route_plan, standing=route_standing}
-				worker.gallery_retreat = retreat
-				local saved_village = api._load(village_id) or village
-				local resident = saved_village.residents and
+				local saved_village = api._load(village_id)
+				local resident = saved_village and saved_village.residents and
 					saved_village.residents[worker.resident]
-				if resident then
-					local previous = resident.gallery_retreat
-					resident.gallery_retreat = {target=api._copy(entry),
-						standing=api._copy(route_standing), plan_id=plan.id,
-						plan=api._copy(route_plan)}
-					if not api._save(saved_village) then
-						resident.gallery_retreat = previous
-						core.log("warning", "[fm_villagers] event=gallery_retreat_save_failed " ..
-							"village=" .. village_id .. " resident=" .. worker.resident ..
-							" plan=" .. plan.id)
-					end
+				if not resident then return false end
+				local previous = resident.gallery_retreat
+				resident.gallery_retreat = {target=api._copy(entry),
+					standing=api._copy(route_standing), plan_id=plan.id,
+					plan=api._copy(route_plan)}
+				if not api._save(saved_village) then
+					resident.gallery_retreat = previous
+					core.log("warning", "[fm_villagers] event=gallery_retreat_save_failed " ..
+						"village=" .. village_id .. " resident=" .. worker.resident ..
+						" plan=" .. plan.id)
+					return false
 				end
+				worker.gallery_retreat = {target=entry, retry_at=0, plan_id=plan.id,
+					plan=route_plan, standing=route_standing}
 				if not api.gallery_plan_return_path_valid(village, plan, standing, from) then
 					return true
 				end
@@ -493,15 +495,20 @@ function api.plan_gallery_mining_step(village_id, village)
 	local examined_workers = 0
 	local entry = {x=plan.start.x, y=plan.start.y + 1, z=plan.start.z}
 	local worker_positions = {}
+	local candidate_workers = {}
 	for _, worker in ipairs(api._active_workers or {}) do
 		examined_workers = examined_workers + 1
 		if worker.village == village_id and worker.object and worker.object.get_pos then
 			local from = worker.object:get_pos()
 			local mock_job = {kind="gather", expected={name=node.name}, drop_name=drop}
-			if from and api.can_worker_gather(mock_job, worker.object) and
+			local available_for_shift = type(core.native_village_plan_mine_shift) ~=
+				"function" or (api.gallery_shift_worker_available and
+					api.gallery_shift_worker_available(village_id,worker) ~= nil)
+			if from and available_for_shift and api.can_worker_gather(mock_job, worker.object) and
 					type(core.native_mob_has_ground_path) == "function" then
 				capable_workers = capable_workers + 1
 				worker_positions[#worker_positions + 1] = from
+				candidate_workers[#candidate_workers + 1] = worker
 			end
 		end
 		if capable_workers >= 16 or examined_workers >= 64 then break end
@@ -532,8 +539,63 @@ function api.plan_gallery_mining_step(village_id, village)
 		set_plan_error(village, plan, "gallery entrance or face is not reachable")
 		return nil, "gallery plan paused: no active miner can reach the face"
 	end
+	local assigned_resident
+	if type(core.native_village_plan_mine_shift) == "function" and
+			api.evaluate_gallery_shift then
+		local first_resupply, first_return, first_evacuation = nil, nil, nil
+		local evaluation_error
+		local all_indices = {}
+		for index in ipairs(worker_positions) do all_indices[index] = index end
+		local function route_allowed(index)
+			if to_entry and to_standing and from_entry then
+				return to_entry[index] and to_standing[index] and from_entry[index]
+			end
+			local from = worker_positions[index]
+			return has_ground_path(from,entry) and has_ground_path(entry,from) and
+				has_ground_path(from,standing)
+		end
+		for _, index in ipairs(all_indices) do
+			local worker = candidate_workers[index]
+			local resident = route_allowed(index) and
+				api.gallery_shift_worker_available(village_id,worker)
+			if resident then
+				local decision, decision_error = api.evaluate_gallery_shift(village,plan,worker)
+				if decision and decision.action == "work" then
+					assigned_resident = assigned_resident or worker.resident
+				elseif decision and decision.action == "evacuate" then
+					first_evacuation = first_evacuation or decision
+				elseif decision and decision.action == "return" then
+					first_return = first_return or decision
+				elseif decision and not first_resupply then
+					first_resupply = decision
+				elseif not decision then
+					evaluation_error = evaluation_error or tostring(decision_error or
+						"invalid worker snapshot")
+				end
+			end
+		end
+		local pending_return = first_evacuation or first_return
+		if pending_return then
+			local retreating = request_gallery_retreat(village_id,village,plan,nil,
+				standing,pending_return.resident_id)
+			if not retreating then return nil, "gallery supply return requires reconciliation" end
+		end
+		if evaluation_error then
+			return nil, "gallery shift provisioning unavailable: " .. evaluation_error
+		end
+		if not assigned_resident then
+			if pending_return then return nil, "gallery worker returning for supplies" end
+			local reason = first_resupply and first_resupply.reason or
+				"no available miner has a provisioned face"
+			local queued = first_resupply and api.gallery_shift_resupply and
+				api.gallery_shift_resupply(village_id,first_resupply.resident_id,
+					first_resupply.reason,plan.actor)
+			return nil, "gallery mining paused: " .. tostring(reason) ..
+				(queued and "; ordinary resupply queued" or "")
+		end
+	end
 	local id, queue_error = api.queue_gather(village_id, plan.area_id, work,
-		standing, node.name, true, drop, nil, plan.id)
+		standing, node.name, true, drop, nil, plan.id, assigned_resident)
 	if not id then return nil, queue_error or "could not queue gallery dig" end
 	if plan.error then
 		local updated = api._copy(plan)

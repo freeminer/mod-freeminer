@@ -30,7 +30,6 @@ local cursors = {}
 local known_villages = {}
 local village_ids = {}
 local village_cursor = 0
-local maintenance_elapsed = 0
 
 local function remember_village(village_id)
 	if type(village_id) ~= "string" or not village_id:match("^[%w_-]+$") or
@@ -201,10 +200,7 @@ end
 -- Visit a small deterministic slice of known villages every 30 seconds. This
 -- keeps inspection near active players and lets manually-authored road areas
 -- use the same bounded snow planner as automatic starter villages.
-core.register_globalstep(function(dtime)
-	maintenance_elapsed = maintenance_elapsed + math.min(dtime, 30)
-	if maintenance_elapsed < 30 then return end
-	maintenance_elapsed = 0
+local function maintain_village_snow()
 	if #village_ids == 0 then return end
 	local players = core.get_connected_players()
 	if #players == 0 then return end
@@ -222,4 +218,15 @@ core.register_globalstep(function(dtime)
 		remaining_budget = math.max(0, remaining_budget - visit_budget)
 		if remaining_budget == 0 then break end
 	end
-end)
+end
+local periodic = type(core.register_native_periodic_step) == "function" and
+	core.register_native_periodic_step(30, maintain_village_snow, 30) == true
+if not periodic then
+	local maintenance_elapsed = 0
+	core.register_globalstep(function(dtime)
+		maintenance_elapsed = maintenance_elapsed + math.min(dtime, 30)
+		if maintenance_elapsed < 30 then return end
+		maintenance_elapsed = 0
+		maintain_village_snow()
+	end)
+end

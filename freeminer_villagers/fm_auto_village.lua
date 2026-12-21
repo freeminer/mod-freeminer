@@ -3,7 +3,6 @@ local api = freeminer_villagers
 local storage = core.get_mod_storage()
 local actor = "__freeminer_village__"
 local interval = 30
-local elapsed = 0
 local CELL = 512
 local MIN_SPACING = 384
 local centers = {}
@@ -741,14 +740,11 @@ local function retry_resident(id, center, resident_id)
 end
 api._retry_auto_village_resident = retry_resident
 
-core.register_globalstep(function(dtime)
+local function maintain_auto_villages()
 	if not core.settings or not core.get_connected_players then return end
 	local auto_spawn = core.settings:get_bool("fm_village_auto_spawn", true)
 	-- Mapped Earth settlements need mapped anchors, not procedural houses.
 	if core.get_mapgen_setting and core.get_mapgen_setting("mg_name") == "earth" then return end
-	elapsed = elapsed + math.min(dtime, 30)
-	if elapsed < interval then return end
-	elapsed = 0
 	local players = core.get_connected_players()
 	if #players == 0 then return end
 	player_cursor = player_cursor % #players + 1
@@ -797,4 +793,15 @@ core.register_globalstep(function(dtime)
 		end)
 		if pos then create_bootstrap(id, pos) end
 	end
-end)
+end
+local periodic = type(core.register_native_periodic_step) == "function" and
+	core.register_native_periodic_step(interval, maintain_auto_villages, 30) == true
+if not periodic then
+	local elapsed = 0
+	core.register_globalstep(function(dtime)
+		elapsed = elapsed + math.min(dtime, 30)
+		if elapsed < interval then return end
+		elapsed = 0
+		maintain_auto_villages()
+	end)
+end

@@ -1,10 +1,10 @@
 -- Wolves and their cold-climate variant.
-return function(core, mob_texture, common_properties, wolf_food_items,
+return function(core, mob_texture, wolf_food_items,
 		wolf_lua_prey)
 -- Wolves hunt and retaliate only at night, return to their home by day, and
 -- use a low-density natural rule with a bounded regional population.
 core.register_native_mob("freeminer:wolf", {
-	initial_properties = common_properties({
+	initial_properties = {
 		hp_max = 16,
 		physical = true,
 		collide_with_objects = true,
@@ -15,7 +15,7 @@ core.register_native_mob("freeminer:wolf", {
 		visual_size = {x = 10, y = 10},
 		textures = {"fm_mob_wolf.png"},
 		automatic_face_movement_dir = 270,
-	}),
+	},
 	behavior = "wander",
 	faction = "wolf_pack",
 	assist_allies = true,

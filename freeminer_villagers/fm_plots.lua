@@ -94,8 +94,8 @@ local function box_for_positions(positions)
 	maxp[axis] = math.max(maxp[axis], p[axis]) end end end return minp,
 	maxp end
 
-local function template_floor(template_id)
-	local cells=api.get_template_cells(template_id,0)
+local function template_floor(template_id, rotation)
+	local cells=api.get_template_cells(template_id,rotation or 0)
 	if not cells then return nil end
 	local floor={}
 	for _,cell in pairs(cells) do
@@ -108,12 +108,13 @@ local function template_floor(template_id)
 	return #floor>0 and floor or nil
 end
 
-local function inspect_grade(village,template_id,origin,actor)
+local function inspect_grade(village,template_id,origin,actor,rotation)
+	rotation = rotation or 0
 	if api.plan_native_pads and type(core.native_village_plan_pads)=="function" then
-		local plans=api.plan_native_pads(village,template_id,{origin},actor)
+		local plans=api.plan_native_pads(village,template_id,{origin},actor,rotation)
 		if plans and plans[1] then return plans[1] end
 	end
-	local floor = template_floor(template_id)
+	local floor = template_floor(template_id,rotation)
 	if not floor then return nil end
 	local heights, tops = {}, {}
 	for _,offset in ipairs(floor) do
@@ -186,7 +187,7 @@ local function inspect_grade(village,template_id,origin,actor)
 				end
 			end
 			if edits<=MAX_GRADE_EDITS and (not best or edits<#best.cuts+#best.fills) then
-				best={grade=grade,cuts=cuts,fills=fills,
+				best={grade=grade,cuts=cuts,fills=fills,rotation=rotation,
 					origin={x=origin.x,y=grade+1,z=origin.z}}
 			end
 		end
@@ -201,10 +202,14 @@ local function grade_jobs_pending(village,plan_id)
 	return false
 end
 
-local function project_at(village,template,origin)
+local function project_at(village,template,origin,rotation)
 	for id,project in pairs(village.projects or {}) do
 		if (project.template==template or project.base_template==template) and
-				same_pos(project.origin,origin) then return tostring(id),project end
+				same_pos(project.origin,origin) and
+				(not api.adaptive_house_template or not api.adaptive_house_template(template) or
+					(project.rotation or 0)==(rotation or 0)) then
+			return tostring(id),project
+		end
 	end
 end
 
@@ -246,7 +251,9 @@ local function house_entrance_connected(village,plan)
 	if not can_batch_paths and not can_single_path then
 		return false,"ground path query is unavailable"
 	end
-	local entrance={x=plan.origin.x-1,y=plan.origin.y+1,z=plan.origin.z+1}
+	local entrance=api.house_entrance_position and
+		api.house_entrance_position(plan.origin,plan.rotation or 0) or
+		{x=plan.origin.x-1,y=plan.origin.y+1,z=plan.origin.z+1}
 	if not safe_standing(entrance,plan.actor) then
 		return false,"house entrance approach is not safe"
 	end
@@ -298,11 +305,12 @@ local function finish_grade(village,plan)
 		local pending = village.pending_house_plot
 		local road_job, road_error
 		if pending and pending.project_id and pending.template == plan.template and
-				same_pos(pending.origin, plan.origin) and pending.actor == plan.actor then
+				same_pos(pending.origin, plan.origin) and pending.actor == plan.actor and
+				(pending.rotation or 0) == (plan.rotation or 0) then
 			road_job = pending.project_id
 		else
 			road_job, road_error = api.start_house_road_link(village.id,
-				plan.template, plan.origin, plan.actor)
+				plan.template, plan.origin, plan.actor, nil, plan.rotation or 0)
 		end
 		if road_job then
 			village=api._load(village.id)
@@ -325,13 +333,13 @@ local function finish_grade(village,plan)
 		return nil,"finished grade but no road link is available: " ..
 			tostring(road_error or route_error)
 	end
-	local project_id = project_at(village, plan.template, plan.origin)
+	local project_id = project_at(village, plan.template, plan.origin, plan.rotation)
 	local job,origin
 	if project_id then
 		job, origin = project_id, plan.origin
 	else
-		job,origin=api.add_build_project(village.id,plan.template,plan.origin,plan.actor,0,
-				nil,nil,nil,plan.for_existing_residents)
+		job,origin=api.add_build_project(village.id,plan.template,plan.origin,plan.actor,
+			plan.rotation or 0,nil,nil,nil,plan.for_existing_residents)
 	end
 	if not job then return nil,"finished grade; house project could not start" end
 	village=api._load(village.id)
@@ -339,7 +347,8 @@ local function finish_grade(village,plan)
 	village.grade_plan=nil
 	local pending=village.pending_house_plot
 	if pending and pending.clearance_ready and pending.template==plan.template and
-			same_pos(pending.origin,plan.origin) then
+			same_pos(pending.origin,plan.origin) and
+			(pending.rotation or 0)==(plan.rotation or 0) then
 		village.pending_house_plot=nil
 	end
 	if not api._save(village) then
@@ -478,7 +487,10 @@ function api.plan_plot(village_id,template_id,for_existing_residents)
 		if not village then return nil,"could not reload village after road verification" end
 	end
 	if village.pending_house_plot and village.pending_house_plot.template~=template_id then
-		if not clear_pending_house_plot(village) then
+		if api.house_layout_same_family and
+				api.house_layout_same_family(village.pending_house_plot.template,template_id) then
+			template_id = village.pending_house_plot.template
+		elseif not clear_pending_house_plot(village) then
 			return nil,"could not release stale house plot"
 		end
 		village=api._load(village_id)
@@ -527,20 +539,44 @@ function api.plan_plot(village_id,template_id,for_existing_residents)
 	end
 	local stock=available(village,actor)
 	if not stock then return nil,"no stockpile" end
-	if api.resolve_build_template_materials then
-		local supplied, _, _, supply_error =
-			api.resolve_build_template_materials(template_id,stock)
-		if not supplied then return nil,supply_error or "insufficient template supplies" end
-	else
-		for item,count in pairs(materials) do
-			if (stock[item] or 0)<count then return nil,"insufficient whole-template supplies" end
+	local variants=api.house_layout_alternatives and
+		api.house_layout_alternatives(template_id) or {template_id}
+	local feasible_templates, feasible_bills = {}, {}
+	local first_supply_error, any_feasible = nil, false
+	for _,variant in ipairs(variants) do
+		local supplied, bill, supply_error
+		if api.resolve_build_template_materials then
+			local resolved, resolved_bill, _, detail = api.resolve_build_template_materials(variant,stock)
+			supplied, bill, supply_error = resolved, resolved_bill, detail
+		else
+			supplied = true
+			bill = api.get_template_materials(variant)
+			for item,count in pairs(bill or {}) do
+				if (stock[item] or 0)<count then
+					supplied = false
+					break
+				end
+			end
+			if not supplied then supply_error = "insufficient whole-template supplies" end
 		end
+		feasible_templates[variant] = supplied == true
+		if supplied == true then feasible_bills[variant] = bill end
+		any_feasible = any_feasible or supplied == true
+		if not supplied and not first_supply_error then
+			first_supply_error = supply_error or "insufficient template supplies"
+		end
+	end
+	if village.pending_house_plot and not feasible_templates[template_id] then
+		return nil,first_supply_error or "insufficient template supplies"
+	end
+	if not any_feasible then
+		return nil,first_supply_error or "insufficient template supplies"
 	end
 	local pending=village.pending_house_plot
 	if pending and pending.sector_id and not pending.clearance_ready then
 		if not pending.road_ready then return nil,"sector approach is under construction" end
 		local site_clear,site_reason=api.check_build_site(village,template_id,
-			pending.origin,actor,0)
+			pending.origin,actor,pending.rotation or 0)
 		if not site_clear then
 			if not clear_pending_house_plot(village) then
 				return nil,"could not release obstructed sector house plot"
@@ -548,15 +584,15 @@ function api.plan_plot(village_id,template_id,for_existing_residents)
 			return nil,"reserved sector house plot is obstructed; released for resurvey: "..
 			tostring(site_reason)
 		end
-		local project_id,existing=project_at(village,template_id,pending.origin)
+		local project_id,existing=project_at(village,template_id,pending.origin,pending.rotation)
 		local job,job_error
 		if existing then
 			job=existing.complete and true or api.queue_build(village_id,project_id,actor)
 		else
-			job,job_error=api.add_build_project(village_id,template_id,pending.origin,actor,0,
-					nil,nil,nil,for_existing_residents)
+			job,job_error=api.add_build_project(village_id,template_id,pending.origin,actor,
+				pending.rotation or 0,nil,nil,nil,for_existing_residents)
 			local saved=api._load(village_id)
-			project_id=saved and project_at(saved,template_id,pending.origin)
+			project_id=saved and project_at(saved,template_id,pending.origin,pending.rotation)
 		end
 		if not job and not existing then
 			return nil,"sector house could not start: "..tostring(job_error)
@@ -572,7 +608,8 @@ function api.plan_plot(village_id,template_id,for_existing_residents)
 		-- A road/clearance reservation only records where we intended to build.
 		-- Re-survey the whole foundation before committing: nearby completed
 		-- projects (for example the starter cistern) may occupy the footprint.
-		local grade=inspect_grade(village,template_id,pending.origin,actor)
+		local grade=inspect_grade(village,template_id,pending.origin,actor,pending.rotation or 0)
+		if grade then grade.rotation = pending.rotation or 0 end
 		if not grade then
 			if not clear_pending_house_plot(village) then
 				return nil,"could not release blocked house plot"
@@ -595,57 +632,88 @@ function api.plan_plot(village_id,template_id,for_existing_residents)
 			offsets[1] = {goal_house.origin.x-village.meeting.x,
 				goal_house.origin.z-village.meeting.z}
 		end
-		local plot_cursor = village.plot_cursor or 0
+			local plot_cursor = village.plot_cursor or 0
 		if #sector_offsets > 0 and village.sector_plot_order_version ~= 1 then
 			plot_cursor = 0
 		end
-	for index=1,math.min(#offsets,24) do
-		local index_in_list=((plot_cursor+index-1)%#offsets)+1
-		local actual=offsets[index_in_list]
-		local origin={x=village.meeting.x+actual[1],y=village.meeting.y,z=village.meeting.z+actual[2]}
-		local allowed=api.inside_village(village,origin)
-		if allowed then
-			for _,x in ipairs({bounds.min_x,bounds.max_x}) do
-				for _,y in ipairs({bounds.min_y,bounds.max_y}) do
-					for _,z in ipairs({bounds.min_z,bounds.max_z}) do
-						if not api.inside_village(village,{x=origin.x+x,y=origin.y+y,z=origin.z+z}) then allowed=false end
+		local clearance
+		for index=1,math.min(#offsets,24) do
+			local index_in_list=((plot_cursor+index-1)%#offsets)+1
+			local actual=offsets[index_in_list]
+			local origin={x=village.meeting.x+actual[1],y=village.meeting.y,z=village.meeting.z+actual[2]}
+			local ranked = {}
+			local layouts = api.house_layout_family_candidates and
+				api.house_layout_family_candidates(template_id,origin) or
+				{{origin=origin,variant_id=template_id,rotation=0,bounds=bounds}}
+			for layout_index,layout in ipairs(layouts) do
+				local variant = layout.variant_id or template_id
+				local local_bounds=layout.bounds
+				local allowed=local_bounds ~= nil and api.inside_village(village,origin)
+				if allowed then
+					for _,x in ipairs({local_bounds.min_x,local_bounds.max_x}) do
+						for _,y in ipairs({local_bounds.min_y,local_bounds.max_y}) do
+							for _,z in ipairs({local_bounds.min_z,local_bounds.max_z}) do
+								if not api.inside_village(village,{x=origin.x+x,y=origin.y+y,z=origin.z+z}) then allowed=false end
+							end
+						end
+					end
+					if local_bounds.min_y<0 or local_bounds.max_y>4 or local_bounds.min_x<-4 or
+							local_bounds.max_x>4 or local_bounds.min_z<-4 or local_bounds.max_z>4 then
+						allowed=false
 					end
 				end
-			end
-			if bounds.min_y<0 or bounds.max_y>4 or bounds.min_x<-4 or bounds.max_x>4 or
-				bounds.min_z<-4 or bounds.max_z>4 then allowed=false end
-		end
-		for _,area in ipairs(village.resource_areas or {}) do
-			if origin.x+bounds.max_x>=area.min.x and origin.x+bounds.min_x<=area.max.x and
-				origin.z+bounds.max_z>=area.min.z and origin.z+bounds.min_z<=area.max.z and
-				origin.y+bounds.max_y>=area.min.y-1 and origin.y+bounds.min_y<=area.max.y+1 then allowed=false end
-		end
-		if allowed then
-			local grade=inspect_grade(village,template_id,origin,actor)
-			if not grade and api.start_bootstrap_clearance then
-				local sector_id,sector=api.sector_for_origin and
-					api.sector_for_origin(village,origin)
-				if (not sector_id or sector and sector.road_ready==true) and
-						api.start_bootstrap_clearance(village_id,origin,template_id,bounds,
-							sector_id,for_existing_residents) then
-					return nil,"clearing obstructed house plot"
+				for _,area in ipairs(village.resource_areas or {}) do
+					if allowed and origin.x+local_bounds.max_x>=area.min.x and
+							origin.x+local_bounds.min_x<=area.max.x and
+							origin.z+local_bounds.max_z>=area.min.z and
+							origin.z+local_bounds.min_z<=area.max.z and
+							origin.y+local_bounds.max_y>=area.min.y-1 and
+							origin.y+local_bounds.min_y<=area.max.y+1 then allowed=false end
 				end
-			end
-			if grade then
-				grade.origin={x=origin.x,y=grade.grade+1,z=origin.z}
-				local in_bounds=true
-				for _,x in ipairs({bounds.min_x,bounds.max_x}) do
-					for _,y in ipairs({bounds.min_y,bounds.max_y}) do
-						for _,z in ipairs({bounds.min_z,bounds.max_z}) do
-							if not api.inside_village(village,{x=grade.origin.x+x,
-								 y=grade.origin.y+y,z=grade.origin.z+z}) then in_bounds=false end
+				if allowed and feasible_templates[variant] then
+					local grade=inspect_grade(village,variant,origin,actor,layout.rotation)
+					if not grade and layout.rotation == 0 and not clearance then
+						clearance={origin=origin,template=variant,bounds=local_bounds}
+					end
+					if grade then
+						grade.template=variant
+						grade.origin={x=origin.x,y=grade.grade+1,z=origin.z}
+						grade.rotation=layout.rotation
+						local in_bounds=true
+						for _,x in ipairs({local_bounds.min_x,local_bounds.max_x}) do
+							for _,y in ipairs({local_bounds.min_y,local_bounds.max_y}) do
+								for _,z in ipairs({local_bounds.min_z,local_bounds.max_z}) do
+									if not api.inside_village(village,{x=grade.origin.x+x,
+											y=grade.origin.y+y,z=grade.origin.z+z}) then in_bounds=false end
+								end
+							end
+						end
+						if in_bounds then
+							grade.layout_index=layout_index
+							ranked[#ranked+1]=grade
 						end
 					end
 				end
-				if in_bounds then candidates[#candidates+1]=grade end
+			end
+			table.sort(ranked,function(first,second)
+				local first_edits,second_edits=#first.cuts+#first.fills,#second.cuts+#second.fills
+				if first_edits ~= second_edits then return first_edits < second_edits end
+				local first_shift=math.abs(first.grade-(origin.y-1))
+				local second_shift=math.abs(second.grade-(origin.y-1))
+				if first_shift ~= second_shift then return first_shift < second_shift end
+				return first.layout_index < second.layout_index
+			end)
+			for _,grade in ipairs(ranked) do candidates[#candidates+1]=grade end
+		end
+		if #candidates==0 and clearance and api.start_bootstrap_clearance then
+			local sector_id,sector=api.sector_for_origin and
+				api.sector_for_origin(village,clearance.origin)
+			if (not sector_id or sector and sector.road_ready==true) and
+					api.start_bootstrap_clearance(village_id,clearance.origin,clearance.template or template_id,
+						clearance.bounds,sector_id,for_existing_residents) then
+				return nil,"clearing obstructed house plot"
 			end
 		end
-	end
 	end
 	if offsets then
 		local previous_plot_cursor = village.plot_cursor
@@ -667,13 +735,15 @@ function api.plan_plot(village_id,template_id,for_existing_residents)
 	end
 	local route_error
 	for _,grade in ipairs(candidates) do
+		local selected_template=grade.template or template_id
 		local edit_count=#grade.cuts+#grade.fills
 		local available_after_cuts=projected_grade_stock(stock,grade.cuts)
-		local fill_template=choose_grade_fill_template(available_after_cuts,materials,#grade.fills)
+		local selected_materials=feasible_bills[grade.template or template_id] or materials
+		local fill_template=choose_grade_fill_template(available_after_cuts,selected_materials,#grade.fills)
 		if fill_template then
 			if edit_count==0 then
-				local site_clear,site_reason=api.check_build_site(village,template_id,
-					grade.origin,actor,0)
+				local site_clear,site_reason=api.check_build_site(village,selected_template,
+					grade.origin,actor,grade.rotation or 0)
 				if not site_clear then
 					if pending then
 						if not clear_pending_house_plot(village) then
@@ -685,24 +755,24 @@ function api.plan_plot(village_id,template_id,for_existing_residents)
 					route_error=site_reason
 				else
 				local connected,reason=house_entrance_connected(village,
-					{origin=grade.origin,actor=actor})
+					{origin=grade.origin,actor=actor,rotation=grade.rotation or 0})
 				local sector_id, sector = api.sector_for_origin and
 					api.sector_for_origin(village,grade.origin)
 				local needs_sector_road = sector and sector.road_ready ~= true
 				if connected and not needs_sector_road then
 					local job,job_error
 					if pending and pending.clearance_ready then
-						local existing_id,existing=project_at(village,template_id,grade.origin)
+						local existing_id,existing=project_at(village,selected_template,grade.origin,grade.rotation)
 						if existing then
 							job=existing.complete and true or
 								api.queue_build(village_id,existing_id,actor)
 						else
-							job,job_error=api.add_build_project(village_id,template_id,grade.origin,actor,0,
-									nil,nil,nil,for_existing_residents)
+							job,job_error=api.add_build_project(village_id,selected_template,grade.origin,actor,
+								grade.rotation or 0,nil,nil,nil,for_existing_residents)
 						end
 					else
-						job,job_error=api.add_build_project(village_id,template_id,grade.origin,actor,0,
-								nil,nil,nil,for_existing_residents)
+						job,job_error=api.add_build_project(village_id,selected_template,grade.origin,actor,
+							grade.rotation or 0,nil,nil,nil,for_existing_residents)
 					end
 					if job then
 						if pending then
@@ -720,7 +790,7 @@ function api.plan_plot(village_id,template_id,for_existing_residents)
 				else
 					if pending and pending.clearance_ready then
 						local road_job, road_error = api.start_house_road_link(village_id,
-								template_id, grade.origin, actor, sector_id)
+								selected_template, grade.origin, actor, sector_id, grade.rotation or 0)
 						if road_job then return road_job,grade.origin end
 						route_error=road_error or reason
 					elseif pending then
@@ -730,8 +800,8 @@ function api.plan_plot(village_id,template_id,for_existing_residents)
 						end
 					else
 						local road_job, road_error = api.start_house_road_link(
-								village_id, template_id, grade.origin, actor,
-								sector_id)
+								village_id, selected_template, grade.origin, actor,
+								sector_id, grade.rotation or 0)
 						if road_job then return road_job,grade.origin end
 						route_error=road_error or reason
 					end
@@ -747,7 +817,8 @@ function api.plan_plot(village_id,template_id,for_existing_residents)
 				local minp,maxp=box_for_positions(area_positions)
 				if not minp then minp,maxp=box_for_positions(grade.fills) end
 				local id="grade_"..tostring(os.time()).."_"..tostring(village.next_job or 1)
-				local plan={id=id,template=template_id,origin=grade.origin,actor=actor,cuts=grade.cuts,
+				local plan={id=id,template=selected_template,origin=grade.origin,actor=actor,
+					rotation=grade.rotation or 0,cuts=grade.cuts,
 					for_existing_residents=for_existing_residents==true,
 					fills=grade.fills,fill_template=fill_template,
 					cut_index=1,fill_index=1,phase="cuts",

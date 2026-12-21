@@ -11,7 +11,10 @@ local valid_id = deps.valid_id
 local MAX_JOBS = deps.MAX_JOBS
 
 function api.queue_gather(village_id, area_id, work, standing, expected_name, planned,
-		drop_name, managed, gallery_plan_id)
+		drop_name, managed, gallery_plan_id, assigned_resident)
+	if assigned_resident ~= nil and (not gallery_plan_id or not valid_id(assigned_resident)) then
+		return nil, "invalid gallery worker assignment"
+	end
 	if planned ~= nil and type(planned) ~= "boolean" then return nil, "invalid planned flag" end
 	if gallery_plan_id ~= nil and (not valid_id(gallery_plan_id) or managed ~= nil) then
 		return nil, "invalid gallery plan metadata"
@@ -151,13 +154,37 @@ function api.queue_gather(village_id, area_id, work, standing, expected_name, pl
 			local hole = type(managed.fields) == "table" and position(managed.fields.hole)
 			if not hole then return nil, "invalid quarry escape metadata" end
 			managed_fields.quarry_escape_hole = hole
+		elseif managed.adapter == "stuck_path_cut" then
+			local stuck_from = type(managed.fields) == "table" and
+				position(managed.fields.stuck_from)
+			local stuck_target = type(managed.fields) == "table" and
+				position(managed.fields.stuck_target)
+			local stuck_detour = type(managed.fields) == "table" and
+				managed.fields.stuck_detour
+			local stuck_depth = type(managed.fields) == "table" and
+				managed.fields.stuck_depth
+			if not stuck_from or not stuck_target then
+				return nil, "invalid stuck-path metadata"
+			end
+			if stuck_detour ~= nil and type(stuck_detour) ~= "boolean" then
+				return nil, "invalid stuck-path detour metadata"
+			end
+			if stuck_depth ~= nil and (type(stuck_depth) ~= "number" or
+					stuck_depth % 1 ~= 0 or stuck_depth < 1 or stuck_depth > 4) then
+				return nil, "invalid stuck-path depth metadata"
+			end
+			managed_fields.stuck_from = stuck_from
+			managed_fields.stuck_target = stuck_target
+			managed_fields.stuck_detour = stuck_detour
+			managed_fields.stuck_depth = stuck_depth
 		elseif managed.fields ~= nil then
 			return nil, "unexpected wheat gather metadata"
 		end
 	end
 	local interaction_radius = managed_fields and
 		(managed_fields.managed_adapter == "quarry_descent_clearance" or
-			managed_fields.managed_adapter == "quarry_escape") and
+			managed_fields.managed_adapter == "quarry_escape" or
+			managed_fields.managed_adapter == "stuck_path_cut") and
 		api.QUARRY_DESCENT_CLEARANCE_REACH or nil
 	local site, err = api.inspect_resource_site(village_id, area_id, work, standing,
 		nil, interaction_radius)
@@ -234,8 +261,13 @@ function api.queue_gather(village_id, area_id, work, standing, expected_name, pl
 		job.path_repair_hole = managed_fields.path_repair_hole
 		job.path_repair_stock_target = managed_fields.path_repair_stock_target
 		job.quarry_escape_hole = managed_fields.quarry_escape_hole
+		job.stuck_from = managed_fields.stuck_from
+		job.stuck_target = managed_fields.stuck_target
+		job.stuck_detour = managed_fields.stuck_detour
+		job.stuck_depth = managed_fields.stuck_depth
 	end
 	job.gallery_plan_id = gallery_plan_id
+	job.resident = assigned_resident
 	village.next_job = village.next_job + 1
 	village.jobs[#village.jobs + 1] = job
 	if not save(village) then

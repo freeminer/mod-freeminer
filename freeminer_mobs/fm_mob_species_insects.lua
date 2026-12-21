@@ -1,7 +1,7 @@
 -- Small cave invertebrates that support the underground predator food web.
-return function(core, common_properties, model_yaw_offsets)
+return function(core)
 	local cave_beetle = {
-		initial_properties = common_properties({
+		initial_properties = {
 			hp_max = 3,
 			physical = true,
 			collide_with_objects = false,
@@ -11,7 +11,7 @@ return function(core, common_properties, model_yaw_offsets)
 			mesh = "fm_mob_bee.b3d",
 			visual_size = {x = 0.55, y = 0.55},
 			textures = {"(fm_mob_bee.png^[colorize:#563b24:55)"},
-		}),
+		},
 		behavior = "wander",
 		wander = true,
 		groups = {"insect", "cave_prey"},
@@ -44,8 +44,6 @@ return function(core, common_properties, model_yaw_offsets)
 		spawn_max_population = 36,
 		spawn_max_per_block = 3,
 	}
-	-- common_properties validates that every mesh has an explicit heading.
-	assert(model_yaw_offsets[cave_beetle.initial_properties.mesh] == 270)
 	core.register_native_mob("freeminer:cave_beetle", cave_beetle)
 
 	-- Extend the cave prey web into the deep chambers where ordinary cave

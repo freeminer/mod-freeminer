@@ -34,45 +34,43 @@ local fish_food_nodes = mob_shared.fish_food_nodes
 local fish_food_regrowth = mob_shared.fish_food_regrowth
 local cow_food_top_only = mob_shared.cow_food_top_only
 local cow_food_regrowth = mob_shared.cow_food_regrowth
-local model_yaw_offsets = mob_shared.model_yaw_offsets
-local common_properties = mob_shared.common_properties
 local refresh_lua_mob_adapters = mob_shared.refresh_lua_mob_adapters
 dofile(mob_modpath .. "/fm_mob_species_rodents.lua")(
-	core, common_properties, rat_food_items, rat_lua_threats)
+	core, rat_food_items, rat_lua_threats)
 
 dofile(mob_modpath .. "/fm_mob_species_grazers.lua")(
-		core, common_properties, grazer_food_items, cow_food_nodes,
+		core, grazer_food_items, cow_food_nodes,
 		cow_food_top_only, cow_food_regrowth)
 
 dofile(mob_modpath .. "/fm_mob_species_equines.lua")(
-		core, common_properties, grazer_food_items, cow_food_nodes,
+		core, grazer_food_items, cow_food_nodes,
 		cow_food_top_only, cow_food_regrowth)
 
 dofile(mob_modpath .. "/fm_mob_species_birds.lua")(
-		core, common_properties, bird_food_items, model_yaw_offsets)
+		core, bird_food_items)
 
 dofile(mob_modpath .. "/fm_mob_species_small_mammals.lua")(
-		core, common_properties, grazer_food_items, cow_food_nodes,
+		core, grazer_food_items, cow_food_nodes,
 		cow_food_top_only, cow_food_regrowth, wolf_food_items)
 
 dofile(mob_modpath .. "/fm_mob_species_raptor.lua")(
 	core, wolf_food_items)
 
 dofile(mob_modpath .. "/fm_mob_species_aquatic.lua")(
-		core, common_properties, fish_food_nodes, fish_food_regrowth, wolf_food_items)
+		core, fish_food_nodes, fish_food_regrowth, wolf_food_items)
 
 dofile(mob_modpath .. "/fm_mob_species_insects.lua")(
-	core, common_properties, model_yaw_offsets)
+	core)
 
 dofile(mob_modpath .. "/fm_mob_species_lava.lua")(
-	core, common_properties)
+	core)
 
 dofile(mob_modpath .. "/fm_mob_species_wolves.lua")(
-	core, mob_texture, common_properties, wolf_food_items, wolf_lua_prey)
+	core, mob_texture, wolf_food_items, wolf_lua_prey)
 
 local spawn_queries = {}
 dofile(mob_modpath .. "/fm_mob_species_predators.lua")(
-	core, common_properties, {
+	core, {
 		spider_cave = spider_cave_biomes,
 		sand_scorpion = sand_scorpion_biomes,
 		bramble_prowler = bramble_prowler_biomes,
@@ -85,7 +83,7 @@ dofile(mob_modpath .. "/fm_mob_species_stone_guardian.lua")(
 dofile(mob_modpath .. "/fm_mob_species_amphibians.lua")(core)
 
 dofile(mob_modpath .. "/fm_mob_species_legacy_creatures.lua")(
-		core, common_properties, bird_food_items,
+		core, bird_food_items,
 		grazer_food_items, cow_food_nodes, cow_food_top_only, cow_food_regrowth)
 
 dofile(mob_modpath .. "/fm_mob_legacy_conversion.lua")(core, mob_modpath)
@@ -121,30 +119,22 @@ local matches_roof = spawn_setup.matches_roof
 has_cave_cover = spawn_setup.has_cave_cover
 local matches_entrance = spawn_setup.matches_entrance
 local matches_water_depth = spawn_setup.matches_water_depth
+local get_rule_context = spawn_setup.get_rule_context
+local spawn_rule_context = get_rule_context()
 local choose_rule = spawn_setup.choose_rule
-local population_cap_stops_candidate = spawn_setup.population_cap_stops_candidate
 local finite_climate_value = spawn_setup.finite_climate_value
 local spawn_rejection_trace = spawn_setup.spawn_rejection_trace
 local try_spawn_near = spawn_setup.try_spawn_near
+local try_spawn_group = spawn_setup.try_spawn_group
 
 local spawn_block_size = core.MAP_BLOCKSIZE or 16
 local spawn_storage = dofile(mob_modpath .. "/fm_mob_spawn_storage.lua")(
 	core, mob_storage, NATIVE_MOB_POSITION_LIMIT, NATIVE_MOB_MAPBLOCK_LIMIT)
 
-
-local landmark_spawn_species = {}
-for _, species in ipairs(spawn_rules) do
-	local rule = core.registered_native_mob_spawns and
-		core.registered_native_mob_spawns[species]
-	if core.registered_native_mobs and core.registered_native_mobs[species] and rule and
-			(rule.landmark_cell_size or 0) > 0 then
-		landmark_spawn_species[species] = true
-	end
-end
 local landmark_removal_warning_logged = {}
 core.register_on_native_mob_deactivate(function(_, species, guid, removal)
-	if not removal or not landmark_spawn_species[species] or type(guid) ~= "string" or
-			#guid == 0 then
+	if not removal or type(guid) ~= "string" or #guid == 0 or
+		core.native_mob_spawn_rule_is_landmark(spawn_rule_context, species) ~= true then
 		return
 	end
 	local time_ok, now = pcall(core.get_gametime)
@@ -160,15 +150,11 @@ local spawn_runtime = dofile(mob_modpath .. "/fm_mob_spawn_state.lua")(
 	core, spawn_storage)
 local spawn_state = spawn_runtime.state
 local recent_spawn_state = spawn_runtime.recent_state
-local remember_recent_spawn_block = spawn_runtime.remember_recent_spawn_block
-local SUCCESS_SPAWN_BLOCK_HOLDOFF_CYCLES = spawn_runtime.success_holdoff_cycles
-local FAILED_SPAWN_BLOCK_HOLDOFF_CYCLES = spawn_runtime.failure_holdoff_cycles
 
 dofile(mob_modpath .. "/fm_mob_tracks.lua")(core, mob_texture)
 
 local next_spawn_block = dofile(mob_modpath .. "/fm_mob_spawn_blocks.lua")(
-	core, spawn_rules, spawn_storage, spawn_block_size, recent_spawn_state,
-	remember_recent_spawn_block)
+	core, spawn_rule_context, spawn_storage, spawn_block_size, recent_spawn_state)
 local summarize_spawn_rejections = spawn_runtime.summarize_spawn_rejections
 local summarize_spawn_markers = spawn_runtime.summarize_spawn_markers
 local summarize_spawn_probe_budget = spawn_runtime.summarize_spawn_probe_budget
@@ -177,29 +163,26 @@ local spawn_scheduler = dofile(mob_modpath .. "/fm_mob_spawn_scheduler.lua")(
 	core, {
 		state = spawn_state,
 		recent_state = recent_spawn_state,
-		spawn_rules = spawn_rules,
+		spawn_rule_context = spawn_rule_context,
 		natural_spawning_enabled = natural_spawning_enabled,
 		spawn_storage = spawn_storage,
 		choose_rule = choose_rule,
 		try_spawn_near = try_spawn_near,
+		try_spawn_group = try_spawn_group,
 		spawn_rejection_trace = spawn_rejection_trace,
 		next_spawn_block = next_spawn_block,
-		remember_recent_spawn_block = remember_recent_spawn_block,
 		prune_recent_spawn_blocks = spawn_runtime.prune_recent_spawn_blocks,
-		success_holdoff_cycles = SUCCESS_SPAWN_BLOCK_HOLDOFF_CYCLES,
-		failure_holdoff_cycles = FAILED_SPAWN_BLOCK_HOLDOFF_CYCLES,
 	})
 
 dofile(mob_modpath .. "/fm_mob_commands.lua")(core, {
 	mob_storage = mob_storage,
 	position_limit = NATIVE_MOB_POSITION_LIMIT,
-	population_cap_stops_candidate = population_cap_stops_candidate,
 	spawn_storage = spawn_storage,
 	natural_spawning_enabled = natural_spawning_enabled,
 	spawn_successes = spawn_scheduler.get_successes,
 	spawn_attempts = spawn_scheduler.get_attempts,
 	spawned_mob_count = spawn_scheduler.get_mob_count,
-	recent_spawn_rejections = spawn_scheduler.recent_rejections,
+		get_rejection_snapshot = spawn_scheduler.get_rejection_snapshot,
 	summarize_probe_budget = summarize_spawn_probe_budget,
 	summarize_rejections = summarize_spawn_rejections,
 	summarize_markers = summarize_spawn_markers,

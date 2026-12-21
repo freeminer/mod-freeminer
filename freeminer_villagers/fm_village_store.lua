@@ -167,6 +167,7 @@ function api.append_job_saved(village, job)
 		if goal_change then
 			goal_change.step.status, goal_change.step.job_id =
 				goal_change.status, goal_change.job_id
+			job.priority = goal_change.priority
 		end
 		return nil, "village storage unavailable"
 	end

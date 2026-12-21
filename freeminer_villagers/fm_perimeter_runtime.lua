@@ -361,12 +361,8 @@ return function(api, helpers)
 			tostring(village_id) .. " loop=" .. tostring(loop.id))
 	end
 
-	local gate_update_elapsed = 0
 	local gate_index_warnings = {}
-	core.register_globalstep(function(dtime)
-		gate_update_elapsed = gate_update_elapsed + dtime
-		if gate_update_elapsed < 0.5 then return end
-		gate_update_elapsed = 0
+	local function update_perimeter_gates()
 		local workers_by_village = {}
 		for _, worker in ipairs(api._active_workers or {}) do
 			if type(worker.village) == "string" then
@@ -393,7 +389,18 @@ return function(api, helpers)
 				end
 			end
 		end
-	end)
+	end
+	local periodic = type(core.register_native_periodic_step) == "function" and
+		core.register_native_periodic_step(0.5, update_perimeter_gates, 1) == true
+	if not periodic then
+		local gate_update_elapsed = 0
+		core.register_globalstep(function(dtime)
+			gate_update_elapsed = gate_update_elapsed + dtime
+			if gate_update_elapsed < 0.5 then return end
+			gate_update_elapsed = 0
+			update_perimeter_gates()
+		end)
+	end
 
 	local function install_loop_progress_hooks()
 		if api._perimeter_progress_hooks_installed then return end

@@ -228,6 +228,9 @@ function api.recover_embedded_resident(worker)
 				api.plan_stuck_path_cut then
 			local feet={x=center.x,y=foot_y,z=center.z}
 			local queued=api.plan_stuck_path_cut(worker,feet)
+			if queued and api.link_stuck_path_clearance then
+				api.link_stuck_path_clearance(worker, queued)
+			end
 			if queued and api.end_travel(worker.travel,false) then
 				worker.travel=nil
 				worker.stranded_since,worker.stranded_pos=nil,nil
@@ -321,11 +324,25 @@ function api.recover_embedded_resident(worker)
 				destination.y ~= village.stockpile.y or destination.z ~= village.stockpile.z) then
 			destinations[#destinations + 1] = village.stockpile
 		end
+		local meeting = village.meeting
+		local meeting_seen = false
+		for _, goal in ipairs(destinations) do
+			if meeting and goal.x == meeting.x and goal.y == meeting.y and
+					goal.z == meeting.z then
+				meeting_seen = true
+				break
+			end
+		end
+		if meeting and not meeting_seen then destinations[#destinations + 1] = meeting end
 		local checked, probes = {}, 0
+		-- The first geometrically valid cells can all sit inside a disconnected
+		-- quarry cut. Probe farther around the worker before falling back to an
+		-- isolated landing; repeated fallback rescues make villagers appear idle.
+		local max_route_probes = 24
 		for _, allow_water in ipairs({false,true}) do
 			for radius=1,8 do
 				for x=-radius,radius do for z=-radius,radius do
-					if not preferred_landing and probes < 4 and
+					if not preferred_landing and probes < max_route_probes and
 							math.max(math.abs(x),math.abs(z)) == radius then
 						for _, dy in ipairs({0,1,2,-1,-2}) do
 							local target = candidate({x=center.x+x,y=foot_y+dy,
@@ -336,13 +353,13 @@ function api.recover_embedded_resident(worker)
 								probes = probes + 1
 								for _, goal in ipairs(destinations) do
 									local ok, reachable = pcall(core.native_mob_has_ground_path,
-										target, goal, 1, 2)
+											target, goal, 1, 2, 2)
 									if ok and reachable == true then
 										preferred_landing = target
 										break
 									end
 								end
-								if preferred_landing or probes >= 4 then break end
+								if preferred_landing or probes >= max_route_probes then break end
 							end
 						end
 					end
@@ -350,13 +367,42 @@ function api.recover_embedded_resident(worker)
 			end
 		end
 	end
+	-- The ordinary scan can find anything within two levels. An actual
+	-- collision with grown terrain also covers the original column and the
+	-- next two levels above it. This stays disabled for ordinary pit recovery,
+	-- which must never accept its current cell as a successful escape.
+	local fallback_destinations = {}
+	local failed_destination = worker.travel and worker.travel.job and
+		worker.travel.job.target or village.stockpile or village.meeting
+	if failed_destination then fallback_destinations[1] = failed_destination end
+	local stockpile = village.stockpile or village.meeting
+	if stockpile and (not failed_destination or failed_destination.x ~= stockpile.x or
+			failed_destination.y ~= stockpile.y or failed_destination.z ~= stockpile.z) then
+		fallback_destinations[#fallback_destinations+1] = stockpile
+	end
+	local elevated_path_probes = 0
 	for _, allow_water in ipairs({false,true}) do
-		for radius=1,8 do
+		for radius=embedded and 0 or 1,8 do
 			for x=-radius,radius do for z=-radius,radius do
 				if math.max(math.abs(x),math.abs(z)) == radius then
-					for _, dy in ipairs({0,1,2,-1,-2}) do
-						local target = candidate({x=center.x+x,y=foot_y+dy,z=center.z+z},allow_water)
-						if target then
+				local offsets = radius == 0 and {3,4} or
+					embedded and {0,1,2,3,4,-1,-2} or {0,1,2,-1,-2}
+				for _, dy in ipairs(offsets) do
+					local target = candidate({x=center.x+x,y=foot_y+dy,z=center.z+z},allow_water)
+					if embedded and dy >= 3 and target and not preferred_landing and
+							elevated_path_probes < 4 and
+							type(core.native_mob_has_ground_path) == "function" then
+						elevated_path_probes = elevated_path_probes + 1
+						for _, goal in ipairs(fallback_destinations) do
+							local ok, reachable = pcall(core.native_mob_has_ground_path,
+								target,goal,1,2,2)
+							if ok and reachable == true then
+								preferred_landing = target
+								break
+							end
+						end
+					end
+					if target then
 							if (actual_trapped and not planned_quarry_tread) or
 								failed_drop_waiting or stalled_pit then
 								worker.last_recovery_hole = {x=center.x,y=foot_y,z=center.z}
@@ -387,16 +433,16 @@ function api.recover_embedded_resident(worker)
 							-- no valid place to stand beside the obstruction. Retry from
 							-- the safe landing we just found before releasing the blocked
 							-- route, so the resident can clear its way toward useful work.
-							if worker.travel and
-								worker.travel.job.managed_adapter ~= "stuck_path_cut" and
-								api.plan_stuck_path_cut then
+							if worker.travel and api.plan_stuck_path_cut then
 								local landed_feet = {
 									x=math.floor(target.x+0.5),
 									y=math.floor(target.y+box[2]+0.5+0.001),
 									z=math.floor(target.z+0.5),
 								}
 								local cut_job = api.plan_stuck_path_cut(worker, landed_feet)
-								if cut_job and api.end_travel(worker.travel, false) then
+								local linked = cut_job and api.link_stuck_path_clearance and
+									api.link_stuck_path_clearance(worker, cut_job) == true
+								if cut_job and linked and api.end_travel(worker.travel, false) then
 									local failed_job = worker.travel.job.id
 									worker.travel = nil
 									worker.last_recovery_reason = nil

@@ -537,7 +537,9 @@ function api.add_build_project(village_id, template_id, origin, actor, rotation,
 	local id = (village.next_project or 1)
 	local target = village.goal_house_target
 	local target_matches = target and target.origin and target.origin.x == origin.x and
-		target.origin.z == origin.z and target.template == base_template
+		target.origin.z == origin.z and (target.template == base_template or
+			(api.house_layout_same_family and
+				api.house_layout_same_family(target.template,base_template)))
 	village.next_project = id + 1
 	village.projects = village.projects or {}
 	village.projects[tostring(id)] = {id=tostring(id),template=template_id,
@@ -657,14 +659,16 @@ local function restore_build_job_node(village, job)
 	return true
 end
 
-local function present(needed,node,pos)
+local function present(needed,node,pos,upper)
 	if type(needed) ~= "table" then return false end
 	if needed.door then
 		if not node or node.name:match("^doors:door_wood_[abcd]$") == nil or
 				(node.param2 or 0) < 0 or (node.param2 or 0) > 3 or not pos then
 			return false
 		end
-		local upper = core.get_node_or_nil({x=pos.x,y=pos.y+1,z=pos.z})
+		if upper == nil then
+			upper = core.get_node_or_nil({x=pos.x,y=pos.y+1,z=pos.z})
+		end
 		return upper ~= nil and upper.name == "doors:hidden"
 	end
 	if not node or type(needed.node) ~= "table" or
@@ -750,20 +754,82 @@ gallery_light_project_valid = function(village, project, step, work, support)
 end
 
 local function missing_step(project, template, start)
+	local positions, step_positions = {}, {}
 	for index = start, #template.steps do
 		local step = oriented_step(template.steps[index], project.rotation)
 		local offset = rotated(step.pos, project.rotation)
 		local pos = {x=project.origin.x+offset.x,y=project.origin.y+offset.y,z=project.origin.z+offset.z}
-		local node = core.get_node_or_nil(pos)
-		if not approved_opening(project, pos) and not present(step, node, pos) then
+		step_positions[index] = #positions + 1
+		positions[#positions + 1] = pos
+		positions[#positions + 1] = {x=pos.x,y=pos.y+1,z=pos.z}
+	end
+	local snapshots
+	if type(core.native_mob_node_snapshots) == "function" then
+		local ok, result = pcall(core.native_mob_node_snapshots, positions)
+		if ok and type(result) == "table" and #result == #positions then
+			snapshots = result
+		end
+	end
+	for index = start, #template.steps do
+		local step = oriented_step(template.steps[index], project.rotation)
+		local offset = rotated(step.pos, project.rotation)
+		local pos = {x=project.origin.x+offset.x,y=project.origin.y+offset.y,z=project.origin.z+offset.z}
+		local node, upper
+		if snapshots then
+			local probe = step_positions[index]
+			node, upper = snapshots[probe], snapshots[probe + 1]
+		else
+			node = core.get_node_or_nil(pos)
+		end
+		if not approved_opening(project, pos) and not present(step, node, pos, upper) then
 			return index
 		end
 	end
 end
 
 local function job_index(village,id)
+	if type(core.native_mob_job_index) == "function" then
+		local ok, index = pcall(core.native_mob_job_index, village.jobs, id)
+		if ok and type(index) == "number" and index % 1 == 0 and index >= 1 and
+				index <= #village.jobs then
+			local job = village.jobs[index]
+			if type(job) == "table" and job.id == id then return index end
+		end
+	end
 	for index,job in ipairs(village.jobs) do if job.id==id then return index end end
 	return #village.jobs+1
+end
+
+local function project_job_indices(village, project_id, stringify)
+	local jobs = village and village.jobs or {}
+	if type(core.native_mob_project_job_indices) == "function" then
+		local ok, indices = pcall(core.native_mob_project_job_indices,
+			jobs, project_id, stringify == true)
+		if ok and type(indices) == "table" then
+			local valid, previous = true, 0
+			for _, index in ipairs(indices) do
+				local job = type(index) == "number" and jobs[index]
+				local matches = type(job) == "table" and
+					(stringify and tostring(job.project) == tostring(project_id) or
+						(not stringify and job.project == project_id))
+				if type(index) ~= "number" or index % 1 ~= 0 or index <= previous or
+						index > #jobs or not matches then
+					valid = false
+					break
+				end
+				previous = index
+			end
+			if valid then return indices end
+		end
+	end
+	local result = {}
+	for index, job in ipairs(jobs) do
+		if stringify and tostring(job.project) == tostring(project_id) or
+				(not stringify and job.project == project_id) then
+			result[#result + 1] = index
+		end
+	end
+	return result
 end
 
 function api.advance_build(village_id, resident_id, lease)
@@ -857,6 +923,15 @@ function api.advance_build(village_id, resident_id, lease)
 			if api._release_stock_reservation then
 				api._release_stock_reservation(village_id, resident_id, job.id, lease.token)
 			end
+			-- Advance the durable construction queue with the completed step. Do
+			-- not leave a multi-step project waiting for the periodic planner pass.
+			local current = api._load(village_id)
+			local next_project = current and current.projects and
+				current.projects[tostring(project.id)]
+			if next_project and not next_project.complete and
+				(next_project.next_step or next_project.repair_scan) then
+				api.queue_build(village_id, tostring(next_project.id), next_project.actor)
+			end
 			return true
 		end
 		if not remaining then
@@ -901,6 +976,9 @@ function api.advance_build(village_id, resident_id, lease)
 	if not job_retained and api._release_stock_reservation then
 		api._release_stock_reservation(village_id, resident_id, job.id, lease.token)
 	end
+	if not project.complete and (project.next_step or project.repair_scan) then
+		api.queue_build(village_id, tostring(project.id), project.actor)
+	end
 	return true
 end
 
@@ -935,8 +1013,10 @@ function api.refresh_build_standing(travel, object, blocked)
 			job.max_down, nil, function(candidate)
 			if standing and candidate.x==standing.x and candidate.y==standing.y and
 					candidate.z==standing.z then return false end
-			return true
-		end, 1, 1)
+			local dx,dy,dz=candidate.x-job.work_pos.x,candidate.y-job.work_pos.y,
+				candidate.z-job.work_pos.z
+			return dx*dx+dy*dy+dz*dz<=2.5*2.5
+		end, 1, 1, 2)
 	else
 		replacement = api.find_standing(job.work_pos, job.actor, job.max_down)
 	end
@@ -968,6 +1048,7 @@ dofile(core.get_modpath("freeminer_villagers") ..
 		rotated = rotated,
 		oriented_step = oriented_step,
 		project_template = project_template,
+		project_job_indices = project_job_indices,
 		restore_build_job_node = restore_build_job_node,
 		present = present,
 		normalize_partial_door = normalize_partial_door,

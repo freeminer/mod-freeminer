@@ -94,7 +94,9 @@ function api.crop_soil_adapter_exists(name)
 	return name == nil or crop_soil_adapters[name] ~= nil
 end
 
-function api.survey_resource_area(village_id, area_id, node_names, cursor, limit)
+function api.survey_resource_area(village_id, area_id, node_names, cursor, limit,
+		include_probes)
+	include_probes = include_probes == true
 	local village, err = api.get(village_id)
 	if not village then return nil, err end
 	local area
@@ -133,6 +135,70 @@ function api.survey_resource_area(village_id, area_id, node_names, cursor, limit
 	end
 	local matches, unavailable, protected = {}, 0, 0
 	local stop = math.min(cursor + limit, volume)
+	local native_scan
+	if type(core.native_village_scan_resource_area) == "function" then
+		local ok, result = pcall(core.native_village_scan_resource_area,
+			area.min, area.max, node_names, cursor, limit, include_probes == true)
+		if ok and type(result) == "table" and type(result.matches) == "table" and
+				type(result.unavailable) == "number" and type(result.examined) == "number" and
+				(result.next_cursor == nil or type(result.next_cursor) == "number") then
+			native_scan = result
+		end
+	end
+	if native_scan then
+		unavailable = native_scan.unavailable
+		local valid = unavailable >= 0 and unavailable % 1 == 0 and
+			native_scan.examined == stop - cursor and
+			unavailable <= native_scan.examined and
+			((stop < volume and native_scan.next_cursor == stop) or
+				(stop == volume and native_scan.next_cursor == nil))
+		for _, match in ipairs(native_scan.matches) do
+			if type(match) ~= "table" or type(match.pos) ~= "table" or
+					type(match.pos.x) ~= "number" or type(match.pos.y) ~= "number" or
+					type(match.pos.z) ~= "number" or type(match.name) ~= "string" or
+					type(match.param2) ~= "number" or match.param2 < 0 or
+					match.param2 > 255 or match.param2 % 1 ~= 0 then
+				valid = false
+				break
+			end
+			if include_probes then
+				local function valid_probe(node)
+					return node == nil or (type(node) == "table" and
+						type(node.name) == "string" and
+						type(node.stable_support) == "boolean")
+				end
+				local probes = match.probes
+				if type(match.stable_support) ~= "boolean" or type(probes) ~= "table" or
+						not valid_probe(probes.above) or not valid_probe(probes.below) or
+						not valid_probe(probes.vertical_floor) or
+						not valid_probe(probes.surface_head) or
+						type(probes.sides) ~= "table" or #probes.sides ~= 4 then
+					valid = false
+					break
+				end
+				for _, side in ipairs(probes.sides) do
+					if type(side) ~= "table" or not valid_probe(side.standing) or
+							not valid_probe(side.head) or not valid_probe(side.floor) then
+						valid = false
+						break
+					end
+				end
+				if not valid then break end
+			end
+		end
+		if valid then
+			for _, match in ipairs(native_scan.matches) do
+				if core.is_protected(match.pos, area.actor) then
+					protected = protected + 1
+				else
+					matches[#matches + 1] = match
+				end
+			end
+			return {matches=matches, unavailable=unavailable, protected=protected,
+				examined=native_scan.examined, next_cursor=native_scan.next_cursor}
+		end
+		unavailable = 0
+	end
 	for index = cursor, stop - 1 do
 		local pos = {x = area.min.x + index % sx,
 			y = area.min.y + math.floor(index / sx) % sy,
@@ -537,7 +603,8 @@ function api.inspect_resource_site(village_id, area_id, work, standing, expected
 	end
 	local max_distance_sq = area.kind == "wood" and 5 or 4
 	if interaction_radius ~= nil then
-		if area.kind ~= "stone" or type(interaction_radius) ~= "number" or
+		if (area.kind ~= "stone" and area.kind ~= "path_repair") or
+				type(interaction_radius) ~= "number" or
 				interaction_radius ~= interaction_radius or interaction_radius < 1 or
 				interaction_radius > api.QUARRY_DESCENT_CLEARANCE_REACH then
 			return nil, "invalid interaction radius"

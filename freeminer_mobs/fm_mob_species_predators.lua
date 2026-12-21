@@ -1,12 +1,12 @@
 -- Cave, desert, forest, and cold-climate predators plus the ambient NPC.
 -- Spawn query callbacks are filled by fm_mobs after spawn-filter setup.
-return function(core, common_properties, biome_sets)
+return function(core, biome_sets)
 	local spider_cave_biomes = biome_sets.spider_cave
 	local sand_scorpion_biomes = biome_sets.sand_scorpion
 	local bramble_prowler_biomes = biome_sets.bramble_prowler
 	local frost_stalker_biomes = biome_sets.frost_stalker
 	core.register_native_mob("freeminer:crack_spider", {
-		initial_properties = common_properties({
+		initial_properties = {
 			hp_max = 8,
 			physical = true,
 			collide_with_objects = true,
@@ -15,7 +15,7 @@ return function(core, common_properties, biome_sets)
 			visual = "mesh",
 			mesh = "fm_mob_spider.b3d",
 			textures = {"fm_mob_spider.png"},
-		}),
+		},
 		behavior = "wander",
 		wander = true,
 		walk_speed = 0.9,
@@ -151,7 +151,7 @@ return function(core, common_properties, biome_sets)
 	core.register_native_mob("freeminer:deep_crawler", deep_crawler)
 
 	core.register_native_mob("freeminer:bramble_prowler", {
-		initial_properties = common_properties({
+		initial_properties = {
 			hp_max = 18,
 			physical = true,
 			collide_with_objects = true,
@@ -160,7 +160,7 @@ return function(core, common_properties, biome_sets)
 			visual = "mesh",
 			mesh = "fm_mob_bramble_prowler.b3d",
 			textures = {"fm_mob_bramble_prowler.png"},
-		}),
+		},
 		behavior = "wander",
 		wander = true,
 		home_radius = 32,
@@ -248,7 +248,7 @@ return function(core, common_properties, biome_sets)
 		npc_name_choices = npc_names,
 		managed_category = "ambient_citizen",
 		managed_max_category_population = 128,
-		initial_properties = common_properties({
+		initial_properties = {
 			hp_max = 20,
 			physical = true,
 			collide_with_objects = true,
@@ -258,7 +258,7 @@ return function(core, common_properties, biome_sets)
 			visual = "mesh",
 			mesh = "fm_mob_npc.b3d",
 			textures = {"fm_mob_npc.png"},
-		}),
+		},
 		behavior = "npc",
 		food_items = {
 			"group:food", "group:food_apple", "group:food_berry",

@@ -9,8 +9,6 @@ fi
 world="${FM_VILLAGE_PROBE_WORLD:-$(mktemp -d /tmp/fm_village_bootstrap.XXXXXX)}"
 port="${FM_VILLAGE_PROBE_PORT:-$((30000 + RANDOM % 20000))}"
 mkdir -p "$world/worldmods"
-ln -sfn "$root/mods/freeminer/freeminer_mobs" "$world/worldmods/freeminer_mobs"
-ln -sfn "$root/mods/freeminer/freeminer_villagers" "$world/worldmods/freeminer_villagers"
 ln -sfn "$root/mods/freeminer/freeminer_villagers/tests/engine_probe" "$world/worldmods/village_probe"
 printf '%s\n' 'gameid = minetest_game' 'backend = sqlite3' 'mg_name = singlenode' \
 	'load_mod_freeminer_mobs = true' 'load_mod_freeminer_villagers = true' \

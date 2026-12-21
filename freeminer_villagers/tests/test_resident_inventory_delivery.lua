@@ -10,6 +10,7 @@ freeminer_villagers = {
 	_load=function() return village end,
 	_save=function() return true end,
 	has_job_lease=function() return true end,
+	is_resident_busy=function() return false end,
 	_get=function() return village end,
 }
 core = {registered_items={
@@ -26,6 +27,15 @@ ItemStack = function(value)
 		get_count=function() return count end,
 		is_empty=function() return not name or count == 0 end,
 		to_string=function() return count > 1 and name .. " " .. count or (name or "") end,
+		add_item=function(_,other) return other end,
+		take_item=function(_,requested)
+			local taken=math.min(count,requested or 1)
+			count=count-taken
+			local item=name
+			return {to_string=function()
+				return taken>1 and item .. " " .. taken or item
+			end}
+		end,
 	}
 end
 dofile("mods/freeminer/freeminer_villagers/fm_resident_inventory.lua")
@@ -88,4 +98,18 @@ village.jobs = {{id=2,kind="gather",area_id="quarry",harvest_phase="harvested",
 assert(freeminer_villagers.stow_harvest("v","farmer",{job_id=2,token="t"}))
 assert(resident.quarry_cargo and resident.inventory[3]=="default:cobble",
 	"mined quarry cargo should remain marked until it is delivered")
+resident.inventory={"default:axe_wood",""}
+resident.carried="default:cobble"
+freeminer_villagers.is_resident_busy=function() return true end
+assert(not freeminer_villagers.stow_idle_resident_carry("v","farmer") and
+	resident.carried=="default:cobble","do not stow cargo while a resident still owns a job")
+freeminer_villagers.is_resident_busy=function() return false end
+assert(freeminer_villagers.stow_idle_resident_carry("v","farmer") and
+	resident.carried=="" and resident.inventory[2]=="default:cobble",
+	"an idle resident should stow cargo when the stockpile cannot be reached")
+resident.carried="default:cobble 3"
+resident.inventory={"default:axe_wood",""}
+assert(freeminer_villagers.stow_idle_resident_carry("v","farmer") and
+	resident.carried=="" and resident.inventory[2]=="default:cobble 3",
+	"stowing cargo must preserve the complete stack count")
 print("resident inventory delivery checks passed")

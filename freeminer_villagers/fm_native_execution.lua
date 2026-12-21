@@ -29,7 +29,8 @@ function api._native_execution_finish(village, resident, job, token, receipt, re
 	local ok, decision = pcall(core.native_mob_execution_finish,village,resident,job,
 		token,receipt,result,now)
 	if not ok then return "lost" end
-	if decision=="wait" or decision=="done" or decision=="lost" then return decision end
+	if decision=="wait" or decision=="done" or decision=="release" or
+			decision=="lost" then return decision end
 	return "lost"
 end
 

@@ -11,12 +11,10 @@ local save = deps.save
 local same_position = deps.same_position
 local cached_ground_route_costs = deps.cached_ground_route_costs
 local next_lease = 0
-local route_owner_id = deps.route_owner_id
 local cancel_route_queries_for_owner = deps.cancel_route_queries_for_owner
 
 local function native_job_states(jobs, active, resident, resident_id, now,
-		ignored_job_id)
-	local occupancy, dependency_state, cargo_state
+		ignored_job_id, village, object)
 	local world_now
 	if type(core.get_gametime) == "function" then
 		local ok, value = pcall(core.get_gametime)
@@ -26,6 +24,8 @@ local function native_job_states(jobs, active, resident, resident_id, now,
 		end
 	end
 	local count = #jobs
+	local hoe_api_available = type(api.is_farming_hoe) == "function"
+	local wielded_hoe = false
 	local function valid_array(value, predicate)
 		if type(value) ~= "table" or #value ~= count then return false end
 		for i = 1, count do
@@ -33,67 +33,47 @@ local function native_job_states(jobs, active, resident, resident_id, now,
 		end
 		return true
 	end
-	if type(core.native_mob_job_claim_state) == "function" then
-		local ok, result = pcall(core.native_mob_job_claim_state, jobs, active,
-			resident_id, resident, now, world_now, api.resident_inventory_size,
-			ignored_job_id)
-		if ok and type(result) == "table" then
-			if valid_array(result.occupied, function(value)
-					return type(value) == "boolean"
-				end) then
-				occupancy = result.occupied
-			end
-			if valid_array(result.dependencies, function(value)
-					return type(value) == "table" and
-						type(value.retry_ready) == "boolean" and
-						type(value.dependencies_ready) == "boolean"
-				end) then
-				dependency_state = result.dependencies
-			end
-			if valid_array(result.cargo, function(value)
-					return type(value) == "boolean"
-				end) then
-				cargo_state = result.cargo
-			end
-		end
+	if type(core.native_mob_job_claim_state) ~= "function" then
+		return nil, nil, nil, nil, nil, nil, false,
+			"native job claim state unavailable"
 	end
-	if not occupancy and type(core.native_mob_job_occupancy) == "function" then
-		local ok, result = pcall(core.native_mob_job_occupancy, jobs, active,
-			ignored_job_id)
-		if ok and valid_array(result, function(value)
+	local ok, result = pcall(core.native_mob_job_claim_state, jobs, active,
+		resident_id, resident, now, world_now, api.resident_inventory_size,
+		ignored_job_id, village, hoe_api_available)
+	if not ok or type(result) ~= "table" or
+			not valid_array(result.occupied, function(value)
+				return type(value) == "boolean"
+			end) or
+			not valid_array(result.dependencies, function(value)
+				return type(value) == "table" and
+					type(value.retry_ready) == "boolean" and
+					type(value.dependencies_ready) == "boolean"
+			end) or
+			not valid_array(result.cargo, function(value)
+				return type(value) == "boolean"
+			end) or
+			not valid_array(result.resident, function(value)
+				return type(value) == "boolean"
+			end) or
+			not valid_array(result.bootstrap, function(value)
+				return type(value) == "boolean"
+			end) or
+			not valid_array(result.tool, function(value)
 				return type(value) == "boolean"
 			end) then
-			occupancy = result
-		end
+		return nil, nil, nil, nil, nil, nil, false,
+			"native job claim state failed"
 	end
-	if type(core.native_mob_job_dependency_state) == "function" then
-		if not dependency_state then
-			local ok, result = pcall(core.native_mob_job_dependency_state,
-				jobs, now, world_now)
-			if ok and type(result) == "table" then dependency_state = result end
-		end
+	if result.needs_hoe == true and hoe_api_available and object and
+			type(object.get_wielded_item) == "function" then
+		wielded_hoe = api.is_farming_hoe(object:get_wielded_item()) == true
 	end
-	if type(core.native_mob_job_cargo_state) == "function" then
-		if not cargo_state then
-			local ok, result = pcall(core.native_mob_job_cargo_state, jobs,
-				resident, resident_id, api.resident_inventory_size)
-			if ok and type(result) == "table" then cargo_state = result end
-		end
-	end
-	return occupancy, dependency_state, cargo_state
+	return result.occupied, result.dependencies, result.cargo, result.resident,
+		result.bootstrap, result.tool, wielded_hoe, nil, result
 end
 
-local function resident_has_farming_hoe(resident, object)
-	if type(api.is_farming_hoe) ~= "function" then return false end
-	if object and object.get_wielded_item and
-			api.is_farming_hoe(object:get_wielded_item()) then return true end
-	for _, value in ipairs(resident and resident.inventory or {}) do
-		if api.is_farming_hoe(value) then return true end
-	end
-	return false
-end
-
-function api.claim(id, resident_id, duration, eligible, origin, route_aware, object)
+function api.claim(id, resident_id, duration, eligible, origin, route_aware, object,
+		neural_job_brain)
 	local village, err = load(id)
 	if not village then return nil, err end
 	origin = position(origin, true)
@@ -114,46 +94,31 @@ function api.claim(id, resident_id, duration, eligible, origin, route_aware, obj
 		if lease.resident == resident_id then return nil, "resident already has a job" end
 	end
 	local best
-	local best_distance
-	local best_reachable
-	local best_route_length
-	local best_gather_dig_time
-	local path_checks = 0
 	local route_candidates = {}
-	local candidates = {}
-	local unavailable = {}
+	local candidates, unavailable
 	local resident = village.residents[resident_id]
 	local carried = resident.carried or ""
 	if not resident.transfer and carried ~= "" then
-		local handoff_recovered = false
-		for _, job in ipairs(village.jobs) do
-			if job.kind == "deliver" and job.resident == resident_id and
-					not job.source_job_id then
-				for _, producer in ipairs(village.jobs) do
-					local output = producer.kind == "process" and producer.processed or
-						producer.kind == "cook" and producer.phase == "to_stock" and
-						producer.output
-					if output == carried and producer.resident == resident_id and
-							not producer.delivery_complete and producer.actor == job.actor then
-						local linked = api.queue_delivery(id, resident_id,
-							producer.actor, producer.id)
-						if linked then
-							village = load(id)
-							resident = village and village.residents[resident_id]
-							if not resident then
-								return nil, "village disappeared after delivery recovery"
-							end
-							handoff_recovered = true
-						end
-						break
-					end
-				end
-			end
-			if handoff_recovered then break end
+		if type(core.native_mob_delivery_handoffs) ~= "function" then
+			return nil, "native delivery handoff selector unavailable"
 		end
-	end
-	local function priority(job)
-		return job.priority
+		local ok, handoffs = pcall(core.native_mob_delivery_handoffs,
+			village.jobs, resident_id, carried)
+		if not ok or type(handoffs) ~= "table" then
+			return nil, "native delivery handoff selection failed"
+		end
+		for _, handoff in ipairs(handoffs) do
+			if type(handoff) == "table" and
+					api.queue_delivery(id, resident_id, handoff.actor,
+						handoff.source_job_id) then
+				village = load(id)
+				resident = village and village.residents[resident_id]
+				if not resident then
+					return nil, "village disappeared after delivery recovery"
+				end
+				break
+			end
+		end
 	end
 	for _, job in ipairs(village.jobs) do
 		if (job.kind == "plant_wheat" or job.kind == "plant_crop") and
@@ -169,239 +134,92 @@ function api.claim(id, resident_id, duration, eligible, origin, route_aware, obj
 			end
 		end
 	end
-	local native_occupancy, native_dependency_state, native_cargo_state =
-		native_job_states(village.jobs, active, resident, resident_id, now)
-	local function is_occupied(job, index)
-		if native_occupancy and type(native_occupancy[index]) == "boolean" then
-			return native_occupancy[index]
-		end
-		for _, lease in pairs(active) do
-			if (lease.target and same_position(lease.target, job.target)) or
-					(job.work_pos and lease.work_pos and
-						same_position(lease.work_pos, job.work_pos)) then
-				return true
-			end
-		end
-		return false
+	local _, _, _, _, _, _, native_wielded_hoe, native_state_error, native_state =
+		native_job_states(village.jobs, active, resident, resident_id, now, nil, village,
+			object)
+	if native_state_error then return nil, native_state_error end
+	-- Retry readiness is part of the validated native state snapshot. Keep the
+	-- Lua callback for content-specific conditions, but avoid recomputing the
+	-- same retry lookup once per candidate.
+	local claim_eligible = type(eligible) == "function" and function(job)
+		return eligible(job, true)
+	end or nil
+	local availability_ok, claim_candidates, unavailable_or_error = pcall(
+		core.native_mob_job_claim_candidates, village.jobs, native_state,
+		claim_eligible, cargo_available_for_job, api.can_worker_gather,
+		resident_id, id, resident, village, object, native_wielded_hoe)
+	if not availability_ok or type(claim_candidates) ~= "table" or
+			#claim_candidates ~= #village.jobs or
+			type(unavailable_or_error) ~= "table" or #unavailable_or_error > 4 then
+		return nil, type(unavailable_or_error) == "string" and unavailable_or_error or
+			"native job claim candidates failed"
 	end
-	for job_index, job in ipairs(village.jobs) do
-		local occupied = is_occupied(job, job_index)
-		local dependency_state = native_dependency_state and native_dependency_state[job_index]
-		local retry_ready = type(dependency_state) == "table" and
-			type(dependency_state.retry_ready) == "boolean" and
-			dependency_state.retry_ready
-		if type(dependency_state) ~= "table" or
-				type(dependency_state.retry_ready) ~= "boolean" then
-			retry_ready = not api.job_dependency_retry_ready or
-				api.job_dependency_retry_ready(job, now)
-		end
-		local dependencies_ready = type(dependency_state) == "table" and
-			type(dependency_state.dependencies_ready) == "boolean" and
-			dependency_state.dependencies_ready
-		if type(dependency_state) ~= "table" or
-				type(dependency_state.dependencies_ready) ~= "boolean" then
-			dependencies_ready = not api.job_dependencies_satisfied or
-				api.job_dependencies_satisfied(job)
-		end
-		local cargo_ready = native_cargo_state and native_cargo_state[job_index]
-		if type(cargo_ready) ~= "boolean" then
-			cargo_ready = cargo_available_for_job(job, resident, resident_id, village)
-		end
-		local tool_ready = job.kind ~= "prepare_soil" or
-			resident_has_farming_hoe(resident, object)
-		local resident_ready = (not job.resident or job.resident == resident_id) and
-			(not job.assigned_resident or job.assigned_resident == resident_id)
-		local bootstrap_ready = not village.bootstrap_stockpile_pending or
-			(job.kind == "build" and job.managed_adapter == "bootstrap_stockpile" and
-				resident_id == (village.bootstrap_stockpile_resident or "resident_1"))
-		local eligible_job, eligibility_reason = true, nil
-		if eligible then eligible_job, eligibility_reason = eligible(job) end
-		local available = retry_ready and dependencies_ready and cargo_ready and tool_ready and
-			resident_ready and bootstrap_ready and eligible_job and
-			not active[job.id] and not occupied
-		if not available and #unavailable < 4 then
-			local reason = not retry_ready and "retry delay" or
-				not dependencies_ready and "prerequisite pending" or
-				not cargo_ready and "cargo mismatch" or
-				not tool_ready and "required farming hoe unavailable" or
-				not resident_ready and "assigned to another resident" or
-				not bootstrap_ready and "waiting for first resident to place stockpile" or
-				not eligible_job and (eligibility_reason or "job requirements") or
-				(active[job.id] or occupied) and "already claimed" or "unavailable"
-			unavailable[#unavailable + 1] = tostring(job.id) .. ":" .. reason
-		end
-		local gather_dig_time
-		if available and job.kind == "gather" and object and api.can_worker_gather then
-			local can_gather
-			can_gather, gather_dig_time = api.can_worker_gather(job, object, id,
-				resident_id, resident)
-			available = can_gather == true
-			if type(gather_dig_time) ~= "number" or gather_dig_time < 0 or
-					gather_dig_time ~= gather_dig_time then
-				gather_dig_time = nil
+	candidates, unavailable = claim_candidates, unavailable_or_error
+	local neural_job_category
+	local neural_brain_type = type(neural_job_brain)
+	if (neural_brain_type == "table" or neural_brain_type == "userdata") and
+			type(core.native_village_brain_job_category) == "function" then
+		local ok, selected, proposed, has_model, committed = pcall(
+			core.native_village_brain_job_category, neural_job_brain, candidates,
+			object, 0)
+		if ok and has_model then
+			neural_job_category = selected
+			if proposed ~= nil then
+				core.log("action", "[freeminer_villagers] event=brain_job_category village=" ..
+					tostring(id) .. " resident=" .. tostring(resident_id) ..
+					" selected=" .. tostring(selected) .. " proposed=" ..
+					tostring(proposed) .. " committed=" .. tostring(committed == true))
 			end
 		end
-		local distance
-		local route_index
-		if available and origin then
-			local dx, dy, dz = job.target.x - origin.x, job.target.y - origin.y,
-				job.target.z - origin.z
-			distance = dx * dx + dy * dy + dz * dz
-			if route_aware and distance <= 32 * 32 and path_checks < 4 and
-					(type(core.native_mob_ground_path_costs) == "function" or
-						type(core.native_mob_has_ground_path) == "function") then
-				path_checks = path_checks + 1
-				route_candidates[#route_candidates + 1] = job.target
-				route_index = path_checks
-			end
-		end
-		candidates[#candidates + 1] = {job=job, available=available,
-			distance=distance, gather_dig_time=gather_dig_time,
-			route_index=route_index}
 	end
+	local inherited = api.inherited_job_priorities and
+		api.inherited_job_priorities(village) or {}
+	-- Native code batches per-job state, callback results, route preparation,
+	-- and ranking. Lua still owns route service, persistence, and lease admission.
+	if type(core.native_mob_plan_claim) ~= "function" or
+			type(core.native_mob_rank_claim) ~= "function" then
+		return nil, "native claim planner unavailable"
+	end
+	local plan_ok, plan, plan_error = pcall(core.native_mob_plan_claim, candidates, resident,
+		inherited, origin, route_aware == true and
+			(type(core.native_mob_ground_path_costs) == "function" or
+				type(core.native_mob_has_ground_path) == "function"))
+	if not plan_ok or type(plan) ~= "table" or type(plan.candidates) ~= "table" or
+			type(plan.route_targets) ~= "table" or #plan.candidates ~= #candidates or
+			#plan.route_targets > 4 then
+		return nil, "native claim planning failed: " ..
+			tostring(plan_error or plan or "invalid result")
+	end
+	candidates, route_candidates = plan.candidates, plan.route_targets
 	local route_costs
 	if #route_candidates > 1 then
 		route_costs = cached_ground_route_costs(origin, route_candidates, object)
 		if not route_costs then
-			-- Route scoring is advisory. Do not leave an idle resident waiting for
-			-- an async query: changing jobs can change the candidate set each tick,
-			-- cancelling the previous query and keeping this one pending forever.
-			-- The actual travel path is still validated when the selected job starts.
+			-- Route scoring is advisory. Travel validates the selected job again.
 			route_costs = {}
 		end
 	else
-		cancel_route_queries_for_owner(route_owner_id(object))
+		cancel_route_queries_for_owner(object)
 	end
-	-- Reachable work can never be starved by a known-unreachable job. Unknown
-	-- routes still follow normal urgency so ranking does not become a blacklist.
-	local inherited = api.inherited_job_priorities and
-		api.inherited_job_priorities(village) or {}
-	local cargo_has_work = false
 	local has_cargo = resident.transfer or (resident.carried and resident.carried ~= "")
-	local function ranked_priority(job)
-		local value = inherited[job.id] or priority(job)
-		-- A delivery should unblock its producer, but must not take cargo away
-		-- from a reachable build, planting, cooking, or harvest continuation.
-		if job.kind == "deliver" and
-				(resident.transfer or (resident.carried and resident.carried ~= "")) and
-				not cargo_has_work then
-			value = math.max(value, job.priority + 50)
-		end
-		return value
+	local rank_ok, index = pcall(core.native_mob_rank_claim, candidates, route_costs,
+		inherited, resident, has_cargo, neural_job_category)
+	if not rank_ok or (index ~= nil and (type(index) ~= "number" or
+			index % 1 ~= 0 or not candidates[index] or
+			candidates[index].available ~= true)) then
+		return nil, "native claim ranking failed"
 	end
-	local function route_tier(candidate)
-		if candidate.route_index and route_costs then
-			local cost = route_costs[candidate.route_index]
-			if cost == -1 then return 2 end
-		end
-		return 0
-	end
-	-- Capture immutable claim descriptors after the ordered Lua eligibility
-	-- callbacks. Native code owns distance and bounded route-probe preparation;
-	-- Lua still owns durability and the lease commit below.
-	if type(core.native_mob_plan_claim) == "function" then
-		local ok, plan = pcall(core.native_mob_plan_claim, candidates, resident,
-			inherited, origin, route_aware == true)
-		if ok and type(plan) == "table" and type(plan.candidates) == "table" and
-				type(plan.route_targets) == "table" and #plan.candidates == #candidates and
-				#plan.route_targets <= 4 then
-			candidates, route_candidates = plan.candidates, plan.route_targets
-		end
-	end
-	local native_selected = false
-	if type(core.native_mob_rank_claim) == "function" then
-		local ok, index = pcall(core.native_mob_rank_claim, candidates, route_costs,
-			inherited, resident, has_cargo)
-		if ok and (index == nil or (type(index) == "number" and
-				candidates[index] and candidates[index].available)) then
-			best = index and candidates[index].job or nil
-			native_selected = true
-		end
-	elseif type(core.native_mob_select_job) == "function" then
-		local ok, index = pcall(core.native_mob_select_job, candidates, route_costs,
-			inherited, resident, has_cargo)
-		if ok and (index == nil or (type(index) == "number" and
-				candidates[index] and candidates[index].available)) then
-			best = index and candidates[index].job or nil
-			native_selected = true
-		end
-	end
-	local best_route_tier
-	if not native_selected then
-	if has_cargo then
-		for _, candidate in ipairs(candidates) do
-			if candidate.available and candidate.job.kind ~= "deliver" then
-				cargo_has_work = true
-				break
-			end
-		end
-	end
-	local has_reachable = false
-	for _, candidate in ipairs(candidates) do
-		if candidate.available and candidate.route_index and route_costs then
-			local cost = route_costs[candidate.route_index]
-			if type(cost) == "number" and cost >= 0 and cost <= 4096 and
-					cost % 1 == 0 then
-				has_reachable = true
-				break
-			end
-		end
-	end
-	for _, candidate in ipairs(candidates) do
-		local job, distance, gather_dig_time = candidate.job, candidate.distance,
-			candidate.gather_dig_time
-		local route_length = candidate.route_index and route_costs and
-			route_costs[candidate.route_index]
-		local reachable = type(route_length) == "number" and route_length >= 0 or nil
-		if type(route_length) ~= "number" or route_length % 1 ~= 0 or
-				route_length < 0 or route_length > 4096 then
-			route_length = nil
-		end
-		local preferred = job.role == village.residents[resident_id].role
-		local best_preferred = best and best.role == village.residents[resident_id].role
-		local gather_tool_better = gather_dig_time and best_gather_dig_time and
-			gather_dig_time < best_gather_dig_time
-		local gather_tool_equal = not (gather_dig_time and best_gather_dig_time) or
-			gather_dig_time == best_gather_dig_time
-		local job_priority = ranked_priority(job)
-		local best_priority = best and ranked_priority(best)
-		local route_length_better = reachable == true and best_reachable == true and
-			route_length and (not best_route_length or route_length < best_route_length)
-		local route_lengths_equal = route_length == best_route_length
-		local candidate_tier = has_reachable and route_tier(candidate) or 0
-		local better_route_tier = not best or
-			(best_route_tier ~= nil and candidate_tier < best_route_tier)
-		local same_route_tier = best and candidate_tier == best_route_tier
-		if candidate.available and (better_route_tier or (same_route_tier and
-			(job_priority > best_priority or
-			(job_priority == best_priority and reachable == true and best_reachable ~= true) or
-			(job_priority == best_priority and route_length_better) or
-			(job_priority == best_priority and reachable == best_reachable and
-				route_lengths_equal and distance and best_distance and
-				distance < best_distance) or
-			(job_priority == best_priority and reachable == best_reachable and
-				route_lengths_equal and distance == best_distance and
-				gather_tool_better) or
-			(job_priority == best_priority and reachable == best_reachable and
-				route_lengths_equal and
-				distance == best_distance and gather_tool_equal and
-				preferred and not best_preferred) or
-			(job_priority == best_priority and reachable == best_reachable and
-				route_lengths_equal and
-				distance == best_distance and gather_tool_equal and
-				preferred == best_preferred and
-				job.id < best.id)))) then
-			best = job
-			best_distance = distance
-			best_reachable = reachable
-			best_route_length = route_length
-			best_gather_dig_time = gather_dig_time
-			best_route_tier = candidate_tier
-		end
-	end
-	end
+	best = index and candidates[index].job or nil
 	if not best then
 		return nil, "no available job [" .. table.concat(unavailable, ",") .. "]"
+	end
+	if best.kind == "gather" and best.managed_adapter == "stuck_path_cut" and
+			not best.resident then
+		best.resident = resident_id
+		if not save(village) then
+			best.resident = nil
+			return nil, "could not assign stuck-path clearance"
+		end
 	end
 	if best.kind == "gather" and best.harvest_phase == "harvested" and
 			not best.harvest_resident and not best.resident then
@@ -471,13 +289,17 @@ function api.should_preempt(travel, eligible)
 	if not lease or lease.resident ~= travel.resident or lease.token ~= travel.token then
 		return false
 	end
-	local current_job
-	for _, job in ipairs(village.jobs) do
-		if job.id == travel.job.id then
-			current_job = job
-			break
-		end
+	if type(core.native_mob_job_index) ~= "function" then
+		return false, "native preemption job index unavailable"
 	end
+	local index_ok, current_job_index = pcall(core.native_mob_job_index,
+		village.jobs, travel.job.id)
+	if not index_ok or (current_job_index ~= nil and
+			(type(current_job_index) ~= "number" or current_job_index % 1 ~= 0 or
+			current_job_index < 1 or current_job_index > #village.jobs)) then
+		return false, "native preemption job index failed"
+	end
+	local current_job = current_job_index and village.jobs[current_job_index]
 	if not current_job then return true end
 	if (current_job.plant_phase and current_job.plant_phase ~= "") or
 			(current_job.harvest_phase and current_job.harvest_phase ~= "") then
@@ -496,129 +318,36 @@ function api.should_preempt(travel, eligible)
 	if not travel.object or not travel.object.get_pos then return false end
 	local origin = travel.object:get_pos()
 	if not origin then return false end
-	local candidates = {}
-	local native_occupancy, native_dependency_state, native_cargo_state =
+	local _, _, _, _, _, _, native_wielded_hoe, native_state_error, native_state =
 		native_job_states(village.jobs, active, resident, travel.resident, now,
-			travel.job.id)
-	local fallback_targets, fallback_work_positions
-	local function fallback_occupied(job)
-		if not fallback_targets then
-			fallback_targets, fallback_work_positions = {}, {}
-			local function mark_position(index, pos)
-				if type(pos) ~= "table" then return end
-				local x, y, z = pos.x, pos.y, pos.z
-				if type(x) ~= "number" or x ~= x or x == math.huge or x == -math.huge or
-						type(y) ~= "number" or y ~= y or y == math.huge or y == -math.huge or
-						type(z) ~= "number" or z ~= z or z == math.huge or z == -math.huge then
-					return
-				end
-				local by_y = index[x]
-				if not by_y then by_y = {}; index[x] = by_y end
-				local by_z = by_y[y]
-				if not by_z then by_z = {}; by_y[y] = by_z end
-				by_z[z] = true
-			end
-			for job_id, lease in pairs(active) do
-				if job_id ~= travel.job.id then
-					mark_position(fallback_targets, lease.target)
-					mark_position(fallback_work_positions, lease.work_pos)
-				end
-			end
-		end
-		local function has_position(index, pos)
-			if type(pos) ~= "table" then return false end
-			local x, y, z = pos.x, pos.y, pos.z
-			if type(x) ~= "number" or x ~= x or x == math.huge or x == -math.huge or
-					type(y) ~= "number" or y ~= y or y == math.huge or y == -math.huge or
-					type(z) ~= "number" or z ~= z or z == math.huge or z == -math.huge then
-				return false
-			end
-			local by_y = index[x]
-			local by_z = by_y and by_y[y]
-			return by_z ~= nil and by_z[z] == true
-		end
-		return has_position(fallback_targets, job.target) or
-			has_position(fallback_work_positions, job.work_pos)
+			travel.job.id, village, travel.object)
+	if native_state_error then return false, native_state_error end
+	if type(core.native_mob_preempt_job_candidates) ~= "function" or
+			type(core.native_mob_preempt_candidates) ~= "function" then
+		return false, "native preemption planner unavailable"
 	end
-	for job_index, job in ipairs(village.jobs) do
-		local occupied
-		if native_occupancy then
-			occupied = native_occupancy[job_index]
-		else
-			occupied = fallback_occupied(job)
-		end
-		local dependency_state = native_dependency_state and native_dependency_state[job_index]
-		local retry_ready = type(dependency_state) == "table" and
-			type(dependency_state.retry_ready) == "boolean" and dependency_state.retry_ready
-		if type(dependency_state) ~= "table" or
-				type(dependency_state.retry_ready) ~= "boolean" then
-			retry_ready = not api.job_dependency_retry_ready or
-				api.job_dependency_retry_ready(job, now)
-		end
-		local dependencies_ready = type(dependency_state) == "table" and
-			type(dependency_state.dependencies_ready) == "boolean" and
-			dependency_state.dependencies_ready
-		if type(dependency_state) ~= "table" or
-				type(dependency_state.dependencies_ready) ~= "boolean" then
-			dependencies_ready = not api.job_dependencies_satisfied or
-				api.job_dependencies_satisfied(job)
-		end
-		local cargo_ready = native_cargo_state and native_cargo_state[job_index]
-		if type(cargo_ready) ~= "boolean" then
-			cargo_ready = cargo_available_for_job(job, resident, travel.resident, village)
-		end
-		local tool_ready = job.kind ~= "prepare_soil" or
-			resident_has_farming_hoe(resident, travel.object)
-		local available = retry_ready and dependencies_ready and
-				job.id ~= travel.job.id and not active[job.id] and
-				not occupied and
-				cargo_ready and tool_ready and
-				(not job.resident or job.resident == travel.resident) and
-				(not eligible or eligible(job)) and (inherited[job.id] or job.priority) >= minimum_priority
-		if available and job.target then
-			candidates[#candidates + 1] = {job=job,
-				priority=inherited[job.id] or job.priority,
-				preferred=job.role == resident.role}
-		end
+	local candidate_ok, candidates, candidate_error = pcall(
+		core.native_mob_preempt_job_candidates, village.jobs, native_state,
+		eligible, cargo_available_for_job, travel.job.id, travel.resident, resident,
+		inherited, minimum_priority, village, native_wielded_hoe)
+	if not candidate_ok or type(candidates) ~= "table" or #candidates > 512 then
+		return false, type(candidate_error) == "string" and candidate_error or
+			"native preemption candidate selection failed"
 	end
-	local candidate_order
-	if type(core.native_mob_preempt_candidates) == "function" then
-		local ok, result = pcall(core.native_mob_preempt_candidates, candidates, origin)
-		if ok and type(result) == "table" then
-			local valid = true
-			local seen = {}
-			for i = 1, #result do
-				local index = result[i]
-				if i > 4 or type(index) ~= "number" or index % 1 ~= 0 or
-						not candidates[index] or seen[index] then
-					valid = false
-					break
-				end
-				seen[index] = true
-			end
-			if valid then candidate_order = result end
-		end
+	local order_ok, candidate_order, order_error = pcall(
+		core.native_mob_preempt_candidates, candidates, origin)
+	if not order_ok or type(candidate_order) ~= "table" or #candidate_order > 4 then
+		return false, type(order_error) == "string" and order_error or
+			"native preemption ranking failed"
 	end
-	if not candidate_order then
-		local in_range = {}
-		for _, candidate in ipairs(candidates) do
-			local target = candidate.job.target
-			local dx, dy, dz = target.x - origin.x, target.y - origin.y,
-				target.z - origin.z
-			candidate.distance = dx * dx + dy * dy + dz * dz
-			if candidate.distance <= 32 * 32 then
-				in_range[#in_range + 1] = candidate
-			end
+	local seen = {}
+	for i = 1, #candidate_order do
+		local index = candidate_order[i]
+		if type(index) ~= "number" or index % 1 ~= 0 or index < 1 or
+				index > #candidates or seen[index] then
+			return false, "malformed native preemption ranking"
 		end
-		candidates = in_range
-		table.sort(candidates, function(left, right)
-			if left.priority ~= right.priority then return left.priority > right.priority end
-			if left.distance ~= right.distance then return left.distance < right.distance end
-			if left.preferred ~= right.preferred then return left.preferred end
-			return left.job.id < right.job.id
-		end)
-		candidate_order = {}
-		for i = 1, math.min(4, #candidates) do candidate_order[i] = i end
+		seen[index] = true
 	end
 	local route_candidates = {}
 	if type(core.native_mob_ground_path_costs) == "function" or
@@ -630,7 +359,7 @@ function api.should_preempt(travel, eligible)
 		end
 	end
 	if #route_candidates == 0 then
-		cancel_route_queries_for_owner(route_owner_id(travel.object))
+		cancel_route_queries_for_owner(travel.object)
 		return false
 	end
 	local route_costs = cached_ground_route_costs(origin, route_candidates, travel.object)

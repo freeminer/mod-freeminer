@@ -1,5 +1,5 @@
 -- Native role replacements for optional legacy butterfly, jellyfish and turtle mods.
-return function(core, common_properties, bird_food_items,
+return function(core, bird_food_items,
 		grazer_food_items, cow_food_nodes, cow_food_top_only,
 		cow_food_regrowth)
 	local butterfly = table.copy(core.registered_native_mobs["freeminer:bird"])
@@ -13,7 +13,7 @@ return function(core, common_properties, bird_food_items,
 	butterfly.initial_properties.selectionbox = {
 		-0.22, -0.18, -0.22, 0.22, 0.18, 0.22,
 	}
-	butterfly.initial_properties = common_properties(butterfly.initial_properties)
+	butterfly.initial_properties = butterfly.initial_properties
 	butterfly.groups = {"insect", "flying_insect"}
 	butterfly.food_items = bird_food_items
 	butterfly.food_nodes = {"group:flower"}
@@ -51,7 +51,7 @@ return function(core, common_properties, bird_food_items,
 	jellyfish.initial_properties.selectionbox = {
 		-0.22, -0.34, -0.22, 0.22, 0.34, 0.22,
 	}
-	jellyfish.initial_properties = common_properties(jellyfish.initial_properties)
+	jellyfish.initial_properties = jellyfish.initial_properties
 	jellyfish.groups = {"aquatic_prey"}
 	jellyfish.food_items = {}
 	jellyfish.food_nodes = nil
@@ -75,7 +75,7 @@ return function(core, common_properties, bird_food_items,
 		"fm_mob_turtle_7.png",
 	}, "^")
 	local turtle = {
-		initial_properties = common_properties({
+		initial_properties = {
 			hp_max = 20,
 			physical = true,
 			collide_with_objects = true,
@@ -84,7 +84,7 @@ return function(core, common_properties, bird_food_items,
 			visual = "mesh",
 			mesh = "fm_mob_turtle.x",
 			textures = {turtle_texture},
-		}),
+		},
 		behavior = "cow",
 		amphibious = true,
 		breathes_in_air = true,

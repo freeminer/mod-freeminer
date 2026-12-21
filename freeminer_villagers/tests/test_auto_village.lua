@@ -272,15 +272,26 @@ core.registered_nodes["default:stone"] = {walkable=true}
 nodes[key(pos(8002,1,0))] = {name="default:stone"}
 nodes[key(pos(8010,1,0))] = {name="default:stone"}
 local quarry_routes=0
+local reverse_quarry_routes=0
+local saved_reachable_standing=freeminer_villagers.find_reachable_standing
+freeminer_villagers.find_reachable_standing=function(_, work)
+	return pos(work.x+1,work.y,work.z)
+end
 core.native_mob_has_ground_path=function(from, target)
 	quarry_routes=quarry_routes+1
 	assert(target)
+	if from.x >= 8008 then
+		reverse_quarry_routes=reverse_quarry_routes+1
+		return target.x==8001
+	end
 	return target.x >= 8008
 end
 local quarry= freeminer_villagers.find_auto_quarry(pos(8000,1,0),"alice")
 assert(quarry)
 assert(quarry.min.x==8008 and quarry.max.x==8012 and quarry.entrance and
-	quarry_routes>=2,"quarry did not continue to reachable stone")
+	quarry_routes>=2 and reverse_quarry_routes>0,
+	"quarry did not require a verified return route to the village")
+freeminer_villagers.find_reachable_standing=saved_reachable_standing
 local expanded_quarry=freeminer_villagers.find_auto_quarry(pos(8000,1,0),"alice",{
 	{id="quarry",kind="stone",min=pos(8000,-2,-2),max=pos(8004,2,2)},
 })

@@ -7,10 +7,28 @@ return function(api, helpers)
 	local rotated = helpers.rotated
 	local oriented_step = helpers.oriented_step
 	local project_template = helpers.project_template
+	local project_job_indices = helpers.project_job_indices
 	local restore_build_job_node = helpers.restore_build_job_node
 	local present = helpers.present
 	local normalize_partial_door = helpers.normalize_partial_door
 	local BUILD_PREFETCH_MAX = 4
+
+	local function current_build_job(village, job_id)
+		local jobs = village and village.jobs or {}
+		if type(core.native_mob_job_index) == "function" then
+			local ok, index = pcall(core.native_mob_job_index, jobs, job_id)
+			if ok and type(index) == "number" and index % 1 == 0 and index >= 1 and
+					index <= #jobs then
+				local job = jobs[index]
+				if type(job) == "table" and job.id == job_id and job.kind == "build" then
+					return job
+				end
+			end
+		end
+		for _, job in ipairs(jobs) do
+			if job.id == job_id and job.kind == "build" then return job end
+		end
+	end
 
 	local function prefetch_build_materials(village_id, resident_id, job, object, lease)
 		local village = api._load(village_id)
@@ -233,10 +251,7 @@ return function(api, helpers)
 	function api.execute_build_job(snapshot, object, village_id, resident_id, lease)
 		local village=api._load(village_id)
 		if not village or not api.has_job_lease(village_id,resident_id,lease.job_id,lease.token) then return "retry" end
-		local job
-		for _,candidate in ipairs(village.jobs) do if candidate.id==lease.job_id and candidate.kind=="build" then
-			job=candidate;break
-		end end
+		local job = current_build_job(village, lease.job_id)
 		if not job then return "done" end
 		local project = village.projects and village.projects[job.project]
 		local current_step = project and (project.next_step or project.repair_scan)
@@ -326,9 +341,7 @@ return function(api, helpers)
 			end
 			api.resolve_transfer(village_id,resident_id,job.actor)
 			village=api._load(village_id);resident=village.residents[resident_id]
-			for _,candidate in ipairs(village.jobs) do if candidate.id==lease.job_id and candidate.kind=="build" then
-			job=candidate;break
-		end end
+			job = current_build_job(village, lease.job_id)
 			if not job or (job.resident and job.resident ~= resident_id) then return "retry" end
 			if not job.resident then
 				job.resident = resident_id
@@ -354,9 +367,7 @@ return function(api, helpers)
 					return "wait"
 				end
 				village=api._load(village_id);resident=village.residents[resident_id]
-				for _,candidate in ipairs(village.jobs) do if candidate.id==lease.job_id and candidate.kind=="build" then
-					job=candidate;break
-				end end
+				job = current_build_job(village, lease.job_id)
 				already_carried = ItemStack(resident.carried or "")
 			end
 			if not already_carried:is_empty() then
@@ -388,16 +399,12 @@ return function(api, helpers)
 			api.resolve_transfer(village_id,resident_id,job.actor)
 			village=api._load(village_id);resident=village.residents[resident_id]
 			if resident.transfer then return "wait" end
-			for _,candidate in ipairs(village.jobs) do if candidate.id==lease.job_id and candidate.kind=="build" then
-			job=candidate;break
-		end end
+			job = current_build_job(village, lease.job_id)
 			if not prepare_build_cargo(village_id, resident_id, job, object, lease) then
 				return "wait"
 			end
 			village=api._load(village_id);resident=village.residents[resident_id]
-			for _,candidate in ipairs(village.jobs) do if candidate.id==lease.job_id and candidate.kind=="build" then
-			job=candidate;break
-		end end
+			job = current_build_job(village, lease.job_id)
 			local held=ItemStack(resident.carried or "")
 			if not job or held:get_name()~=job.item or held:get_count()~=1 then return "retry" end
 			job.build_item=held:to_string()
@@ -457,9 +464,7 @@ return function(api, helpers)
 		end
 		if remainder and not remainder:is_empty() then return "retry" end
 		village=api._load(village_id);resident=village.residents[resident_id]
-		for _,candidate in ipairs(village.jobs) do if candidate.id==lease.job_id and candidate.kind=="build" then
-			job=candidate;break
-		end end
+		job = current_build_job(village, lease.job_id)
 		if not job or resident.carried~=job.build_item then return "retry" end
 		local previous_carried, previous_phase = resident.carried, job.build_phase
 		resident.carried=""
@@ -496,6 +501,8 @@ return function(api, helpers)
 		local completed_ids = {}
 		for _, id in ipairs(ids) do
 			local project = village.projects[id]
+			local project_jobs = project_job_indices(village, id, true)
+			local exact_project_jobs = project_job_indices(village, id, false)
 			-- A queued build can outlive its project cursor after an older or
 			-- interrupted save. Without a cursor the worker rejects the job as
 			-- stale, while the planner sees the existing job and refuses to repair
@@ -505,7 +512,8 @@ return function(api, helpers)
 			if project and not project.complete and not project.next_step and
 					not project.repair_scan and not project.repair_suspended then
 				local template = project_template(project)
-				for _, job in ipairs(village.jobs) do
+				for _, job_index in ipairs(project_jobs) do
+					local job = village.jobs[job_index]
 					if job.kind == "build" and tostring(job.project) == tostring(id) and
 						type(job.step) == "number" and job.step % 1 == 0 and
 						job.step >= 1 and template and template.steps[job.step] then
@@ -538,8 +546,7 @@ return function(api, helpers)
 			end
 			if not project.complete and not project.next_step and not project.repair_scan and
 					not project.road_surface_key and not project.repair_suspended then
-				local found = false
-				for _, job in ipairs(village.jobs) do if job.project == id then found = true; break end end
+				local found = #exact_project_jobs > 0
 				if not found then
 					local _, reason = api.repair_build(village_id, id)
 					if reason == "nothing to repair" then
@@ -555,8 +562,7 @@ return function(api, helpers)
 				end
 			end
 			if not project.complete and (project.next_step or project.repair_scan) then
-				local found = false
-				for _, job in ipairs(village.jobs) do if job.project == id then found=true end end
+				local found = #exact_project_jobs > 0
 				if not found and project.repair and project.next_step then
 					local template = project_template(project)
 					local step = template and oriented_step(
@@ -577,6 +583,31 @@ return function(api, helpers)
 					local _, queue_error = api.queue_build(village_id, id, project.actor)
 					if queue_error == "construction site changed or protected" then
 						clear_build_site_occupant(village, project)
+					elseif queue_error == "construction site unavailable" then
+						-- A vanished/cleared dynamic build cell can leave the
+						-- project expecting an older occupant forever. Refresh the
+						-- project from current terrain; queue_build will then retry
+						-- the same step against the new durable expectation.
+						local current = api._load(village_id)
+						local active = current and current.projects and current.projects[id]
+						local template = active and project_template(active)
+						local index = active and active.next_step
+						local step = template and index and template.steps[index]
+						local offset = step and rotated(step.pos, active.rotation or 0)
+						local work = offset and {x=active.origin.x+offset.x,
+							y=active.origin.y+offset.y,z=active.origin.z+offset.z}
+						local node = work and api.is_safe_node_position(work) and
+							core.get_node_or_nil(work)
+						if step and node and node.name ~= "ignore" and
+							core.registered_nodes[node.name] then
+							local previous = step.expected
+							step.expected = {name=node.name,param2=node.param2 or 0}
+							if api._save(current) then
+								api.queue_build(village_id,id,active.actor)
+							else
+								step.expected = previous
+							end
+						end
 					end
 				end
 			end

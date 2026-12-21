@@ -242,7 +242,7 @@ function api.find_reachable_candidate(origin, candidates, max_jump, max_drop)
 			local batch = {}
 			for index = first_pending, last do batch[#batch + 1] = candidates[index] end
 			local ok, routes = pcall(core.native_mob_has_ground_paths, origin, batch,
-				max_jump, max_drop, true)
+				max_jump, max_drop, true, 2)
 			if not ok or type(routes) ~= "table" or #routes == 0 or #routes > #batch then
 				break
 			end
@@ -258,7 +258,7 @@ function api.find_reachable_candidate(origin, candidates, max_jump, max_drop)
 	if type(core.native_mob_has_ground_path) ~= "function" then return nil end
 	for index = first_pending, #candidates do
 		local candidate = candidates[index]
-		if core.native_mob_has_ground_path(origin, candidate, max_jump, max_drop) == true then
+		if core.native_mob_has_ground_path(origin, candidate, max_jump, max_drop, 2) == true then
 			return candidate
 		end
 	end
@@ -275,7 +275,7 @@ function api.find_reachable_origin(starts, goal, max_jump, max_drop)
 			local batch = {}
 			for index = first_pending, last do batch[#batch + 1] = starts[index] end
 			local ok, routes = pcall(core.native_mob_has_ground_paths_to, batch, goal,
-				max_jump, max_drop, true)
+				max_jump, max_drop, true, 2)
 			if not ok or type(routes) ~= "table" or #routes == 0 or #routes > #batch then
 				break
 			end
@@ -291,7 +291,7 @@ function api.find_reachable_origin(starts, goal, max_jump, max_drop)
 	if type(core.native_mob_has_ground_path) ~= "function" then return nil end
 	for index = first_pending, #starts do
 		local start = starts[index]
-		if core.native_mob_has_ground_path(start, goal, max_jump, max_drop) == true then
+		if core.native_mob_has_ground_path(start, goal, max_jump, max_drop, 2) == true then
 			return start
 		end
 	end

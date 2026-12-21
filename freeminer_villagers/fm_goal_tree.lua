@@ -2,8 +2,25 @@
 local api = freeminer_villagers
 local planners = {}
 local admissions = {}
+local diagnostic_log_after = {}
 local MAX_GOALS = 512
 local MAX_STEPS = 256
+local MAX_STEP_DEPENDENCIES = 16
+local MAX_JOB_DEPENDENCIES = 16
+
+local function dense_array_size(value, limit)
+	if type(value) ~= "table" then return nil end
+	local count, highest = 0, 0
+	for key in pairs(value) do
+		if type(key) ~= "number" or key % 1 ~= 0 or key < 1 or key > limit then
+			return nil
+		end
+		count = count + 1
+		highest = math.max(highest, key)
+	end
+	if count ~= highest then return nil end
+	return count
+end
 
 local function valid_key(value, limit)
 	return type(value) == "string" and #value > 0 and #value <= limit and
@@ -14,6 +31,17 @@ local function serialized(value)
 	local ok, result = pcall(core.serialize, value)
 	if not ok or type(result) ~= "string" or #result > 32768 then return nil end
 	return result
+end
+
+local function log_goal_diagnostic(event, village_id, key, reason)
+	if type(core.log) ~= "function" then return end
+	local now = core.get_gametime and core.get_gametime() or os.time()
+	local log_key = event .. ":" .. village_id .. ":" .. key
+	if now < (diagnostic_log_after[log_key] or 0) then return end
+	diagnostic_log_after[log_key] = now + 60
+	core.log("action", "[fm_villagers] event=" .. event .. " village=" ..
+		tostring(village_id) .. " goal=" .. tostring(key) .. " reason=" ..
+		tostring(reason))
 end
 
 local function same_value(a, b, seen)
@@ -99,30 +127,63 @@ end
 function api.upsert_goal(village_id, key, spec)
 	local village = api._load(village_id)
 	if not village then return nil, "unknown village" end
+	local old_goals = api._copy(village.goals or {})
 	local goal, err = goal_record(village, key, spec)
 	if not goal then return nil, err end
-	if not api._save(village) then return nil, "could not save goal" end
+	if not api._save(village) then
+		village.goals = old_goals
+		return nil, "could not save goal"
+	end
 	return api._copy(goal)
 end
 
 local function valid_plan(steps)
-	if type(steps) ~= "table" or #steps > MAX_STEPS then
+	if type(steps) ~= "table" or dense_array_size(steps, MAX_STEPS) == nil then
 		return nil, "invalid goal steps"
+	end
+	if type(core.native_village_validate_goal_dependencies) == "function" then
+		local ok, valid, reason = pcall(core.native_village_validate_goal_dependencies,
+			steps)
+		if not ok or valid ~= true then
+			return nil, tostring(reason or valid or "native goal dependency validation failed")
+		end
 	end
 	local by_key = {}
 	for _, step in ipairs(steps) do
+		local dependency_count, job_dependency_count
+		if type(step) == "table" and step.depends_on ~= nil then
+			dependency_count = dense_array_size(step.depends_on, MAX_STEP_DEPENDENCIES)
+		end
+		if type(step) == "table" and type(step.action) == "table" and
+				step.action.depends_on ~= nil then
+			job_dependency_count = dense_array_size(step.action.depends_on,
+				MAX_JOB_DEPENDENCIES)
+		end
 		if type(step) ~= "table" or not valid_key(step.key, 96) or by_key[step.key] or
 				type(step.action) ~= "table" or not valid_key(step.action.kind, 64) or
 				not api._position(step.action.target) or
 				not serialized(step.action) or
+				(step.depends_on ~= nil and dependency_count == nil) or
+				(step.action.depends_on ~= nil and job_dependency_count == nil) or
 				(step.revision ~= nil and (type(step.revision) ~= "number" or
 					step.revision % 1 ~= 0 or step.revision < 1)) or
 				(step.depends_on ~= nil and type(step.depends_on) ~= "table") or
 				(step.complete ~= nil and type(step.complete) ~= "boolean") or
 				(step.invalid ~= nil and type(step.invalid) ~= "boolean") or
+				(step.blocker ~= nil and (type(step.blocker) ~= "string" or
+					#step.blocker > 512)) or
 				(step.complete == true and (type(step.receipt) ~= "table" or
 					step.receipt.verified ~= true)) then
 			return nil, "invalid goal step"
+		end
+		local seen_job_dependencies = {}
+		for _, dependency_id in ipairs(step.action.depends_on or {}) do
+			if type(dependency_id) ~= "number" or dependency_id % 1 ~= 0 or
+					dependency_id < 1 or dependency_id > 2147483647 or
+					seen_job_dependencies[dependency_id] then
+				return nil, "invalid goal job dependency"
+			end
+			seen_job_dependencies[dependency_id] = true
 		end
 		by_key[step.key] = step
 	end
@@ -158,6 +219,7 @@ function api.reconcile_goal(village_id, key, budget)
 	local goal = village and village.goals and village.goals[key]
 	local planner = goal and planners[goal.kind]
 	if not goal or not planner then return nil, "goal planner unavailable" end
+	local old_goal = api._copy(goal)
 	budget = math.max(1, math.min(MAX_STEPS, math.floor(tonumber(budget) or 8)))
 	local ok, plan, err = pcall(planner, api._copy(village), api._copy(goal), budget)
 	if not ok then return nil, tostring(plan) end
@@ -185,7 +247,7 @@ function api.reconcile_goal(village_id, key, budget)
 			status=status,
 			job_id=status == "queued" and same and previous.job_id or nil,
 			receipt=receipt,
-			blocker=definition.blocker}
+			plan_blocker=definition.blocker, blocker=definition.blocker}
 		if step.job_id and step.status == "queued" then
 			local found = false
 			for _, job in ipairs(village.jobs or {}) do
@@ -196,17 +258,30 @@ function api.reconcile_goal(village_id, key, budget)
 		end
 		next_steps[step.key] = step
 	end
+	if plan.complete == true then
+		for _, step in pairs(next_steps) do
+			if step.status ~= "complete" then return nil, "planner completed a goal with pending steps" end
+		end
+	end
+	for step_key, previous in pairs(goal.steps or {}) do
+		if not by_key[step_key] and previous.status == "queued" and previous.job_id then
+			for _, job in ipairs(village.jobs or {}) do
+				if job.id == previous.job_id and job.goal_key == key and
+						job.goal_step == step_key then
+					return nil, "goal plan removes queued step: " .. step_key
+				end
+			end
+		end
+	end
 	goal.steps = next_steps
 	goal.phase = type(plan.phase) == "string" and plan.phase or goal.phase
 	goal.blocker = type(plan.blocker) == "string" and plan.blocker or nil
 	goal.updated_at = core.get_gametime and core.get_gametime() or 0
-	if plan.complete == true then
-		for _, step in pairs(goal.steps) do
-			if step.status ~= "complete" then return nil, "planner completed a goal with pending steps" end
-		end
-		goal.phase, goal.blocker = "complete", nil
+	if plan.complete == true then goal.phase, goal.blocker = "complete", nil end
+	if not api._save(village) then
+		village.goals[key] = old_goal
+		return nil, "could not save reconciled goal"
 	end
-	if not api._save(village) then return nil, "could not save reconciled goal" end
 	return api._copy(goal)
 end
 
@@ -216,6 +291,17 @@ function api.admit_goal_jobs(village_id, key, budget)
 	if not goal then return nil, "unknown goal" end
 	budget = math.max(1, math.min(32, math.floor(tonumber(budget) or 4)))
 	local admitted = 0
+	local blocker_changes = {}
+	local function set_blocker(step_key, step, blocker)
+		if step.blocker == blocker then return end
+		local change = blocker_changes[step_key]
+		if not change then
+			change = {previous=step.blocker}
+			blocker_changes[step_key] = change
+		end
+		change.current = blocker
+		step.blocker = blocker
+	end
 	local ordered = {}
 	for step_key in pairs(goal.steps or {}) do ordered[#ordered + 1] = step_key end
 	table.sort(ordered)
@@ -230,21 +316,34 @@ function api.admit_goal_jobs(village_id, key, budget)
 			if not exists then step.status, step.job_id = "planned", nil end
 		end
 		if step.status == "planned" then
-			local dependency_ids, ready = {}, true
-			for _, dependency_key in ipairs(step.depends_on or {}) do
-				local dependency = goal.steps[dependency_key]
-				if not dependency then ready = false; break end
-				if dependency.status == "queued" and dependency.job_id then
-					dependency_ids[#dependency_ids + 1] = dependency.job_id
-				elseif dependency.status ~= "complete" then
-					ready = false; break
+			local dependency_ids, ready = {}, step.plan_blocker == nil
+			local blocked_reason = step.plan_blocker
+			local job, dependencies
+			if ready then
+				for _, dependency_key in ipairs(step.depends_on or {}) do
+					local dependency = goal.steps[dependency_key]
+					if not dependency then
+						ready, blocked_reason = false,
+							"goal prerequisite is missing: " .. dependency_key
+						break
+					end
+					if dependency.status == "queued" and dependency.job_id then
+						dependency_ids[#dependency_ids + 1] = dependency.job_id
+					elseif dependency.status ~= "complete" then
+						ready, blocked_reason = false,
+							"waiting for goal prerequisite: " .. dependency_key
+						break
+					end
 				end
 			end
 			if ready then
-				local job = api._copy(step.action)
+				job = api._copy(step.action)
+				job.priority = math.max(tonumber(job.priority) or 0,
+					type(goal.priority) == "number" and goal.priority or 0)
 				job.goal_key, job.goal_step = key, step.key
 				job.goal_revision, job.goal_step_revision = goal.revision, step.revision
-				local dependencies, seen = {}, {}
+				dependencies = {}
+				local seen = {}
 				for _, dependency_id in ipairs(job.depends_on or {}) do
 					if type(dependency_id) == "number" and not seen[dependency_id] then
 						dependencies[#dependencies + 1] = dependency_id
@@ -257,6 +356,13 @@ function api.admit_goal_jobs(village_id, key, budget)
 						seen[dependency_id] = true
 					end
 				end
+				if #dependencies > MAX_JOB_DEPENDENCIES then
+					ready = false
+					blocked_reason = "waiting for prerequisite jobs to finish (limit 16)"
+				end
+			end
+			if ready then
+				set_blocker(step_key, step, nil)
 				if #dependencies > 0 then job.depends_on = dependencies end
 				local old_next, old_status, old_job = village.next_job, step.status, step.job_id
 				local id, append_error = api.append_job(village, job)
@@ -272,7 +378,23 @@ function api.admit_goal_jobs(village_id, key, budget)
 				village = api._load(village_id)
 				goal = village and village.goals and village.goals[key]
 				if not goal then return nil, "goal disappeared after admission" end
+			else
+				set_blocker(step_key, step, blocked_reason)
 			end
+		end
+	end
+	if next(blocker_changes) then
+		village = api._load(village_id)
+		goal = village and village.goals and village.goals[key]
+		if not goal then return nil, "goal disappeared while saving admission blockers" end
+		for step_key, change in pairs(blocker_changes) do
+			if goal.steps[step_key] then goal.steps[step_key].blocker = change.current end
+		end
+		if not api._save(village) then
+			for step_key, change in pairs(blocker_changes) do
+				if goal.steps[step_key] then goal.steps[step_key].blocker = change.previous end
+			end
+			return nil, "could not save goal admission blockers"
 		end
 	end
 	return admitted
@@ -285,6 +407,7 @@ function api.reconcile_goals(village_id, budget)
 	for key in pairs(village.goals or {}) do keys[#keys + 1] = key end
 	table.sort(keys)
 	local remaining = math.max(1, math.min(MAX_STEPS, math.floor(tonumber(budget) or 8)))
+	local admission_budget = math.min(32, remaining)
 	local total, processed = 0, 0
 	for _, key in ipairs(keys) do
 		if processed >= remaining then break end
@@ -292,15 +415,32 @@ function api.reconcile_goals(village_id, budget)
 		local goal = current and current.goals and current.goals[key]
 		if goal and planners[goal.kind] then
 			processed = processed + 1
-			local reconciled = api.reconcile_goal(village_id, key, remaining)
+			local reconciled, reconcile_error = api.reconcile_goal(village_id, key, remaining)
 			if reconciled then
-				local admitted
-				if admissions[goal.kind] then
-					admitted = admissions[goal.kind](village_id,key,math.min(4,remaining))
-				else
-					admitted = api.admit_goal_jobs(village_id,key,math.min(4,remaining))
+				local available = admission_budget - total
+				if available > 0 then
+					local admitted, admission_error
+					if admissions[goal.kind] then
+						local ok, result, detail = pcall(admissions[goal.kind], village_id,
+							key, math.min(4, available))
+						if ok then admitted, admission_error = result, detail
+						else admission_error = result end
+					else
+						local ok, result, detail = pcall(api.admit_goal_jobs, village_id,
+							key, math.min(4, available))
+						if ok then admitted, admission_error = result, detail
+						else admission_error = result end
+					end
+					if type(admitted) == "number" and admitted > 0 then
+						total = total + math.min(admitted, available)
+					elseif admission_error then
+						log_goal_diagnostic("goal_admission_blocked", village_id, key,
+							admission_error)
+					end
 				end
-				if type(admitted) == "number" then total = total + admitted end
+			else
+				log_goal_diagnostic("goal_reconcile_blocked", village_id, key,
+					reconcile_error or "planner returned no reconciled goal")
 			end
 		end
 	end
@@ -389,7 +529,10 @@ function api._mark_goal_job_queued(village, job)
 			step.revision ~= job.goal_step_revision or step.status ~= "planned" then
 		return false, "goal step is unavailable"
 	end
-	local previous = {goal=goal,step=step,status=step.status,job_id=step.job_id}
+	local previous = {goal=goal,step=step,status=step.status,job_id=step.job_id,
+		priority=job.priority}
+	job.priority = math.max(tonumber(job.priority) or 0,
+		type(goal.priority) == "number" and goal.priority or 0)
 	step.status, step.job_id = "queued", job.id
 	return previous
 end
@@ -411,8 +554,14 @@ function api.ensure_build_project_goal(village, project, template, active_step)
 	end
 	local key = "project:" .. tostring(project.id) .. ":" ..
 		(project.repair and ("repair:" .. tostring(village.next_job or 1)) or "build")
+	local template_id = project.template or project.base_template or ""
+	local housing_project = template_id:match("^starter_room") ~= nil or
+		template_id:match("^starter_house") ~= nil
+	local bootstrap_food_project = template_id == "bootstrap_cistern" or
+		template_id == "bootstrap_furnace"
 	local spec = {kind="build_project",revision=project.template_version or 1,
-		priority=95,owner=project.actor,desired={project=project.id,
+		priority=housing_project and 95 or bootstrap_food_project and 90 or 75,
+		owner=project.actor,desired={project=project.id,
 			template=project.template,origin=api._copy(project.origin)}}
 	local goal, err = goal_record(village, key, spec)
 	if not goal then return nil, err end
@@ -456,7 +605,22 @@ end
 function api.attach_build_job_goal(village, job)
 	if type(village) ~= "table" or type(job) ~= "table" or
 			type(job.step) ~= "number" then return false, "invalid legacy build job" end
-	if job.goal_key and job.goal_step then return true end
+	if job.goal_key and job.goal_step then
+		local goal = village.goals and village.goals[job.goal_key]
+		local step = goal and goal.steps and goal.steps[job.goal_step]
+		if step and goal.revision == job.goal_revision and
+				step.revision == job.goal_step_revision and
+				step.status == "queued" and step.job_id == job.id then
+			local previous = job.priority
+			job.priority = math.max(tonumber(job.priority) or 0,
+				type(goal.priority) == "number" and goal.priority or 0)
+			if job.priority ~= previous and not api._save(village) then
+				job.priority = previous
+				return false, "could not update queued build goal priority"
+			end
+		end
+		return true
+	end
 	local project = village.projects and
 		(village.projects[job.project] or village.projects[tostring(job.project)])
 	local template = project and api._project_template(project)
@@ -478,6 +642,7 @@ function api.attach_build_job_goal(village, job)
 	end
 	if not api._save(village) then
 		step.status, step.job_id = marked.status, marked.job_id
+		job.priority = marked.priority
 		job.goal_key, job.goal_step, job.goal_revision, job.goal_step_revision =
 			old.key, old.step, old.revision, old.step_revision
 		return false, "could not save legacy build goal"

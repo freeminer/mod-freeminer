@@ -23,10 +23,10 @@ freeminer_villagers = {
 	is_safe_node_position=function(pos) return pos ~= nil end,
 	inside_village=function() return true end,
 	find_standing=function(pos) return copy(pos) end,
-	get_template_cells=function()
+	get_template_cells=function(_, rotation)
 		return {
 			["0:0:0"]={pos={x=0,y=0,z=0}},
-			["1:0:0"]={pos={x=1,y=0,z=0}},
+			["1:0:0"]={pos=rotation==90 and {x=0,y=0,z=1} or {x=1,y=0,z=0}},
 		}
 	end,
 }
@@ -45,7 +45,8 @@ local proposal = {
 	origin=origin,grade=1,cuts={{pos={x=10,y=2,z=10},expected={name="default:dirt",param2=0}}},
 	fills={{x=11,y=0,z=10},{x=11,y=1,z=10}},retained_supports={},
 }
-core.native_village_plan_pads=function() return {proposal} end
+local surveyed_floor
+core.native_village_plan_pads=function(_, floor) surveyed_floor=copy(floor);return {proposal} end
 local plans = freeminer_villagers.plan_native_pads({}, "house", {origin}, "alice")
 assert(plans and #plans==1)
 assert(plans[1].cuts[1].standing.x==10 and #plans[1].fills==2)
@@ -55,11 +56,15 @@ protected.alice=nil
 local fluid_key=key({x=11,y=1,z=10})
 world[fluid_key]={name="default:water_source",param2=0}
 assert(#freeminer_villagers.plan_native_pads({}, "house", {origin}, "alice")==0)
-world[fluid_key]={name="default:dirt",param2=0}
+world[fluid_key]={name="air",param2=0}
 protected[""]=true
 assert(#freeminer_villagers.plan_native_pads({}, "house", {origin}, "alice")==0)
 protected[""]=nil
 -- Native consumers never add a step when the proposal's expected node is stale.
 proposal.cuts[1].expected.name="default:water_source"
 assert(#freeminer_villagers.plan_native_pads({}, "house", {origin}, "alice")==0)
+proposal.cuts[1].expected.name="default:dirt"
+local rotated = freeminer_villagers.plan_native_pads({}, "house", {origin}, "alice",90)
+assert(rotated and #rotated==1 and rotated[1].rotation==90)
+assert(surveyed_floor[2].x==0 and surveyed_floor[2].z==1 and surveyed_floor[2].y==0)
 print("native plot advisory validation passed")

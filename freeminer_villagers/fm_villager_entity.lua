@@ -37,6 +37,11 @@ core.register_native_mob("freeminer_villagers:villager", {
 	food_hunger = 35, food_seek_fraction = 0.45,
 	hunger_max = 100, hunger_initial = 80, hunger_drain = 0.025,
 	starvation_damage = 0,
+	-- The village arbiter suspends leases before sheltering. Native autonomous
+	-- temperature seeking stays disabled so it cannot strand job-owned cargo.
+	temperature_seek = false,
+	cold_below = -20, cold_damage_rate = 0.05,
+	hot_above = 55, hot_damage_rate = 0.05,
 	managed_category = "village_resident",
 	managed_max_category_population = 128,
 		-- Villagers move only for an assigned job, patrol, or recovery. Random

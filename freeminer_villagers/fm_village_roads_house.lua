@@ -8,18 +8,22 @@ local ROAD_ITEM = helpers.ROAD_ITEM
 local STAIR_ITEM = helpers.STAIR_ITEM
 local COBBLE_ITEM = "default:cobble"
 
-function api.find_house_road_link(village, house_origin, actor)
+function api.find_house_road_link(village, house_origin, actor, rotation)
 	if not api._position(house_origin) then return nil, "invalid house link" end
-	return find_road_link(village, {x=house_origin.x-1,y=house_origin.y+1,
-		z=house_origin.z+1}, actor)
+	local entrance = api.house_entrance_position and
+		api.house_entrance_position(house_origin,rotation or 0) or
+		{x=house_origin.x-1,y=house_origin.y+1,z=house_origin.z+1}
+	return find_road_link(village, entrance, actor)
 end
 
-function api.start_house_road_link(village_id, house_template, house_origin, actor, sector_id)
+function api.start_house_road_link(village_id, house_template, house_origin, actor,
+		sector_id, house_rotation)
 	local village = api._load(village_id)
 	local pending = village and village.pending_house_plot
 	local replace_clearance = pending and pending.clearance_ready and
 		pending.template == house_template and pending.actor == actor and
-		api.near(pending.origin, house_origin, 0.01)
+		api.near(pending.origin, house_origin, 0.01) and
+		(pending.rotation or 0) == (house_rotation or 0)
 	if not village or pending and not replace_clearance then
 		return nil, "house road link already pending"
 	end
@@ -33,7 +37,7 @@ function api.start_house_road_link(village_id, house_template, house_origin, act
 	if sector_id and (not sector or matched_sector_id ~= sector_id) then
 		return nil,"house origin does not match the authorized sector"
 	end
-	local link, err = api.find_house_road_link(village, house_origin, actor)
+	local link, err = api.find_house_road_link(village, house_origin, actor, house_rotation)
 	if not link then return nil, err end
 	if not link.template then return nil, "road link template unavailable" end
 	if #(village.resource_areas or {}) >= (api.MAX_RESOURCE_AREAS or 32) then return nil, "resource area limit reached" end
@@ -44,17 +48,17 @@ function api.start_house_road_link(village_id, house_template, house_origin, act
 		local name = stack:get_name()
 		if stock[name] ~= nil then stock[name] = stock[name] + stack:get_count() end
 	end
-	local template, item, rotation, road_param2 = link.template, ROAD_ITEM, link.rotation, 0
+	local template, item, road_rotation, road_param2 = link.template, ROAD_ITEM, link.rotation, 0
 	local template_definition = link.template_definition
 	if link.stair_template and stock[STAIR_ITEM] >= #link.cells then
-		template, item, rotation, road_param2 = link.stair_template, STAIR_ITEM, 0,
+		template, item, road_rotation, road_param2 = link.stair_template, STAIR_ITEM, 0,
 			link.stair_param2
 	elseif stock[ROAD_ITEM] < #link.cells and api.create_flexible_road_template then
 		local template_error, road_item
 		template, template_definition, road_item, template_error =
 			api.create_flexible_road_template(link, stock)
 		if template then
-			item, rotation, road_param2 = road_item, 0, 0
+			item, road_rotation, road_param2 = road_item, 0, 0
 		else
 			if template_error and not template_error:find("insufficient", 1, true) then
 				return nil, template_error
@@ -81,18 +85,19 @@ function api.start_house_road_link(village_id, house_template, house_origin, act
 		end
 	end
 	local job_id, project_error = api.add_build_project(village_id, template,
-		link.origin, actor, rotation, function(record, created_project_id)
+		link.origin, actor, road_rotation, function(record, created_project_id)
 			local current = record.pending_house_plot
 			local still_clearance = replace_clearance and current and
 				current.clearance_ready and current.template == house_template and
-				current.actor == actor and api.near(current.origin, house_origin, 0.01)
+				current.actor == actor and api.near(current.origin, house_origin, 0.01) and
+				(current.rotation or 0) == (house_rotation or 0)
 			if created_project_id ~= project_id or current and not still_clearance or
 					replace_clearance and not still_clearance then
 				return false
 			end
 		record.pending_house_plot = {
 			template = house_template, origin = api._copy(house_origin), actor = actor,
-			project_id = created_project_id, cells = api._copy(link.cells),
+			rotation = house_rotation or 0, project_id = created_project_id, cells = api._copy(link.cells),
 			entrance = api._copy(link.entrance), source_road = api._copy(link.source_road),
 			area = api._copy(link.area), road_item = item, road_param2 = road_param2,
 			road_surfaces = road_surfaces,

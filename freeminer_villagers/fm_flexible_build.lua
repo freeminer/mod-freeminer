@@ -188,15 +188,26 @@ function api.resolve_build_template_materials(id, stock)
 	return resolve(id, stock)
 end
 
-function api.freeze_resolved_build_template(base_id, definition)
-	if not flexible[base_id] or type(definition) ~= "table" then return base_id end
+local function concrete_instance_id(prefix, definition)
+	if type(core.native_village_template_identity) == "function" then
+		return api.concrete_template_identity(prefix,definition)
+	end
 	local id
 	repeat
 		sequence = sequence+1
-		id = flexible[base_id].id .. "_" .. sequence
+		id = prefix .. "_" .. sequence
 	until not api.get_build_template_definition(id)
-	local registered, err = api.register_build_template(id, definition)
-	if not registered then return nil, nil, err end
+	return id
+end
+
+function api.freeze_resolved_build_template(base_id, definition)
+	if not flexible[base_id] or type(definition) ~= "table" then return base_id end
+	local id, identity_error = concrete_instance_id(flexible[base_id].id,definition)
+	if not id then return nil,nil,identity_error end
+	if not api.get_build_template_definition(id) then
+		local registered, err = api.register_build_template(id, definition)
+		if not registered then return nil, nil, err end
+	end
 	return id, definition
 end
 
@@ -238,10 +249,12 @@ function api.create_flexible_road_template(link, stock)
 		definition.steps[index] = {pos=pos,support={x=pos.x,y=pos.y-1,z=pos.z},
 			item=item,node={name=item,param2=0}}
 	end
-	sequence = sequence+1
-	local id = "road_flexible_" .. sequence
-	local registered, register_error = api.register_build_template(id, definition)
-	if not registered then return nil, nil, nil, register_error end
+	local id, identity_error = concrete_instance_id("road_flexible",definition)
+	if not id then return nil,nil,nil,identity_error end
+	if not api.get_build_template_definition(id) then
+		local registered, register_error = api.register_build_template(id, definition)
+		if not registered then return nil, nil, nil, register_error end
+	end
 	return id, definition, definition.steps[1].item
 end
 
@@ -250,11 +263,22 @@ if core.register_on_mods_loaded then core.register_on_mods_loaded(function()
 		["default:cobble"]={name="masonry",groups={"stone"}},
 		["default:stone"]={name="masonry",groups={"stone"}},
 	}
+	api._house_variant_families = {}
 	for wood, template in pairs(api._house_plank_templates or {}) do
 		local house_roles = api._copy(roles)
 		house_roles[wood] = {name="planks",groups={"wood"}}
 		local flexible_id = api.register_flexible_build_template(template, house_roles)
-		if flexible_id then api._house_plank_templates[wood] = flexible_id end
+		if flexible_id then
+			api._house_plank_templates[wood] = flexible_id
+			api._house_variant_families[flexible_id] = {flexible_id}
+			local level = template:match("^(.*)_stairs$")
+			if level and api.get_build_template_definition(level) then
+				local level_id = api.register_flexible_build_template(level, house_roles)
+				if level_id then
+					table.insert(api._house_variant_families[flexible_id],level_id)
+				end
+			end
+		end
 	end
 end) end
 

@@ -1,13 +1,17 @@
 -- Execute one bounded natural-spawn attempt against shared immutable helpers.
 return function(core, context)
 	local native_spawn_contexts = {}
+	local function get_rule(name)
+		local registry = core.registered_native_mob_spawns
+		local registered = type(registry) == "table" and registry[name]
+		return type(registered) == "table" and registered or nil
+	end
 	local NATIVE_MOB_POSITION_LIMIT = context.position_limit
 	local spawn_center = context.spawn_center
-	local population_cap_stops_candidate = context.population_cap_stops_candidate
 	local finite_climate_value = context.finite_climate_value
 	local spawn_rejection_trace = context.spawn_rejection_trace
-	local function try_spawn_near(player_pos, player_positions, name, rule, candidate_block,
-			climate_cache, probe_budget, before_insert, after_insert)
+	local function try_spawn_near(player_pos, player_positions, name, candidate_block,
+			climate_cache, probe_budget, before_insert, after_insert, rule_context)
 		local trace_enabled = spawn_rejection_trace.enabled()
 		local trace_context = {species = name, gate = "definition"}
 		local block_size = core.MAP_BLOCKSIZE or 16
@@ -38,12 +42,16 @@ return function(core, context)
 		local is_swimmer = false
 		local permanent_population_detail
 		local spawn_context = native_spawn_contexts[name]
+		local native_attempt_available = not trace_enabled and
+			type(core.native_mob_spawn_attempt) == "function" and
+			type(before_insert) == "function" and type(after_insert) == "function"
+		local rule = (trace_enabled or not native_attempt_available) and get_rule(name) or nil
 		if spawn_context then
 			if type(core.native_mob_spawn_context_refresh) ~= "function" then
 				spawn_context = nil
 			else
 				local ok, refreshed, swims = pcall(core.native_mob_spawn_context_refresh,
-					spawn_context, player_positions, rule)
+					spawn_context, player_positions)
 				if not ok or refreshed ~= true then
 					native_spawn_contexts[name] = nil
 					spawn_context = nil
@@ -52,10 +60,11 @@ return function(core, context)
 				end
 			end
 		end
-		if not spawn_context and type(core.native_mob_spawn_context) == "function" then
-			local ok, compiled, swims = pcall(core.native_mob_spawn_context, rule.nodes,
-				player_positions, rule.min_player_distance, rule.max_player_distance, rule,
-				spawn_center, context.progression_band_width, name)
+		if not spawn_context and
+				type(core.native_mob_spawn_context_from_rule_context) == "function" then
+			local ok, compiled, swims = pcall(
+				core.native_mob_spawn_context_from_rule_context, rule_context, name,
+				player_positions, spawn_center, context.progression_band_width)
 			if ok and type(compiled) == "userdata" then
 				spawn_context = compiled
 				native_spawn_contexts[name] = spawn_context
@@ -63,19 +72,43 @@ return function(core, context)
 			end
 		end
 		if not spawn_context or
-				type(core.native_mob_spawn_column_batch) ~= "function" or
-				type(core.native_mob_spawn_context_dominant_rejection) ~= "function" or
+				(trace_enabled and
+					type(core.native_mob_spawn_context_dominant_rejection) ~= "function") or
+				(trace_enabled and (type(core.native_mob_spawn_column_batch) ~= "function" or
+					type(core.native_mob_spawn_validate_candidate_at) ~= "function")) then
+			reject("native_spawn_context_unavailable", "native_column")
+			return false, "native_spawn_context_unavailable"
+		end
+		if native_attempt_available then
+			local call_ok, success, reason, population_detail, stop_scheduler, failures =
+				pcall(core.native_mob_spawn_attempt, player_pos, candidate_block, name,
+					nil, spawn_context, climate_cache, probe_budget, before_insert, after_insert)
+			if not call_ok or type(success) ~= "boolean" or
+					(type(failures) ~= "string" and failures ~= nil) then
+				reject("native_spawn_attempt_unavailable", "native_column")
+				return false, "native_spawn_attempt_unavailable"
+			end
+			if success then return true end
+			if reason == "cycle_probe_budget" or reason == "spawn_marker_storage" or
+					reason == "native_column_unavailable" or
+					reason == "native_spawn_attempt_unavailable" then
+				return false, reason, population_detail, stop_scheduler == true
+			end
+			if stop_scheduler == true then
+				return false, "population_limit", population_detail, true
+			end
+			return false, type(failures) == "string" and failures or "no_candidate"
+		end
+		if type(core.native_mob_spawn_column_batch) ~= "function" or
 				type(core.native_mob_spawn_validate_candidate_at) ~= "function" then
 			reject("native_spawn_context_unavailable", "native_column")
 			return false, "native_spawn_context_unavailable"
 		end
 		for _ = 1, 3 do
-			if probe_budget.used >= probe_budget.limit then
-				probe_budget.exhausted = true
+			if not core.native_mob_spawn_scheduler_take_probe(probe_budget) then
 				reject("cycle_probe_budget", "budget")
 				return false, "cycle_probe_budget", permanent_population_detail
 			end
-			probe_budget.used = probe_budget.used + 1
 			local x, z
 			if candidate_block then
 				local block_size = core.MAP_BLOCKSIZE or 16
@@ -233,26 +266,34 @@ return function(core, context)
 							reject("spawn_marker_storage", "marker")
 							return false, "spawn_marker_storage"
 						end
-						local insert_ok, mob, failure = pcall(core.add_native_mob,
+						local insert_ok, mob, failure, population_limited, stops_cycle,
+							population_detail, stops_scheduler, spawn_guid =
+							pcall(core.add_native_mob,
 							mob_pos, name, {
 							wild = true,
 							population_region_limit = rule.max_per_region,
 							population_region_radius = rule.region_radius,
 						})
-						if not insert_ok then mob, failure = nil, "insertion_exception" end
+						if not insert_ok then
+							mob, failure = nil, "insertion_exception"
+							population_limited, stops_cycle, population_detail = false, false, nil
+							stops_scheduler = false
+							spawn_guid = nil
+						end
 						if after_insert then
-							local callback_ok = pcall(after_insert, mob_pos, mob ~= nil, mob)
+							local callback_ok = pcall(after_insert, mob_pos,
+								mob ~= nil, mob, spawn_guid)
 							if not callback_ok then reject("spawn_marker_callback", "marker") end
 						end
 						if mob then return true end
 						if failure == "insertion_exception" then
 							reject("insertion_exception", "commit")
-						elseif type(failure) == "string" and
-							failure:match("^population_limit:") then
+						elseif population_limited == true then
 							reject("population_limit", "population_cap", failure)
-							if population_cap_stops_candidate(failure) then
-								permanent_population_detail = failure:sub(18)
-								return false, "population_limit", permanent_population_detail
+							if stops_cycle == true then
+								permanent_population_detail = population_detail or failure
+								return false, "population_limit", permanent_population_detail,
+									stops_scheduler == true
 							end
 						else
 							reject("commit_rejected", "commit", tostring(failure))
@@ -275,5 +316,79 @@ return function(core, context)
 		return false, most_common, permanent_population_detail
 	end
 
-	return try_spawn_near
+	local function try_spawn_group(player_pos, player_positions, name,
+			candidate_block, climate_cache, probe_budget, group_size,
+			before_insert, after_insert, rule_context, spawn_storage,
+			recent_spawn_context, marker_key, spawn_cycle, reservation_block,
+			cooldown, now)
+		local trace_enabled = spawn_rejection_trace.enabled()
+		local function try_lua_group()
+			local spawned = 0
+			for _ = 1, group_size do
+				local continue_group = true
+				local function after_member(...)
+					local result
+					if after_insert then result = after_insert(...) end
+					if result == false then continue_group = false end
+					return result
+				end
+				local success, reason, detail, stop_scheduler = try_spawn_near(
+					player_pos, player_positions, name, candidate_block,
+					climate_cache, probe_budget, before_insert, after_member, rule_context)
+				if not success then
+					return spawned, reason, detail, stop_scheduler, group_size
+				end
+				spawned = spawned + 1
+				if not continue_group then break end
+			end
+			return spawned, nil, nil, false, group_size
+		end
+		if trace_enabled then
+			return try_lua_group()
+		end
+		local marker_transaction = type(before_insert) == "table" and after_insert == nil
+		if type(core.native_mob_spawn_attempt_group) ~= "function" or
+				(not marker_transaction and
+					(type(before_insert) ~= "function" or type(after_insert) ~= "function")) then
+			return 0, "native_spawn_attempt_unavailable", nil, false, group_size
+		end
+
+		local spawn_context = native_spawn_contexts[name]
+		if not spawn_context and
+				type(core.native_mob_spawn_context_from_rule_context) == "function" then
+			local ok, compiled = pcall(core.native_mob_spawn_context_from_rule_context,
+				rule_context, name, player_positions, spawn_center,
+				context.progression_band_width)
+			if ok and type(compiled) == "userdata" then
+				spawn_context = compiled
+				native_spawn_contexts[name] = spawn_context
+			end
+		end
+		if not spawn_context then
+			return 0, "native_spawn_context_unavailable", nil, false, group_size
+		end
+		local ok, spawned, reason, detail, stop_scheduler, selected_group_size,
+			transaction_handled, marker_finished = pcall(
+			core.native_mob_spawn_attempt_group, player_pos, candidate_block, name,
+			nil, spawn_context, climate_cache, probe_budget, group_size or 0,
+			before_insert, after_insert, player_positions, rule_context, spawn_storage,
+			recent_spawn_context, marker_key, spawn_cycle, reservation_block,
+			cooldown or 0, now)
+		if not ok or type(spawned) ~= "number" or spawned < 0 or
+				type(selected_group_size) ~= "number" or selected_group_size < 1 or
+				selected_group_size > 16 or
+				selected_group_size ~= math.floor(selected_group_size) or
+				spawned > selected_group_size or spawned ~= math.floor(spawned) or
+				(reason ~= nil and type(reason) ~= "string") or
+				(detail ~= nil and type(detail) ~= "string") or
+				type(stop_scheduler) ~= "boolean" or
+				(transaction_handled ~= nil and type(transaction_handled) ~= "boolean") or
+				(marker_finished ~= nil and type(marker_finished) ~= "boolean") then
+			return 0, "native_spawn_attempt_unavailable", nil, false, group_size
+		end
+		return spawned, reason, detail, stop_scheduler, selected_group_size,
+			transaction_handled == true, marker_finished == true
+	end
+
+	return try_spawn_near, try_spawn_group
 end

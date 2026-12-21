@@ -18,7 +18,7 @@ local function reconcile(village,goal)
 	local population = type(desired.population_target) == "number" and
 		desired.population_target or data.population(village)
 	local residents = data.population(village)
-	local complete = road and houses and residents >= math.min(population,residents)
+	local complete = road and houses and residents >= population
 	local recruit
 	if complete then
 		recruit = {verified=true,kind="verified_population",sector=sector.id,

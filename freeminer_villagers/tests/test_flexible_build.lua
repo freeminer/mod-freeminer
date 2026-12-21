@@ -102,4 +102,24 @@ assert(first_item=="default:cobble" or first_item=="default:stonebrick")
 assert(road_definition.steps[1].node.name ~= road_definition.steps[2].node.name)
 assert(road_definition.steps[1].pos.x==0 and road_definition.steps[2].pos.x==1)
 assert(api.can_supply_road_materials(2,{["default:stonebrick"]=2}))
+-- Both stair and level policies register without renaming the legacy IDs.
+block("default:stone","stone")
+local variant_base = {version=1,title="Variant",steps={{
+	pos={x=0,y=0,z=0},item="default:wood",node={name="default:wood"}},}}
+assert(register("test_variant_house",variant_base))
+local variant_stairs = copy(variant_base)
+table.insert(variant_stairs.steps,{pos={x=-1,y=-1,z=0},
+	item="default:cobble",node={name="default:cobble"}})
+assert(register("test_variant_house_stairs",variant_stairs))
+api._house_plank_templates = {["default:wood"]="test_variant_house_stairs"}
+core.register_on_mods_loaded = function(callback) callback() end
+dofile("mods/freeminer/freeminer_villagers/fm_flexible_build.lua")
+local family = api._house_variant_families.test_variant_house_stairs_flexible
+assert(family and #family==2 and family[1]=="test_variant_house_stairs_flexible" and
+	family[2]=="test_variant_house_flexible")
+assert(api._house_plank_templates["default:wood"]=="test_variant_house_stairs_flexible")
+assert(api.build_template_is_flexible(family[1]) and
+	api.build_template_is_flexible(family[2]))
+assert(#templates.test_variant_house.steps==1 and
+	#templates.test_variant_house_stairs.steps==2)
 print("flexible construction palettes and road surfaces passed")

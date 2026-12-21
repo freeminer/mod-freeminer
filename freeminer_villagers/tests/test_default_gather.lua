@@ -240,4 +240,13 @@ for _, group in ipairs(group_checks) do
 		"mining must reject " .. group .. " floor support")
 	item_groups["default:stone:" .. group]=nil
 end
+phase,source_guid,carry="harvested","expired-food",{stack=""}
+current={name="default:stone",param2=0}
+freeminer_villagers.get_claimed_gather_job=function()
+	return {kind="gather",harvest_phase="harvested",source_guid="expired-food",
+		work_pos=work,expected={name="default:stone",param2=0},
+		actor="alice",drop_name="default:apple",loose_drop=true}
+end
+assert(run()=="done",
+	"an expired loose-food pickup should finish instead of retrying against an unchanged node")
 print("default gather tests passed")

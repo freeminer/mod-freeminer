@@ -127,4 +127,45 @@ local cleared=api.perform_managed_harvest(flora_job,object,"town","worker",
 	{job_id="clear_dirt",token=1})
 assert(cleared=="wait",
 	"bootstrap field dirt should pass managed validation before its dig timer starts")
+
+-- Stuck-path cuts are validated against the saved escape plan and can be
+-- adjacent to the resident even when the obstacle itself blocks line of sight.
+local path_job={id="cut_path",kind="gather",area_id="path_repair",
+	work_pos={x=6,y=1,z=0},target={x=5,y=1,z=0},
+	expected={name="default:dirt",param2=0},actor="alice",
+	managed_adapter="stuck_path_cut",drop_name="default:dirt"}
+village.jobs={path_job}
+api.check_gather_job=function() return path_job end
+api.stuck_path_cut_valid=function(_,job) return job==path_job end
+api.worker_dig_tool=function() return {available=true,time=1,source="wield"} end
+core.line_of_sight=function() return false,{x=6,y=1,z=0} end
+core.registered_nodes["default:dirt"].groups={}
+core.registered_nodes["default:dirt"].on_dig=function() end
+core.node_dig=function() return true end
+core.get_node_drops=function() return {"default:dirt"} end
+core.add_item=function() end
+core.get_objects_inside_radius=function() return {} end
+core.line_of_sight=function() return false,{x=6,y=1,z=0} end
+local path_object={get_pos=function() return {x=5,y=1,z=0} end,
+	get_wielded_item=function()
+		return {is_empty=function() return true end,
+			to_string=function() return "" end}
+	end}
+api.get_resident_carry=function() return {stack="",transfer=nil} end
+api.resident_inventory_deliverable_count=function() return 0 end
+api.resident_inventory_has_free_slot=function() return true end
+api.ensure_best_stockpile_dig_tool=nil
+api.prepare_gather_harvest=function() return true end
+api.disperse_harvest=function() return true end
+api.get_resident_carry=function() return {stack="",transfer=nil} end
+core.get_node_or_nil=function(pos)
+	if pos.x==path_job.work_pos.x and pos.y==path_job.work_pos.y and
+			pos.z==path_job.work_pos.z then return {name="default:dirt",param2=0} end
+	return {name="air",param2=0}
+end
+core.is_protected=function() return false end
+core.get_us_time=function() return 2000000 end
+assert(api.perform_managed_harvest(path_job,path_object,"town","worker",
+	{job_id="cut_path",token=1})=="wait",
+	"validated close-range escape cuts must pass even if the obstacle blocks line of sight")
 print("crop boundary and valid harvest admission checks passed")

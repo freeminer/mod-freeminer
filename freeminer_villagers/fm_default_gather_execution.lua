@@ -2,6 +2,10 @@
 return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, started)
 	local function stable_mining_support(node)
 		if not node or node.name == "ignore" then return false end
+		if type(core.native_mob_stable_mining_support) == "function" then
+			local ok, result = pcall(core.native_mob_stable_mining_support, node.name)
+			if ok and type(result) == "boolean" then return result end
+		end
 		local def = core.registered_nodes[node.name]
 		return def and def.walkable and (def.damage_per_second or 0) <= 0 and
 				(def.liquidtype == nil or def.liquidtype == "none") and
@@ -124,6 +128,19 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 		local stock=api.get_stockpile(village_id,actor)
 		local locks=api.get_stockpile_slot_locks(village_id,actor)
 		if not stock or not locks then return nil end
+		if type(core.native_mob_stockpile_dig_tool) == "function" then
+			local ok, result = pcall(core.native_mob_stockpile_dig_tool,
+				job.expected.name, stock, locks)
+			if ok and type(result) == "table" and
+					type(result.available) == "boolean" then
+				if result.available and type(result.name) == "string" and
+						type(result.time) == "number" and result.time >= 0 and
+						result.time <= 30 then
+					return result.name, result.time
+				end
+				if not result.available then return nil end
+			end
+		end
 		local best_name,best_time
 		for index,value in ipairs(stock) do
 			if not locks[index] then
@@ -232,20 +249,22 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 			-- A valid target can still be unreachable from its originally selected
 			-- standing tile after terrain or resident positions change. Retry another
 			-- adjacent tile in the same approved area before postponing the whole job.
+			local interaction_radius = (area.kind == "stone" or
+				job.managed_adapter == "stuck_path_cut") and
+				(api.QUARRY_DESCENT_CLEARANCE_REACH or 2.5) or nil
 			local current = api.inspect_resource_site(travel.village, job.area_id,
 				job.work_pos, job.target, job.expected,
-				(job.managed_adapter == "quarry_descent_clearance" or
-					job.managed_adapter == "quarry_escape") and
-					api.QUARRY_DESCENT_CLEARANCE_REACH or nil)
+				interaction_radius)
 			if not current or current.actor ~= job.actor then return false end
 			local target = api.find_reachable_standing(origin, job.work_pos, job.actor, 1,
 				nil, function(pos)
 					local site = api.inspect_resource_site(travel.village, job.area_id,
-						job.work_pos, pos, job.expected,
-						(job.managed_adapter == "quarry_descent_clearance" or
-							job.managed_adapter == "quarry_escape") and
-							api.QUARRY_DESCENT_CLEARANCE_REACH or nil)
-					return site ~= nil and site.actor == job.actor
+						job.work_pos, pos, job.expected, interaction_radius)
+					return site ~= nil and site.actor == job.actor and
+						(job.managed_adapter ~= "stuck_path_cut" or
+							pos.y ~= job.work_pos.y+1 or
+							not api.stuck_path_raised_support or
+							api.stuck_path_raised_support(job.work_pos,job.actor))
 				end,1,1,4)
 			local current_target = travel.job.target or job.target
 			local changed = target and current_target and (target.x ~= current_target.x or
@@ -277,6 +296,31 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 		local box = properties and properties.collisionbox
 		local standing_offset = type(box) == "table" and type(box[2]) == "number" and
 			(-0.5-box[2]) or 0
+		local current_target = travel.job.target
+		local failed_targets = travel.pickup_failed_targets
+		if type(failed_targets) ~= "table" then
+			failed_targets = {}
+			travel.pickup_failed_targets = failed_targets
+		end
+		-- A native arrival can be within its reach radius while the actual worker
+		-- position still has an obstructed pickup ray. Reject that reached stance
+		-- so the next attempt chooses another visible approach instead of cycling.
+		local current_body_target = current_target and {x=current_target.x,
+			y=current_target.y+standing_offset,z=current_target.z}
+		local current_dx = current_body_target and origin.x-current_body_target.x
+		local current_dy = current_body_target and origin.y-current_body_target.y
+		local current_dz = current_body_target and origin.z-current_body_target.z
+		if current_body_target and current_dx*current_dx+current_dy*current_dy+
+				current_dz*current_dz <= 0.75*0.75 and
+			not api.gather_pickup_visible(origin,source_pos,allow_harvest_obstruction) then
+			local key = current_target.x .. ":" .. current_target.y .. ":" .. current_target.z
+			if not failed_targets[key] then
+				local count = 0
+				for _ in pairs(failed_targets) do count = count + 1 end
+				if count >= 8 then return false end
+				failed_targets[key] = true
+			end
+		end
 		local target = api.find_reachable_standing(origin, node_pos, job.actor, 2,
 			function(pos)
 				-- A drop can settle in a one-node depression. Prefer an approach at
@@ -291,18 +335,18 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 				local stable_wood_approach = area.kind ~= "wood" or
 					(support and core.get_item_group(support.name,"tree") <= 0)
 				local body_pos = {x=pos.x,y=pos.y+standing_offset,z=pos.z}
-				return safe_height and stable_wood_approach and
+				local key = pos.x .. ":" .. pos.y .. ":" .. pos.z
+				return not failed_targets[key] and safe_height and stable_wood_approach and
 					api.inside_village(village,pos) and
 				api.near(body_pos,source_pos,exact_harvest_drop and 2.6 or 1.49) and
 					not core.is_protected(pos,job.actor) and not core.is_protected(pos,"") and
 				api.gather_pickup_visible and api.gather_pickup_visible(body_pos,source_pos,
 					allow_harvest_obstruction)
 			end,nil,1,1,3)
-		local current_target = travel.job.target
 		local unchanged = target and current_target and target.x == current_target.x and
 			target.y == current_target.y and target.z == current_target.z
 		local retargeted = target and
-			api.retarget_work(object,target,travel.village,travel.resident,0.65) or false
+			api.retarget_work(object,target,travel.village,travel.resident,0.25) or false
 		local recovery_worker_found = false
 		for _, worker in ipairs(api._active_workers or {}) do
 			if worker.village == travel.village and worker.resident == travel.resident then
@@ -321,8 +365,10 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 		core.log("action", "[fm_villagers] event=gather_drop_recovery village=" ..
 			tostring(travel.village) .. " resident=" .. tostring(travel.resident) ..
 			" job=" .. tostring(job.id) .. " source=" .. core.pos_to_string(source_pos) ..
-			" result=" .. (retargeted and "approach_found" or unchanged and
-				"approach_unchanged" or "no_reachable_approach") ..
+			" old=" .. (current_target and core.pos_to_string(current_target) or "none") ..
+			" new=" .. (target and core.pos_to_string(target) or "none") ..
+			" result=" .. (retargeted and unchanged and "approach_unchanged" or
+				retargeted and "approach_found" or "no_reachable_approach") ..
 			" recovery_worker=" .. tostring(recovery_worker_found))
 		return retargeted
 	end
@@ -428,6 +474,12 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 				local unchanged = node.name == current_job.expected.name and
 					(node.param2 or 0) == (current_job.expected.param2 or 0)
 				if unchanged then
+					if current_job.loose_drop then
+						core.log("action", "[fm_villagers] event=idle_food_drop_expired village=" ..
+							tostring(village_id) .. " resident=" .. tostring(resident_id) ..
+							" job=" .. tostring(current_job.id))
+						return "done"
+					end
 					local reset = api.reset_missing_gather_drop and
 						api.reset_missing_gather_drop(village_id, resident_id,
 							lease.job_id, lease.token, current_job.source_guid)

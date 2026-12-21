@@ -462,20 +462,22 @@ return function(api, actor, MIN_SPACING, centers)
 									standing = api.find_standing(overburden, actor)
 									if standing then route_target = overburden end
 								end
-								if standing and origin and route_target and
+									if standing and origin and route_target and
 											type(core.native_mob_has_ground_path) == "function" then
 										path_checks = path_checks + 1
 										if path_checks > 32 then
 										quarry_scan_cursor[cursor_key] = probes - 1
 											return nil
 										end
+										local approach = standing
 										if api.find_reachable_standing then
-											standing = api.find_reachable_standing(origin, route_target, actor,
+											approach = api.find_reachable_standing(origin, route_target, actor,
 												1, nil, nil, 1, 2)
-										else
-											standing = core.native_mob_has_ground_path(origin,
-												standing, 1, 2) and standing or nil
 										end
+										local route_valid = approach and
+											core.native_mob_has_ground_path(origin, approach, 1, 2) == true and
+											core.native_mob_has_ground_path(approach, origin, 1, 2) == true
+										standing = route_valid and approach or nil
 									end
 									if standing then
 										quarry_scan_cursor[cursor_key] = nil

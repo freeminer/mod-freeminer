@@ -67,7 +67,24 @@ assert(job.id==200 and token==1)
 assert(active[200].expires==50 and active[200].resident=="worker")
 assert(plan_calls==1 and rank_calls==1 and route_calls==1)
 
--- An unavailable native planner retains the original fallback and audit data.
+active={}
+village.jobs={{id=300,kind="gather",role="builder",priority=100,
+	managed_adapter="stuck_path_cut",area_id="path_repair",
+	target={x=4,y=2,z=0},work_pos={x=4,y=1,z=0}}}
+core.native_mob_plan_claim=function(candidates)
+	return {candidates=candidates,route_targets={}}
+end
+core.native_mob_rank_claim=function(candidates)
+	assert(#candidates==1 and candidates[1].available)
+	return 1
+end
+local clearance=assert(api.claim("v","worker",30,function() return true end,
+	{x=0,y=1,z=0},true,nil))
+assert(clearance.id==300 and clearance.resident=="worker" and
+	village.jobs[1].resident=="worker",
+	"the first claimant must durably own an unassigned stuck-path cut")
+
+-- Missing native planning fails closed instead of restoring the Lua ranking loop.
 active={}
 core.native_mob_plan_claim=nil
 core.native_mob_rank_claim=nil
@@ -75,8 +92,8 @@ core.native_mob_select_job=function(candidates,routes,inherited)
 		assert(candidates[1].distance==65 and candidates[2].distance==26)
 		return 1
 	end
-local fallback=assert(api.claim("v","worker",30,function() return true end,
-	{x=0,y=1,z=0},true,nil))
-assert(fallback.id==100 and token==1)
+local fallback, failure=api.claim("v","worker",30,function() return true end,
+	{x=0,y=1,z=0},true,nil)
+assert(not fallback and failure=="native claim planner unavailable")
 assert(plan_calls==1 and rank_calls==1)
 print("native village claim planning, ranking and lease boundary passed")

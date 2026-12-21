@@ -158,14 +158,18 @@ return function(core, NATIVE_MOB_POSITION_LIMIT, spawn_rules)
 		end
 		if type(core.native_mob_spawn_entrance) == "function" then
 			local cache_key = pos.x .. ":" .. pos.z
+			local probes_used =
+				core.native_mob_spawn_scheduler_status(budget)
 			local ok, matches, depth_valid, path_checked, surface_y = pcall(
 				core.native_mob_spawn_entrance, pos, rule.surface_search or 128,
-				column_base_y, math.max(0, 4 - budget.used), max_distance,
+				column_base_y, math.max(0, 4 - probes_used), max_distance,
 				surface_cache[cache_key])
 			if ok and type(matches) == "boolean" and
 					type(depth_valid) == "boolean" and type(path_checked) == "boolean" then
 				if type(surface_y) == "number" then surface_cache[cache_key] = surface_y end
-				if path_checked then budget.used = budget.used + 1 end
+				if path_checked then
+					core.native_mob_spawn_scheduler_take_probe(budget)
+				end
 				return depth_valid and path_checked and matches
 			end
 		end
@@ -180,17 +184,8 @@ return function(core, NATIVE_MOB_POSITION_LIMIT, spawn_rules)
 		return core.native_mob_spawn_water_depth(pos, minimum, maximum, cache)
 	end
 
-	local function choose_rule()
-		local time = core.get_timeofday()
-		local context = get_native_spawn_rule_context()
-		if not context then return nil, nil end
-		local ok, name, rule = pcall(core.native_mob_choose_spawn_rule,
-			context, core.registered_native_mob_spawns, time)
-		if ok and ((name == nil and rule == nil) or
-				(type(name) == "string" and type(rule) == "table")) then
-			return name, rule
-		end
-		return nil, nil
+	local function get_rule_context()
+		return get_native_spawn_rule_context()
 	end
 
 	-- Game mods can disable a generic rule when a specialized scheduler owns the
@@ -201,6 +196,14 @@ return function(core, NATIVE_MOB_POSITION_LIMIT, spawn_rules)
 		end
 		local rule = core.registered_native_mob_spawns[name]
 		if not rule then return false, "no natural spawn rule for '" .. name .. "'" end
+		local rule_context = get_native_spawn_rule_context()
+		if not rule_context or
+				type(core.native_mob_spawn_rule_set_enabled) ~= "function" then
+			return false, "native spawn rule context is unavailable"
+		end
+		if core.native_mob_spawn_rule_set_enabled(rule_context, name, enabled) ~= true then
+			return false, "native spawn rule context does not contain '" .. name .. "'"
+		end
 		rule.enabled = enabled
 		return true
 	end
@@ -208,17 +211,6 @@ return function(core, NATIVE_MOB_POSITION_LIMIT, spawn_rules)
 	local function finite_climate_value(value)
 		return type(value) == "number" and value == value and
 			value ~= math.huge and value ~= -math.huge
-	end
-
-	local function population_cap_stops_candidate(reason)
-		if type(reason) ~= "string" or not reason:match("^population_limit:") then
-			return false
-		end
-		local detail = reason:sub(18)
-		for _, cap in ipairs({"world_active=", "wild_category=", "managed_category=", "species="}) do
-			if detail:find(cap, 1, true) then return true end
-		end
-		return false
 	end
 
 	return {
@@ -234,8 +226,7 @@ return function(core, NATIVE_MOB_POSITION_LIMIT, spawn_rules)
 		has_cave_cover = has_cave_cover,
 		matches_entrance = matches_entrance,
 		matches_water_depth = matches_water_depth,
-		choose_rule = choose_rule,
-		population_cap_stops_candidate = population_cap_stops_candidate,
+		get_rule_context = get_rule_context,
 		finite_climate_value = finite_climate_value,
 	}
 end

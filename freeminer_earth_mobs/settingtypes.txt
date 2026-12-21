@@ -1,6 +1,12 @@
 # Spawn mapped outdoor Earth pedestrians when nearby street anchors are loaded.
 fm_earth_mob_citizens (Earth street citizens) bool true
 
+# Optional NPC activity model; shadow reports proposals, active may defer a workplace search.
+fm_earth_citizen_brain_mode (Earth citizen activity brain mode) enum rules rules,shadow,active
+# FVN1 activity or FVN2 job filename in the world's mob_models directory.
+fm_earth_citizen_brain_model (Earth citizen FVN1 activity model filename) string
+fm_earth_citizen_brain_job_model (Optional FVN2 Earth citizen job-category model filename) string
+
 # Hard cap on active pedestrians; route density and schedules can use a lower local target.
 fm_earth_mob_max_pedestrians (Earth street citizen cap) int 12 0 64
 

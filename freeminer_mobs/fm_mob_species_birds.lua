@@ -1,7 +1,7 @@
 -- Mob species registration module.
-return function(core, common_properties, bird_food_items, model_yaw_offsets)
+return function(core, bird_food_items)
 	core.register_native_mob("freeminer:bird", {
-		initial_properties = common_properties({
+		initial_properties = {
 			hp_max = 6,
 			physical = true,
 			collide_with_objects = false,
@@ -10,7 +10,7 @@ return function(core, common_properties, bird_food_items, model_yaw_offsets)
 			visual = "mesh",
 			mesh = "fm_mob_bird.b3d",
 			textures = {"fm_mob_bird.png"},
-		}),
+		},
 		behavior = "bird",
 		attacker_memory_flee = true,
 		hazard_avoid_radius = 4, hazard_avoid_cost = 2,
@@ -63,8 +63,6 @@ return function(core, common_properties, bird_food_items, model_yaw_offsets)
 	cave_bat.initial_properties.selectionbox = {-0.45, -0.45, -0.45, 0.45, 0.45, 0.45}
 	cave_bat.initial_properties.mesh = "fm_mob_bat.b3d"
 	cave_bat.initial_properties.textures = {"fm_mob_bat.png"}
-	cave_bat.initial_properties.automatic_face_movement_dir =
-			model_yaw_offsets[cave_bat.initial_properties.mesh]
 	cave_bat.animation_idle_start = 30
 	cave_bat.animation_idle_end = 59
 	cave_bat.animation_idle_fps = 24
@@ -175,14 +173,14 @@ return function(core, common_properties, bird_food_items, model_yaw_offsets)
 	core.register_native_mob("freeminer:reed_bird", reed_bird)
 
 	core.register_native_mob("freeminer:gull", {
-		initial_properties = common_properties({
+		initial_properties = {
 			hp_max = 6, physical = true, collide_with_objects = false,
 			collisionbox = {-0.5, -0.3, -0.5, 0.5, 0.3, 0.5},
 			selectionbox = {-0.5, -0.3, -0.5, 0.5, 0.3, 0.5},
 			visual = "mesh", mesh = "fm_mob_gull.b3d",
 			visual_size = {x = 0.5, y = 0.5},
 			textures = {"fm_mob_gull.png"},
-		}),
+		},
 		behavior = "bird", attacker_memory_flee = true,
 		roost_at_home = true, roost_time_start = 18000,
 		hazard_avoid_radius = 4, hazard_avoid_cost = 2,

@@ -42,8 +42,6 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 mkdir -p "$WORLD/worldmods"
-ln -sfn "$ROOT/mods/freeminer/freeminer_mobs" "$WORLD/worldmods/freeminer_mobs"
-ln -sfn "$ROOT/mods/freeminer/freeminer_villagers" "$WORLD/worldmods/freeminer_villagers"
 ln -sfn "$ROOT/mods/freeminer/freeminer_villagers/tests/engine_probe" \
 	"$WORLD/worldmods/village_probe"
 printf '%s\n' 'gameid = minetest_game' 'backend = sqlite3' 'player_backend = files' \

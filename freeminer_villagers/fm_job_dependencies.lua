@@ -49,6 +49,30 @@ function api.repair_job_dependencies(village)
 		return nil, "invalid village job queue"
 	end
 	local live, jobs, replacements, changed = {}, {}, {}, false
+	local native_repairs
+	if type(core.native_mob_repair_job_dependencies) == "function" then
+		local ok, result = pcall(core.native_mob_repair_job_dependencies, village.jobs)
+		if ok and type(result) == "table" and #result == #village.jobs then
+			local valid = true
+			for index, job in ipairs(village.jobs) do
+				local repair = result[index]
+				if type(job) ~= "table" or type(repair) ~= "table" or
+						repair.id ~= job.id or type(repair.changed) ~= "boolean" or
+						type(repair.depends_on) ~= "table" then
+					valid = false
+					break
+				end
+				for _, dependency in ipairs(repair.depends_on) do
+					if type(dependency) ~= "number" or dependency % 1 ~= 0 then
+						valid = false
+						break
+					end
+				end
+				if not valid then break end
+			end
+			if valid then native_repairs = result end
+		end
+	end
 	for _, job in ipairs(village.jobs) do
 		if type(job) == "table" and type(job.id) == "number" and
 				job.id % 1 == 0 then
@@ -56,31 +80,38 @@ function api.repair_job_dependencies(village)
 			jobs[job.id] = job
 		end
 	end
-	local state, cyclic_edges = {}, {}
-	local function visit(job)
-		state[job.id] = 1
-		if type(job.depends_on) == "table" then
-			for index, child_id in pairs(job.depends_on) do
-				if type(index) == "number" and index % 1 == 0 and index >= 1 and
-						type(child_id) == "number" and child_id % 1 == 0 then
-					if state[child_id] == 1 then
-						cyclic_edges[job] = cyclic_edges[job] or {}
-						cyclic_edges[job][child_id] = true
-					elseif state[child_id] == nil and jobs[child_id] then
-						visit(jobs[child_id])
+	local cyclic_edges = {}
+	if not native_repairs then
+		local state = {}
+		local function visit(job)
+			state[job.id] = 1
+			if type(job.depends_on) == "table" then
+				for index, child_id in pairs(job.depends_on) do
+					if type(index) == "number" and index % 1 == 0 and index >= 1 and
+							type(child_id) == "number" and child_id % 1 == 0 then
+						if state[child_id] == 1 then
+							cyclic_edges[job] = cyclic_edges[job] or {}
+							cyclic_edges[job][child_id] = true
+						elseif state[child_id] == nil and jobs[child_id] then
+							visit(jobs[child_id])
+						end
 					end
 				end
 			end
+			state[job.id] = 2
 		end
-		state[job.id] = 2
+		for _, job in pairs(jobs) do
+			if state[job.id] == nil then visit(job) end
+		end
 	end
-	for _, job in pairs(jobs) do
-		if state[job.id] == nil then visit(job) end
-	end
-	for _, job in ipairs(village.jobs) do
+	for job_index, job in ipairs(village.jobs) do
 		if type(job) == "table" and job.depends_on ~= nil then
-			local clean, seen, malformed = {}, {}, type(job.depends_on) ~= "table"
-			if type(job.depends_on) == "table" then
+			local clean = native_repairs and native_repairs[job_index].depends_on or {}
+			local seen, malformed = {}, type(job.depends_on) ~= "table"
+			if native_repairs then
+				malformed = native_repairs[job_index].changed
+			elseif type(job.depends_on) == "table" then
+				clean = {}
 				local ordered = {}
 				for index, id in pairs(job.depends_on) do
 					if type(index) ~= "number" or index % 1 ~= 0 or index < 1 or
@@ -197,6 +228,16 @@ function api.add_job_prerequisite(village_id, parent_id, child, parent_resident)
 	local old_resident = parent.resident
 	local id, err = api.append_job(village, api._copy(child))
 	if not id then return nil, err end
+	if type(core) == "table" and
+			type(core.native_mob_job_dependency_link_allowed) == "function" then
+		local ok, allowed = pcall(core.native_mob_job_dependency_link_allowed,
+			village.jobs, parent_id, id)
+		if not ok or allowed ~= true then
+			table.remove(village.jobs)
+			village.next_job = id
+			return nil, "native dependency graph rejected link"
+		end
+	end
 	parent.depends_on = parent.depends_on or {}
 	parent.depends_on[#parent.depends_on + 1] = id
 	if parent_resident then parent.resident=parent_resident end
@@ -271,20 +312,29 @@ function api.link_existing_job_prerequisite(village_id, parent_id, child_id)
 	end
 	local old_dependencies = api._copy(parent.depends_on)
 	local dependencies = parent.depends_on or {}
-	if #dependencies >= 16 then return false, "prerequisite limit reached" end
 	for _, id in ipairs(dependencies) do if id == child_id then return true end end
-	-- Walk from the child toward its parents. Reaching the new parent would
-	-- create a cycle and leave the whole chain unclaimable.
-	local pending, seen = {child_id}, {}
-	while #pending > 0 do
-		local id = table.remove(pending)
-		if id == parent_id then return false, "prerequisite cycle" end
-		if not seen[id] then
-			seen[id] = true
-			local job = jobs[id]
-			for _, next_id in ipairs(type(job and job.depends_on) == "table" and
-					job.depends_on or {}) do
-				pending[#pending + 1] = next_id
+	if type(core) == "table" and
+			type(core.native_mob_job_dependency_link_allowed) == "function" then
+		local ok, allowed = pcall(core.native_mob_job_dependency_link_allowed,
+			village.jobs, parent_id, child_id)
+		if not ok or allowed ~= true then
+			return false, "native dependency graph rejected link"
+		end
+	else
+		if #dependencies >= 16 then return false, "prerequisite limit reached" end
+		-- Walk from the child toward its parents. Reaching the new parent would
+		-- create a cycle and leave the whole chain unclaimable.
+		local pending, seen = {child_id}, {}
+		while #pending > 0 do
+			local id = table.remove(pending)
+			if id == parent_id then return false, "prerequisite cycle" end
+			if not seen[id] then
+				seen[id] = true
+				local job = jobs[id]
+				for _, next_id in ipairs(type(job and job.depends_on) == "table" and
+						job.depends_on or {}) do
+					pending[#pending + 1] = next_id
+				end
 			end
 		end
 	end
@@ -371,17 +421,21 @@ function api.inherited_job_priorities(village)
 	return result
 end
 
--- The normal three-attempt expiry is too destructive for a prerequisite:
--- deleting it would strand every parent forever. Keep the exact job and its
--- constraints, but delay the next attempt so other village work can proceed.
+-- Give a failed prerequisite two delayed retries so the owning planner can
+-- repair transient problems. A third failed cycle lets its caller retire the
+-- job and unlink it from parents instead of freezing the whole dependency tree.
 function api.defer_failed_prerequisite(village, job, seconds)
 	for _, parent in ipairs(village.jobs or {}) do
 		for _, child_id in ipairs(type(parent.depends_on) == "table" and
 				parent.depends_on or {}) do
 			if child_id == job.id then
+				local failures = math.min(3, (job.dependency_failure_count or 0) + 1)
+				if failures >= 3 then return false, "retire" end
 				local previous_count, previous_retry, previous_clock =
 					job.failure_count, job.dependency_retry_at, job.dependency_retry_clock
+				local previous_dependency_failures = job.dependency_failure_count
 				job.failure_count = 0
+				job.dependency_failure_count = failures
 				local delay = math.max(15, math.min(300, tonumber(seconds) or 120))
 				local now = world_time()
 				if now then
@@ -394,6 +448,7 @@ function api.defer_failed_prerequisite(village, job, seconds)
 				if api._save(village) then return true end
 				job.failure_count, job.dependency_retry_at, job.dependency_retry_clock =
 					previous_count, previous_retry, previous_clock
+				job.dependency_failure_count = previous_dependency_failures
 				return true, "could not save prerequisite retry"
 			end
 		end

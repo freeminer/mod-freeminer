@@ -2,13 +2,12 @@
 return function(core, deps)
 	local mob_storage = deps.mob_storage
 	local NATIVE_MOB_POSITION_LIMIT = deps.position_limit
-	local population_cap_stops_candidate = deps.population_cap_stops_candidate
 	local spawn_storage = deps.spawn_storage
 	local natural_spawning_enabled = deps.natural_spawning_enabled
 	local spawn_successes = deps.spawn_successes
 	local spawn_attempts = deps.spawn_attempts
 	local spawned_mob_count = deps.spawned_mob_count
-	local recent_spawn_rejections = deps.recent_spawn_rejections
+	local get_rejection_snapshot = deps.get_rejection_snapshot
 	local summarize_spawn_probe_budget = deps.summarize_probe_budget
 	local summarize_spawn_rejections = deps.summarize_rejections
 	local summarize_spawn_markers = deps.summarize_markers
@@ -83,164 +82,13 @@ core.register_chatcommand("mob_spawn",
 	{
 	}
 		local box = properties.collisionbox or {-0.5, -0.5, -0.5, 0.5, 0.5, 0.5}
-		local found_ground = false
-		local spawned = 0
-		local attempts = 0
-		local in_range = false
-		local population_failure
-		local insertion_failure
-		local permanent_population_block
-		local max_attempts = math.min(count * 8, 800)
 		local spacing = math.max(1, math.ceil(math.max(box[4] - box[1], box[6] - box[3]) + 0.25))
 		if count > 1 then
 			spacing = math.max(spacing, 4)
 		end
-		local function safe_water_volume(pos)
-			local lo, hi, volume = {}, {}, 1
-			for i, axis in ipairs({"x", "y", "z"}) do
-				local a, b = box[i], box[i + 3]
-				if type(a) ~= "number" or type(b) ~= "number" or a ~= a or b ~= b or a > b then
-					return false
-				end
-				lo[i] = math.floor(pos[axis] + a + 0.500001)
-				hi[i] = math.floor(pos[axis] + b + 0.499999)
-				if lo[i] > hi[i] then hi[i] = lo[i] end
-				volume = volume * (hi[i] - lo[i] + 1)
-				if lo[i] < -NATIVE_MOB_POSITION_LIMIT or
-						hi[i] > NATIVE_MOB_POSITION_LIMIT or volume > 128 then
-					return false
-				end
-			end
-			for x = lo[1], hi[1] do for y = lo[2], hi[2] do for z = lo[3], hi[3] do
-				local p = {x=x, y=y, z=z}
-				if not core.is_native_mob_spawn_block_active(p) then return false end
-				local node = core.get_node_or_nil(p)
-				local def = node and core.registered_nodes[node.name]
-				if not def or node.name == "ignore" or def.walkable or
-						(def.damage_per_second or 0) > 0 or
-						(def.liquidtype or "none") == "none" or
-						core.get_item_group(node.name, "water") <= 0 or
-						core.get_item_group(node.name, "lava") > 0 then
-					return false
-				end
-			end end end
-			return true
-		end
-		local function record_spawn_failure(reason)
-			if type(reason) ~= "string" then return end
-			if not reason:match("^population_limit:") then
-				insertion_failure = reason
-				return
-			end
-			population_failure = reason:sub(18)
-			permanent_population_block = population_cap_stops_candidate(reason)
-		end
-		local function try_column(x, z)
-			if permanent_population_block then return end
-			attempts = attempts + 1
-			if x < -NATIVE_MOB_POSITION_LIMIT or x > NATIVE_MOB_POSITION_LIMIT or
-					z < -NATIVE_MOB_POSITION_LIMIT or z > NATIVE_MOB_POSITION_LIMIT then
-				return
-			end
-			if definition.swims then
-				for _, offset in ipairs({0, -1, 1, -2, 2, -3, 3, -4}) do
-					local water_pos = {x = x, y = y + offset, z = z}
-					local valid_y = water_pos.y >= -NATIVE_MOB_POSITION_LIMIT and
-							water_pos.y <= NATIVE_MOB_POSITION_LIMIT
-					if valid_y then in_range = true end
-					local water = valid_y and core.get_node_or_nil(water_pos)
-					local water_def = water and core.registered_nodes[water.name]
-					if water_def and (water_def.damage_per_second or 0) <= 0 and
-							core.get_item_group(water.name, "water") > 0 and
-							core.get_item_group(water.name, "lava") <= 0 and
-							safe_water_volume(water_pos) then
-						found_ground = true
-						local object, failure = core.add_native_mob(water_pos, mob_name)
-						if object then
-							spawned = spawned + 1
-							return
-						else
-							record_spawn_failure(failure)
-							if permanent_population_block then return end
-						end
-					end
-				end
-				return
-			end
-			for _, offset in ipairs({-1, 0, -2, 1, -3, 2, -4, 3}) do
-				local ground_pos = {x = x, y = y + offset, z = z}
-				local valid_y = ground_pos.y >= -NATIVE_MOB_POSITION_LIMIT and
-						ground_pos.y < NATIVE_MOB_POSITION_LIMIT
-				if valid_y then in_range = true end
-				local ground = valid_y and core.get_node_or_nil(ground_pos)
-				local ground_def = ground and core.registered_nodes[ground.name]
-				local feet = valid_y and core.get_node_or_nil({x=x,y=ground_pos.y+1,z=z})
-				local feet_def = feet and core.registered_nodes[feet.name]
-				if ground_def and ground_def.walkable and (ground_def.damage_per_second or 0) <= 0 and
-						(ground_def.liquidtype or "none") == "none" and feet_def and
-						feet.name ~= "ignore" and
-						(feet_def.damage_per_second or 0) <= 0 and (feet_def.liquidtype or "none") == "none" then
-					local top
-					for _, node_box in ipairs(core.get_node_boxes("collision_box", ground_pos, ground)) do
-						if node_box[1] <= 0 and node_box[3] <= 0 and
-								node_box[4] >= 0 and node_box[6] >= 0 then
-							top = math.max(top or -math.huge, node_box[5])
-						end
-					end
-					if top then
-						found_ground = true
-						local spawn_pos = {x = x, y = ground_pos.y + top - box[2], z = z}
-						local ceiling = math.floor(spawn_pos.y + box[5] + 0.499999)
-						local clear = ceiling <= NATIVE_MOB_POSITION_LIMIT and
-							ceiling - ground_pos.y <= 16
-						for node_y = ground_pos.y + 1, clear and ceiling or ground_pos.y do
-							local node = core.get_node_or_nil({x=x,y=node_y,z=z})
-							local def = node and core.registered_nodes[node.name]
-							if not def or node.name == "ignore" or
-									(def.damage_per_second or 0) > 0 or (def.liquidtype or "none") ~= "none" then
-								clear = false; break
-							end
-							if def.walkable then
-								for _, part in ipairs(core.get_node_boxes("collision_box", {x=x,y=node_y,z=z}, node)) do
-									if box[1] < part[4] and box[4] > part[1] and
-											box[3] < part[6] and box[6] > part[3] and
-											spawn_pos.y + box[2] < node_y + part[5] and
-											spawn_pos.y + box[5] > node_y + part[2] then
-										clear = false; break
-									end
-								end
-								if not clear then break end
-							end
-						end
-						if clear then
-							local object, failure = core.add_native_mob(spawn_pos, mob_name)
-							if object then
-								spawned = spawned + 1
-								return
-							else
-								record_spawn_failure(failure)
-								if permanent_population_block then return end
-							end
-						end
-					end
-				end
-			end
-		end
-		local max_radius = math.ceil(math.sqrt(max_attempts))
-		for radius = 0, max_radius do
-			for x = -radius, radius do
-				for z = -radius, radius do
-					if math.max(math.abs(x), math.abs(z)) == radius then
-						try_column(center_x + x * spacing, center_z + z * spacing)
-						if spawned == count or attempts >= max_attempts or permanent_population_block then
-							break
-						end
-					end
-				end
-				if spawned == count or attempts >= max_attempts or permanent_population_block then break end
-			end
-			if spawned == count or attempts >= max_attempts or permanent_population_block then break end
-		end
+		local spawned, attempts, in_range, found_ground, population_failure,
+			insertion_failure = core.native_mob_command_spawn(center_x, center_z, y,
+				count, spacing, mob_name, definition.swims == true, box)
 		if spawned == count then
 			return true, "Spawned " .. spawned .. " native mob(s) '" .. mob_name .. "'"
 		elseif spawned > 0 then
@@ -315,14 +163,12 @@ description = "Inspect nearby native mobs, optionally filtered by species and ra
 		end
 		local mobs = {}
 		local mob_count = 0
-		local matched_count = 0
-		for _, object in ipairs(core.get_objects_inside_radius(player:get_pos(), radius)) do
-			local info = core.get_native_mob_info(object)
-			if info and (not species_filter or info.name == species_filter) then
-				matched_count = matched_count + 1
+		local native_infos, matched_count = core.get_native_mob_infos_near(
+			player:get_pos(), radius, species_filter)
+		for _, info in ipairs(native_infos) do
 				if mob_count < 8 then
 				mob_count = mob_count + 1
-				local guid = object:get_guid() or "unavailable"
+				local guid = info.guid ~= "" and info.guid or "unavailable"
 				local population_state = info.wild and string.format(
 					"wild age=%ds despawn=%ds", info.wild_age,
 					info.wild_despawn_timer) or "resident"
@@ -334,13 +180,15 @@ description = "Inspect nearby native mobs, optionally filtered by species and ra
 					(info.gestation_remaining > 0 and string.format(
 						"waiting %.1fs", info.gestation_remaining) or "none")
 				mobs[#mobs + 1] = string.format(
-					"%s guid=%s hp=%d/%d hunger=%.1f water=%.1f level=%d size=%.2f growth=%.0f/%.0fs adult=%s tier=%d %s %s births=%d goal=%s target=%s failure=%s heat=%.1f speed=%.2f/%.2f brain=%s model=%d inherited=%s",
+					"%s guid=%s hp=%d/%d hunger=%.1f water=%.1f level=%d size=%.2f growth=%.0f/%.0fs adult=%s tier=%d %s %s births=%d goal=%s target=%s failure=%s heat=%.1f speed=%.2f/%.2f brain=%s tree=%s schema=%s follow=%s loaded=%s model=%d inherited=%s",
 					info.name, guid, info.hp, info.hp_max, info.hunger, info.water_need, info.level,
 					info.growth_scale, info.growth_age, info.growth_duration,
 					info.adult and "yes" or "no", info.distance_tier, population_state, lineage,
 					info.birth_count, info.goal, info.target, info.last_failure, info.heat,
 					info.walk_speed, info.run_speed,
-					info.brain_mode, info.brain_model_id,
+					info.brain_mode, info.brain_tree_profile, info.brain_schema,
+					info.brain_follow_enabled and "yes" or "no",
+					info.brain_model_loaded and "yes" or "no", info.brain_model_id,
 					info.brain_inherited and "yes" or "no")
 				if info.legacy_source_guid then
 					mobs[#mobs + 1] = "  legacy_source_guid=" .. info.legacy_source_guid
@@ -397,9 +245,9 @@ description = "Inspect nearby native mobs, optionally filtered by species and ra
 					end
 				end
 				end
-			end
 		end
 		if #mobs == 0 then
+			local _, recent_spawn_rejections = get_rejection_snapshot()
 			return true, "No matching native mobs within " .. radius .. " nodes" ..
 				(species_filter and " for " .. species_filter or "") .. "; spawn cycle " ..
 				spawn_successes() .. "/" .. spawn_attempts() .. " groups successful; mobs=" ..
@@ -408,6 +256,7 @@ description = "Inspect nearby native mobs, optionally filtered by species and ra
 				" recent=" ..
 				table.concat(recent_spawn_rejections, ", ")
 		end
+		local _, recent_spawn_rejections = get_rejection_snapshot()
 		return true, table.concat(mobs, "\n") ..
 			(matched_count > mob_count and string.format("\n... %d more matched mobs omitted", matched_count - mob_count) or "") ..
 			"\nspawn cycle " ..

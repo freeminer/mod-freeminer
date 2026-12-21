@@ -13,6 +13,11 @@ adapters.
   Pickup and delivery routes use reachable adjacent stock positions, including
   migrated older center-target jobs. Full storage preserves the carried delivery.
   Each harvest drop gets a pickup job tied to its GUID, item count and metadata.
+  Ownerless harvested records may be collected by an eligible empty-cargo
+  resident even with eight inventory entries: pickup uses the exact carried-item
+  transfer, then normal stowing or carried delivery. Claim eligibility is not
+  based on the raw inventory array length. Exact source and transfer ownership
+  remain authoritative.
 - Automatic villages can admit up to two additional irrigated fields after
   three reliable minute checks below one day of meals, followed by an
   1800-game-second expansion cooldown. Each survey is bounded to 16 offsets
@@ -240,10 +245,58 @@ resident is active, the meal routine consumes one unlocked stockpile item from
 the villager's native diet at 70 hunger or lower and feeds it through the native
 mob food API. The diet includes bread, apples, berries, mushrooms, generic
 prepared food, and cooked meat. The food reserve counts unlocked stockpile items
-carrying those prepared-food groups as one meal per item; wheat and flour remain
+carrying those prepared food groups as one meal per item; wheat and flour remain
 production ingredients, not meals. Residents outside the active area pause meals
 until they become active again.
 
+`native_village_survival_decision` adds native per-worker arbitration between
+hunger and immediate contact or thermal danger. Hunger can suspend ordinary work
+for an unowned carried or inventory meal, the existing stockpile meal journal, or
+bounded native foraging. A separate exact-stack journal and native one-shot food
+receipt recover carried meals without consuming them twice; job-owned carried
+items are not eaten. Meal actions remain active until 80 hunger to avoid repeated
+interruption, with restocked meals preferred over foraging. Native foraging that
+makes no hunger progress for ten seconds pauses for 60 seconds so ordinary food
+jobs can resume. Villagers take 0.05 health per second from air temperature below
+-20 or above 55 degrees; the arbiter selects a reachable bed whose sampled
+destination temperature is safe, then tries bounded nearby relocation. Native autonomous temperature movement remains disabled so it cannot bypass
+lease and cargo preservation. Alarms, transfers, pauses and gallery retreats keep
+their existing priority, and the old worker behavior remains the fallback when
+the native binding is unavailable.
+
+`native_village_select_role` chooses a migrant's initial preference from bounded
+queued role demand and active defense needs. It applies urgency, staffing and
+stable-order tie breaks, then retains the farmer/lumberjack/guard population
+quotas and gatherer fallback when no current demand exists. Older engines retain
+the previous quota-only selection.
+
+Registered starter and expansion houses can now select among four quarter-turns
+at their existing surveyed origins. `native_village_compile_layout` provides
+bounded local bounds, floor and entrance geometry for at most 64 steps, 24
+origins and four rotations. Candidate grading is ordered by edit count, grade
+displacement and stable rotation order; all alternatives remain available to
+commit-side site and route checks. The selected house rotation is persisted in
+grading intents, pending road plots and the final project. House entrances use
+that rotation independently of the road's own project rotation. Older engines
+keep rotation zero. Mirroring, arbitrary shrinking, multi-structure fallback, active-plan
+layout redesign, rotated clearance, and live rotated-house execution remain open.
+
+Registered stair and level houses form a bounded adaptive family. The native
+variant compiler keeps both identifiers and their rotated geometry within 96
+candidates per search. Lua resolves each variant's materials independently,
+selects using its actual footprint and site checks, and uses the selected
+variant's resolved bill for grading. Starter choices are deduplicated level
+first; saved grading, road, sector and project records retain the exact selected
+variant. Room-extension recovery uses the saved family/base rather than parsing
+hashed IDs.
+
+Concrete houses and roads use a 96-bit SHA-256-derived identity of their
+canonical frozen definition, with family prefixes bounded so every ID respects
+the 64-byte durable identifier limit. Map insertion order is normalized, while
+step order and materials remain exact. Identical palettes reuse an ID; different palettes
+cannot collide with a saved project merely because a restarted process resets
+its local counter. Existing numbered template IDs and older-engine fallback
+remain compatible. This is frozen-plan identity, not active-plan re-planning.
 Preparing natural soil inside an approved irrigated field is supported. The
 stockpile startup can build a small cistern and designate nearby soil.
 Build and replant jobs can acquire a water-cleanup prerequisite when a nearby
@@ -338,6 +391,19 @@ resident unloads through the saved resident record; live restart recovery still
 needs validation. Where support and authorization checks pass, the planner
 also queues one stock-funded ceiling or floor torch through the ordinary
 journaled build path and resumes mining only after rechecking light.
+
+`native_village_plan_mine_shift` adds per-resident tool-wear and cargo budgeting
+for straight galleries. It examines up to eight actual cuts using real item
+stacks, tool dig parameters, unlocked entrance tools and partial-stack space.
+At least one cut must be affordable; results are advisory budgets, not exclusive
+supply reservations. An approved gather remains assigned to the evaluated
+resident through the ordinary owner/recovery fields. Durability shortages use
+normal mining-supply planning, full inventory queues an inventory delivery, and
+an underground shortage persists a supply-return transition even when another
+resident can continue mining. Stock or supply mutations, node callbacks and
+per-cut safety remain in the ordinary Lua handlers. Full multi-cut reservations
+and automatically generated support/fuel bills are not yet implemented.
+
 Natural terrain, worker access and irrigation can still prevent a usable field.
 The engine fixture has verified wheat growth, harvesting, processing and
 cooking, with no orphaned harvest drops; its travel and crop timers are
@@ -596,16 +662,33 @@ lua mods/freeminer/freeminer_villagers/tests/test_queue.lua
 lua mods/freeminer/freeminer_villagers/tests/test_default_gather.lua
 lua mods/freeminer/freeminer_villagers/tests/test_village_work.lua
 lua mods/freeminer/freeminer_villagers/tests/test_job_dependencies.lua
+lua mods/freeminer/freeminer_villagers/tests/test_mining_supplies.lua
+lua mods/freeminer/freeminer_villagers/tests/test_route_failure.lua
+lua mods/freeminer/freeminer_villagers/tests/test_worker_stuck_clearance_timeout.lua
+lua mods/freeminer/freeminer_villagers/tests/test_stuck_path_floor.lua
 lua mods/freeminer/freeminer_villagers/tests/test_bootstrap_paths.lua
 lua mods/freeminer/freeminer_villagers/tests/test_field_expansion.lua
 lua mods/freeminer/freeminer_villagers/tests/test_guard_patrol.lua
 lua mods/freeminer/freeminer_villagers/tests/test_lighting.lua
 lua mods/freeminer/freeminer_villagers/tests/test_grade_safety.lua
 lua mods/freeminer/freeminer_villagers/tests/test_flexible_build.lua
+lua mods/freeminer/freeminer_villagers/tests/test_flexible_identity.lua
 lua mods/freeminer/freeminer_villagers/tests/test_flexible_sites.lua
+lua mods/freeminer/freeminer_villagers/tests/test_adaptive_layout.lua
 lua mods/freeminer/freeminer_villagers/tests/test_goal_house_target.lua
+lua mods/freeminer/freeminer_villagers/tests/test_room_recovery.lua
 lua mods/freeminer/freeminer_villagers/tests/test_sector_goals.lua
 lua mods/freeminer/freeminer_villagers/tests/test_auto_village.lua
+lua mods/freeminer/freeminer_villagers/tests/test_resident_roles.lua
+lua mods/freeminer/freeminer_villagers/tests/test_survival_meals.lua
+lua mods/freeminer/freeminer_villagers/tests/test_survival_worker.lua
+lua mods/freeminer/freeminer_villagers/tests/test_gallery_mining_path_batch.lua
+lua mods/freeminer/freeminer_villagers/tests/test_gallery_shift.lua
+lua mods/freeminer/freeminer_villagers/tests/test_quarry_route_recovery_worker.lua
+lua mods/freeminer/freeminer_villagers/tests/test_worker_completion.lua
+lua mods/freeminer/freeminer_villagers/tests/test_gather_drop_repath.lua
+lua mods/freeminer/freeminer_villagers/tests/test_stuck_path_floor.lua
+lua mods/freeminer/freeminer_villagers/tests/test_harvested_drop_cargo.lua
 ```
 
 They cover construction and protection failures, harvest/replanting, timber

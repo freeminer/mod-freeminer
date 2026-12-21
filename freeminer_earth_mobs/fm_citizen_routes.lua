@@ -219,93 +219,13 @@ local function route_component_for(home, route_id)
 	return routes, street_anchors
 end
 
-local opening_day_numbers = {Mo=0, Tu=1, We=2, Th=3, Fr=4, Sa=5, Su=6}
-
 local function venue_is_open(anchor, day, timeofday)
-	local schedule = anchor.opening_hours
+	local schedule = type(anchor) == "table" and anchor.opening_hours
 	if type(schedule) ~= "string" or schedule == "" then return true end
 	local weekday_origin = bounded_integer_setting(
 		"fm_earth_mob_weekday_origin", 0, 0, 6)
-	local weekday = ((day + weekday_origin) % 7)
-	local decision, parsed_any = nil, false
-	for rule in schedule:gmatch("[^;]+") do
-		rule = rule:match("^%s*(.-)%s*$")
-		if rule == "24/7" then
-			decision, parsed_any = true, true
-		else
-			local tokens, hours, status = {}, nil, nil
-			for token in rule:gmatch("%S+") do
-				if token:find("%d") then
-					hours = token
-				elseif token == "off" or token == "closed" or token == "open" then
-					status = token
-				else
-					tokens[#tokens + 1] = token
-				end
-			end
-			local day_spec = table.concat(tokens, " ")
-			local days, valid_days = {}, true
-			if day_spec == "" then
-				for d = 0, 6 do days[d] = true end
-			else
-				for item in day_spec:gmatch("[^, ]+") do
-					local first, last = item:match("^(%a%a)%-(%a%a)$")
-					first = first or item:match("^(%a%a)$")
-					last = last or first
-					local from, to = opening_day_numbers[first], opening_day_numbers[last]
-					if from == nil or to == nil then
-						valid_days = false
-						break
-					end
-					local current = from
-					while true do
-						days[current] = true
-						if current == to then break end
-						current = (current + 1) % 7
-					end
-				end
-			end
-			local valid_hours, is_open = true, false
-			if hours then
-				for range in hours:gmatch("[^,]+") do
-					local sh, sm, eh, em = range:match("^(%d%d?):(%d%d)%-(%d%d?):(%d%d)$")
-					sh, sm, eh, em = tonumber(sh), tonumber(sm), tonumber(eh), tonumber(em)
-					if not sh or sh > 24 or eh > 24 or sm > 59 or em > 59 or
-							(sh == 24 and sm ~= 0) or (eh == 24 and em ~= 0) then
-						valid_hours = false
-						break
-					end
-					local minute = timeofday * 1440
-					local start_minute, end_minute = sh * 60 + sm, eh * 60 + em
-					if end_minute > start_minute then
-						if days[weekday] and minute >= start_minute and minute < end_minute then
-							is_open = true
-						end
-					elseif end_minute < start_minute then
-						local previous_day = (weekday + 6) % 7
-						if (days[weekday] and minute >= start_minute) or
-								(days[previous_day] and minute < end_minute) then
-							is_open = true
-						end
-					end
-				end
-			end
-		local recognized_status = status == "off" or status == "closed" or status == "open"
-		if valid_days and (recognized_status or (hours and valid_hours)) then
-			parsed_any = true
-				if status == "off" or status == "closed" then
-					if days[weekday] then decision = false end
-				elseif status == "open" then
-					if days[weekday] then decision = true end
-				elseif hours and is_open then
-					decision = true
-				end
-		end
-		end
-	end
-	-- Unsupported OSM syntax does not make an otherwise mapped venue unusable.
-	if not parsed_any then return true end
-	return decision == true
+	return core.native_village_brain_venue_open(
+		schedule, day, timeofday, weekday_origin)
 end
 
 local function market_seller_at(self)

@@ -7,9 +7,26 @@ local MAX_RESOURCE_AREAS = 32
 local MAX_COORD = 300000
 local MAX_FIELD_EXPANSION_CURSOR = 447
 local api = {}
-local retry_after = {}
+assert(type(core.native_village_retry_context) == "function" and
+		type(core.native_village_retry_get) == "function" and
+		type(core.native_village_retry_set) == "function" and
+		type(core.native_village_retry_clear_prefix) == "function" and
+		type(core.native_village_retry_states) == "function" and
+		type(core.native_village_retry_key) == "function",
+	"native villager retry APIs are unavailable")
+local retry_context = core.native_village_retry_context()
+assert(type(retry_context) == "userdata", "native villager retry context creation failed")
+local function retry_get(key, now)
+	return core.native_village_retry_get(retry_context, key, now)
+end
+local function retry_set(key, deadline)
+	return core.native_village_retry_set(retry_context, key, deadline) == true
+end
+local function retry_clear_prefix(prefix)
+	return core.native_village_retry_clear_prefix(retry_context, prefix)
+end
 local cached_ground_route_costs
-local route_owner_id, cancel_route_queries_for_owner
+local cancel_route_queries_for_owner
 local job_preempt_priority_delta = tonumber(
 		core.settings:get("fm_village_job_preempt_priority_delta")) or 20
 if job_preempt_priority_delta ~= job_preempt_priority_delta then
@@ -203,17 +220,12 @@ function api.enqueue(id, kind, target, priority, role)
 		return nil, "village storage unavailable"
 	end
 	local retry_prefix = id .. ":" .. job.id .. ":"
-	for key in pairs(retry_after) do
-		if key:sub(1, #retry_prefix) == retry_prefix then retry_after[key] = nil end
-	end
+	retry_clear_prefix(retry_prefix)
 	return job.id
 end
 
 local function cargo_available_for_job(job, resident, resident_id, village)
 	local carried = resident.carried or ""
-	if job.kind == "gather" and job.harvest_phase == "harvested" and
-			not job.cargo_collected and carried == "" and not resident.transfer and
-			#(resident.inventory or {}) >= api.resident_inventory_size then return false end
 	if resident.transfer and (job.resident ~= resident_id or
 			(resident.transfer.job_id and resident.transfer.job_id ~= job.id)) then
 		return false
@@ -306,6 +318,11 @@ local function cargo_available_for_job(job, resident, resident_id, village)
 	end
 	local available = job.kind ~= "gather" or job.resident == resident_id or
 			(not resident.transfer and carried == "")
+	if job.kind == "deliver" and job.inventory_delivery then
+		available = job.resident == resident_id and not resident.transfer and
+			(carried ~= "" or api.resident_inventory_pending_delivery_count and
+				api.resident_inventory_pending_delivery_count(village,resident) > 0)
+	end
 	if job.kind == "build" and job.build_item then
 		available = not resident.transfer and resident.carried == job.build_item
 	end
@@ -399,9 +416,8 @@ dofile(core.get_modpath("freeminer_villagers") ..
 	cached_ground_route_costs = function(origin, targets, object)
 		return cached_ground_route_costs(origin, targets, object)
 	end,
-	route_owner_id = function(object) return route_owner_id(object) end,
-	cancel_route_queries_for_owner = function(owner)
-		return cancel_route_queries_for_owner(owner)
+	cancel_route_queries_for_owner = function(object)
+		return cancel_route_queries_for_owner(object)
 	end,
 })
 
@@ -552,6 +568,8 @@ if type(core.native_mob_worker_scheduler_context) == "function" then
 	local ok, context = pcall(core.native_mob_worker_scheduler_context)
 	if ok and type(context) == "userdata" then worker_scheduler = context end
 end
+local native_worker_scheduler = worker_scheduler and
+	type(core.native_mob_worker_scheduler_step) == "function"
 local villager_entity = dofile(core.get_modpath("freeminer_villagers") ..
 	"/fm_villager_entity.lua")({
 	api = api,
@@ -567,42 +585,43 @@ local villager_entity = dofile(core.get_modpath("freeminer_villagers") ..
 local active_workers = villager_entity.active_workers
 
 local job_handlers = {}
-local route_owner_ids = setmetatable({}, {__mode = "k"})
-local next_route_owner_id = 0
-local route_query_contexts = {}
-local function clear_route_context(state)
-	if state and state.context and
-			type(core.native_mob_route_cache_clear) == "function" then
-		pcall(core.native_mob_route_cache_clear, state.context)
-	end
+local route_cache_context
+if type(core.native_mob_route_cache_context) == "function" then
+	local ok, context = pcall(core.native_mob_route_cache_context, 128)
+	if ok and type(context) == "userdata" then route_cache_context = context end
 end
-route_owner_id = function(object)
-	if type(object) ~= "userdata" and type(object) ~= "table" then return nil end
-	local id = route_owner_ids[object]
-	if id then return id end
-	next_route_owner_id = next_route_owner_id + 1
-	id = next_route_owner_id
-	route_owner_ids[object] = id
-	return id
-end
-cancel_route_queries_for_owner = function(owner, keep_key)
-	if not owner then return end
-	local state = route_query_contexts[owner]
-	if state and state.signature ~= keep_key then
-		clear_route_context(state)
-		route_query_contexts[owner] = nil
+cancel_route_queries_for_owner = function(object)
+	if not object or not route_cache_context or
+			type(core.native_mob_route_cache_clear) ~= "function" then
+		return false
 	end
+	local ok, cleared = pcall(core.native_mob_route_cache_clear,
+		route_cache_context, object)
+	return ok and cleared == true
 end
 function api.cancel_route_queries_for_object(object)
-	local owner = route_owner_ids[object]
-	if not owner then return false end
-	cancel_route_queries_for_owner(owner)
-	route_owner_ids[object] = nil
-	return true
+	return cancel_route_queries_for_owner(object)
 end
 
 cached_ground_route_costs = function(origin, targets, object)
 	local function synchronous_costs()
+		if type(core.native_mob_ground_path_costs_sync) == "function" and
+				#targets > 0 and #targets <= 16 then
+			local ok, costs = pcall(core.native_mob_ground_path_costs_sync,
+				origin, targets, 1, 2)
+			if ok and type(costs) == "table" and #costs == #targets then
+				local valid = true
+				for index = 1, #targets do
+					local cost = costs[index]
+					if type(cost) ~= "number" or cost ~= cost or cost % 1 ~= 0 or
+							cost < -1 or cost > 4096 then
+						valid = false
+						break
+					end
+				end
+				if valid then return costs end
+			end
+		end
 		if type(core.native_mob_has_ground_path) ~= "function" then return nil end
 		local costs = {}
 		for index, target in ipairs(targets) do
@@ -624,46 +643,19 @@ cached_ground_route_costs = function(origin, targets, object)
 	end
 	if type(core.native_mob_route_cache_context) ~= "function" or
 			type(core.native_mob_route_cache_query) ~= "function" or
-			type(core.native_mob_route_cache_clear) ~= "function" then
+			type(core.native_mob_route_cache_clear) ~= "function" or
+			not route_cache_context then
 		return synchronous_costs()
 	end
 	if #targets == 0 or #targets > 16 then return synchronous_costs() end
-	local key_parts = {math.floor(origin.x + 0.5), math.floor(origin.y + 0.5),
-		math.floor(origin.z + 0.5)}
-	for _, target in ipairs(targets) do
-		key_parts[#key_parts + 1] = math.floor(target.x + 0.5)
-		key_parts[#key_parts + 1] = math.floor(target.y + 0.5)
-		key_parts[#key_parts + 1] = math.floor(target.z + 0.5)
-	end
-	local owner = route_owner_id(object)
-	local key = table.concat(key_parts, ":")
-	if not owner then return synchronous_costs() end
-	cancel_route_queries_for_owner(owner, key)
-	local now = core.get_us_time() / 1000000
-	local cached = route_query_contexts[owner]
-	if cached and cached.signature ~= key then
-		clear_route_context(cached)
-		cached = nil
-		route_query_contexts[owner] = nil
-	end
-	if not cached then
-		local ok, context = pcall(core.native_mob_route_cache_context, 1)
-		if not ok or type(context) ~= "userdata" then
-			return route_costs_or_unknown()
-		end
-		cached = {context=context, signature=key, started=now}
-		route_query_contexts[owner] = cached
-	end
-	local ok, costs = pcall(core.native_mob_route_cache_query,
-		cached.context, origin, targets, false)
+	if not object then return synchronous_costs() end
+	local ok, costs, status = pcall(core.native_mob_route_cache_query,
+		route_cache_context, object, origin, targets, false)
 	if ok and type(costs) == "table" and #costs == #targets then
-		clear_route_context(cached)
-		route_query_contexts[owner] = nil
 		return costs
 	end
-	if ok and costs == nil and now - cached.started < 1 then return nil end
-	clear_route_context(cached)
-	route_query_contexts[owner] = nil
+	if ok and costs == nil and status == "pending" then return nil end
+	cancel_route_queries_for_owner(object)
 	-- A stalled or malformed worker result must not leave a resident idle.
 	return route_costs_or_unknown()
 end
@@ -687,18 +679,35 @@ end
 api.register_job_handler("visit", function() return "done" end)
 
 local function retry_key(village_id, job, resident_id)
-	local key_id = village_id .. ":" .. job.id .. ":" .. tostring(job.kind)
-	local work_pos, target = job.work_pos, job.target
-	if work_pos then key_id = key_id .. ":work:" .. work_pos.x .. ":" ..
-		work_pos.y .. ":" .. work_pos.z end
-	if target then key_id = key_id .. ":target:" .. target.x .. ":" ..
-		target.y .. ":" .. target.z end
-	if resident_id then key_id = key_id .. ":" .. resident_id end
-	return key_id
+	local native_key = core.native_village_retry_key(village_id, job, resident_id)
+	assert(type(native_key) == "string", "native villager retry key generation failed")
+	return native_key
 end
 local function gather_site_key(village_id, pos)
 	return village_id .. ":" .. pos.x .. ":" .. pos.y .. ":" .. pos.z
 end
+
+local function find_job_index(jobs, job_id)
+	if core.native_mob_job_index then
+		local index = core.native_mob_job_index(jobs, job_id)
+		if type(index) == "number" and index % 1 == 0 and index >= 1 and
+				index <= #jobs and type(jobs[index]) == "table" and
+				jobs[index].id == job_id then
+			return index
+		end
+	end
+	for index, job in ipairs(jobs) do
+		if job.id == job_id then return index end
+	end
+	return nil
+end
+
+dofile(core.get_modpath("freeminer_villagers") .. "/fm_route_failure.lua")(api, {
+	load = load,
+	expire = expire,
+	find_job_index = find_job_index,
+	save = save,
+})
 
 function api.is_gather_site_avoided(village_id, pos)
 	local key_id = gather_site_key(village_id, pos)
@@ -715,21 +724,73 @@ end
 function api.record_planned_gather_failure(village_id, job_id)
 	local village = load(village_id)
 	if not village or expire(village_id)[job_id] then return false end
-	for index, job in ipairs(village.jobs) do
+	local index = find_job_index(village.jobs, job_id)
+	if index then
+		local job = village.jobs[index]
 		local eligible
 		if core.native_mob_gather_recovery_eligible then
 			eligible = core.native_mob_gather_recovery_eligible(job)
 		else
 			eligible = job.kind == "gather" and (job.planned or
-				job.managed_adapter == "quarry_descent" or job.area_id == "idle_gather") and
+				job.managed_adapter == "quarry_descent" or job.area_id == "idle_gather" or
+				job.area_id == "auto_forage") and
 				not job.harvest_phase and not job.resident
+		end
+		-- A resident field can represent durable assignment after travel has
+		-- released its lease. Count failed routes for assigned planned work too;
+		-- expire() above already proved this job has no live lease.
+		local recovery_adapter = job.managed_adapter == "stuck_path_cut" or
+			job.managed_adapter == "path_repair_cut"
+		if job.kind == "gather" and (job.planned or recovery_adapter) and
+				not job.harvest_phase then
+			eligible = true
+		end
+		-- Any durably assigned, untouched gather job can otherwise remain pinned
+		-- to a resident after repeated blocked routes, even when it came from a
+		-- non-planner caller. Let the planner choose a reachable replacement.
+		local assigned_resident = job.resident and village.residents[job.resident]
+		if job.kind == "gather" and job.resident and not job.harvest_phase and
+				(not assigned_resident or (not assigned_resident.transfer and
+					(assigned_resident.carried or "") == "")) then
+			eligible = true
+		end
+		if job.area_id == "auto_forage" then
+			eligible = job.kind == "gather" and not job.harvest_phase
 		end
 		if job.id == job_id and eligible then
 			local key_id = village_id .. ":" .. job_id
-			local failures = math.min(3, (failed_planned_gathers[key_id] or 0) + 1)
-			if failures < 3 then failed_planned_gathers[key_id] = failures; return false end
-			if api.defer_failed_prerequisite and
-					api.defer_failed_prerequisite(village, job, 120) then return false end
+			local previous_route_failures = job.route_failure_count
+			local previous_memory_failures = failed_planned_gathers[key_id]
+			local failures = math.min(3, math.max(job.route_failure_count or 0,
+				failed_planned_gathers[key_id] or 0) + 1)
+			job.route_failure_count = failures
+			failed_planned_gathers[key_id] = failures
+			if not save(village) then
+				job.route_failure_count = previous_route_failures
+				failed_planned_gathers[key_id] = previous_memory_failures
+				return false
+			end
+			if job.area_id == "auto_forage" then
+				api.note_auto_forage_failure(village_id, job_id, failures)
+				-- Let the forage planner retire this generated site and search a
+				-- different patch after three blocked route attempts.
+				if failures < 3 then return false end
+				return false
+			end
+			if failures < 3 then return false end
+			if api.defer_failed_prerequisite then
+				local deferred, reason = api.defer_failed_prerequisite(village, job, 120)
+				if deferred then return false end
+				if reason == "retire" and api.retire_job_prerequisite and
+						api.retire_job_prerequisite(village_id, job.id, job.kind) then
+					failed_planned_gathers[key_id] = nil
+					if job.work_pos then
+						avoided_gather_sites[gather_site_key(village_id, job.work_pos)] =
+								core.get_us_time() / 1000000 + 300
+					end
+					return true
+				end
+			end
 			table.remove(village.jobs, index)
 			if not save(village) then
 				table.insert(village.jobs, index, job)
@@ -758,8 +819,9 @@ end
 
 function api.record_planned_plant_failure(village_id, job_id)
 	local village = load(village_id)
-	if not village or expire(village_id)[job_id] then return false end
-	for index, job in ipairs(village.jobs) do
+	local index = find_job_index(village.jobs, job_id)
+	if index then
+		local job = village.jobs[index]
 		local resident = job.resident and village.residents[job.resident]
 		if job.id == job_id and job.planned and
 				((job.kind == "plant_wheat" or job.kind == "plant_crop") and
@@ -769,8 +831,19 @@ function api.record_planned_plant_failure(village_id, job_id)
 			local key = village_id .. ":" .. job_id
 			local failures = math.min(3, (failed_planned_plantings[key] or 0) + 1)
 			if failures < 3 then failed_planned_plantings[key] = failures; return false end
-			if api.defer_failed_prerequisite and
-					api.defer_failed_prerequisite(village, job, 120) then return false end
+			if api.defer_failed_prerequisite then
+				local deferred, reason = api.defer_failed_prerequisite(village, job, 120)
+				if deferred then return false end
+				if reason == "retire" and api.retire_job_prerequisite and
+						api.retire_job_prerequisite(village_id, job.id, job.kind) then
+					failed_planned_plantings[key] = nil
+					if job.work_pos then
+						avoided_plant_sites[gather_site_key(village_id, job.work_pos)] =
+								core.get_us_time() / 1000000 + 300
+					end
+					return true
+				end
+			end
 			table.remove(village.jobs, index)
 			if not save(village) then
 				table.insert(village.jobs, index, job)
@@ -801,15 +874,26 @@ end
 function api.record_planned_till_failure(village_id, job_id)
 	local village = load(village_id)
 	if not village or expire(village_id)[job_id] then return false end
-	for index, job in ipairs(village.jobs) do
+	local index = find_job_index(village.jobs, job_id)
+	if index then
+		local job = village.jobs[index]
 		if job.id == job_id and job.kind == "prepare_soil" and job.planned and
 				not job.till_phase and (not api.job_dependencies_satisfied or
 						api.job_dependencies_satisfied(job)) then
 			local key = village_id .. ":" .. job_id
 			local failures = math.min(3, (failed_planned_tillings[key] or 0) + 1)
 			if failures < 3 then failed_planned_tillings[key] = failures; return false end
-			if api.defer_failed_prerequisite and
-					api.defer_failed_prerequisite(village, job, 120) then return false end
+			if api.defer_failed_prerequisite then
+				local deferred, reason = api.defer_failed_prerequisite(village, job, 120)
+				if deferred then return false end
+				if reason == "retire" and api.retire_job_prerequisite and
+						api.retire_job_prerequisite(village_id, job.id, job.kind) then
+					failed_planned_tillings[key] = nil
+					avoided_till_sites[gather_site_key(village_id, job.work_pos)] =
+							core.get_us_time() / 1000000 + 300
+					return true
+				end
+			end
 			table.remove(village.jobs, index)
 			if not save(village) then
 				table.insert(village.jobs, index, job)
@@ -838,15 +922,15 @@ local function postpone(travel, resident_scoped)
 		-- from attempting the same work. Keep bootstrap flora's longer delay.
 		local bootstrap_flora = travel.job.managed_adapter == "bootstrap_flora" or
 			travel.job.managed_adapter == "field_flora"
-		retry_after[retry_key(travel.village, travel.job, travel.resident)] =
+		retry_set(retry_key(travel.village, travel.job, travel.resident),
 				core.get_us_time() / 1000000 +
-				(bootstrap_flora and 30 or 15)
+				(bootstrap_flora and 30 or 15))
 		-- Still report the failure so retry accounting can retire deadlocked work.
 		if bootstrap_flora then return true end
 	end
 	if not resident_scoped then
-		retry_after[retry_key(travel.village, travel.job)] =
-				core.get_us_time() / 1000000 + 15
+		retry_set(retry_key(travel.village, travel.job),
+				core.get_us_time() / 1000000 + 15)
 	end
 	return true
 end
@@ -879,6 +963,53 @@ local function queue_path_hole_repair(worker, recovery_reason)
 	end
 end
 
+local village_brains = {}
+local village_brain_job_models = {}
+local village_brain_roles = {"villager", "farmer", "lumberjack", "guard", "builder", "miner", "gatherer"}
+if type(core.native_village_brain_configured_context) == "function" then
+	for _, role in ipairs(village_brain_roles) do
+		local ok, context, has_job_model =
+			pcall(core.native_village_brain_configured_context, role)
+		if ok and type(context) == "userdata" then
+			village_brains[role] = context
+			village_brain_job_models[role] = has_job_model == true
+		elseif role == "villager" then
+			core.log("warning", "[freeminer_villagers] NPC brain unavailable; using rules")
+		end
+	end
+elseif type(core.native_village_brain_context) == "function" then
+	local village_brain_mode = core.settings:get("fm_village_brain_mode") or "rules"
+	local model = core.settings:get("fm_village_brain_model") or ""
+	local job_model = core.settings:get("fm_village_brain_job_model") or ""
+	for _, role in ipairs(village_brain_roles) do
+		local role_mode = role == "villager" and village_brain_mode or
+			(core.settings:get("fm_village_brain_" .. role .. "_mode") or "")
+		if role_mode == "" then role_mode = village_brain_mode end
+		if role_mode ~= "rules" and role_mode ~= "shadow" and role_mode ~= "active" then
+			role_mode = village_brain_mode
+		end
+		local role_model = role == "villager" and model or
+			(core.settings:get("fm_village_brain_" .. role .. "_model") or "")
+		if role_model == "" then role_model = model end
+		local role_job_model = role == "villager" and job_model or
+			(core.settings:get("fm_village_brain_" .. role .. "_job_model") or "")
+		if role_job_model == "" then role_job_model = job_model end
+		local ok, context = pcall(core.native_village_brain_context, role_mode,
+			role_model, role, role_job_model)
+		if (not ok or type(context) ~= "userdata") and role ~= "villager" and
+				(role_model ~= model or role_mode ~= village_brain_mode) then
+			ok, context = pcall(core.native_village_brain_context, village_brain_mode,
+				model, role, job_model)
+		end
+		if ok and type(context) == "userdata" then
+			village_brains[role] = context
+			village_brain_job_models[role] = role_job_model ~= "" or role_model ~= ""
+		elseif role == "villager" then
+			core.log("warning", "[freeminer_villagers] NPC brain unavailable; using rules")
+		end
+	end
+end
+local village_brain = village_brains.villager
 local step_worker = dofile(core.get_modpath("freeminer_villagers") ..
 	"/fm_worker_step.lua")({
 	api = api,
@@ -889,10 +1020,19 @@ local step_worker = dofile(core.get_modpath("freeminer_villagers") ..
 	postpone = postpone,
 	queue_path_hole_repair = queue_path_hole_repair,
 	record_postponed_failure = record_postponed_failure,
-	retry_after = retry_after,
+	retry_context = retry_context,
+	retry_get = retry_get,
+	retry_set = retry_set,
 	retry_key = retry_key,
 	same_position = same_position,
+	village_brain = village_brains,
+	village_brain_job_models = village_brain_job_models,
 })
+local ordinary_step_worker = step_worker
+step_worker = function(worker)
+	if api.step_survival and api.step_survival(worker) then return end
+	return ordinary_step_worker(worker)
+end
 
 -- Change the destination of the worker's existing leased job. A second route
 -- never creates a second claim, and the next leg receives its own time budget.
@@ -1026,13 +1166,19 @@ local function next_idle_village(excluded)
 	return nil
 end
 
-local function scheduled_worker_step(worker)
-	local now = core.get_us_time() / 1000000
-	local retry_at = worker_scheduler and 0 or worker.step_retry_at or 0
-	local ok, err = pcall(step_worker, worker)
+local function scheduled_worker_step(worker, scheduler_now)
+	if native_worker_scheduler then
+		-- The native scheduler already protects this callback with lua_pcall and
+		-- owns rate-limited error reporting. Avoid a second Lua xpcall per step.
+		step_worker(worker, scheduler_now)
+		return
+	end
+	local ok, err = xpcall(function() return step_worker(worker) end, function(failure)
+		return debug and debug.traceback and debug.traceback(tostring(failure), 2) or
+			tostring(failure)
+	end)
 	if not ok then
-		retry_at = now + 1
-		if not worker_scheduler then worker.step_retry_at = retry_at end
+		local now = core.get_us_time() / 1000000
 		if now >= (worker.step_error_log_at or 0) then
 			worker.step_error_log_at = now + 10
 			core.log("error", "[freeminer_villagers] resident step failed village=" ..
@@ -1042,20 +1188,31 @@ local function scheduled_worker_step(worker)
 	end
 	-- Native task movement advances every server step. Lua only needs to poll a
 	-- traveling worker periodically for lease renewal, preemption, and recovery.
+	local now = core.get_us_time() / 1000000
 	local next_step_at = now + (worker.travel and 0.5 or 0.25)
-	if not worker_scheduler then worker.next_step_at = next_step_at end
+	local retry_at = not ok and now + 1 or worker.step_retry_at or 0
+	worker.step_retry_at = retry_at
+	worker.next_step_at = next_step_at
 	return next_step_at, retry_at
 end
 
 local periodic_worker_step = false
+local periodic_planner_step = false
+local planner_due = false
 local function worker_scheduler_tick(dtime)
-	planner_elapsed = planner_elapsed + dtime
+	if not periodic_planner_step then
+		planner_elapsed = planner_elapsed + dtime
+		if planner_elapsed >= 10 then
+			planner_elapsed = 0
+			planner_due = true
+		end
+	end
 	if not periodic_worker_step then
 		worker_elapsed = worker_elapsed + dtime
 		if worker_elapsed < 0.25 then return end
 		worker_elapsed = 0
 	end
-	if worker_scheduler and type(core.native_mob_worker_scheduler_step) == "function" then
+	if native_worker_scheduler then
 		core.native_mob_worker_scheduler_step(worker_scheduler, scheduled_worker_step)
 	elseif type(core.native_mob_schedule_workers) == "function" then
 		worker_cursor = core.native_mob_schedule_workers(active_workers,
@@ -1073,8 +1230,8 @@ local function worker_scheduler_tick(dtime)
 			end
 		end
 	end
-	if planner_elapsed >= 10 and api.plan_default_gather then
-		planner_elapsed = 0
+	if planner_due and api.plan_default_gather then
+		planner_due = false
 		-- The cursor is runtime scheduling state, not village data. Normalize it
 		-- before comparison so stale or malformed state cannot abort this step.
 		if not valid_id(planner_last_active_village) then
@@ -1162,6 +1319,8 @@ end
 if type(core.register_native_periodic_step) == "function" then
 	periodic_worker_step = core.register_native_periodic_step(
 		0.25, worker_scheduler_tick) == true
+	periodic_planner_step = core.register_native_periodic_step(
+		10, function() planner_due = true end) == true
 end
 if not periodic_worker_step then core.register_globalstep(worker_scheduler_tick) end
 
@@ -1212,8 +1371,11 @@ dofile(core.get_modpath("freeminer_villagers") .. "/fm_cook_job.lua")
 dofile(core.get_modpath("freeminer_villagers") .. "/fm_defense.lua")
 dofile(core.get_modpath("freeminer_villagers") .. "/fm_guard_patrol.lua")
 dofile(core.get_modpath("freeminer_villagers") .. "/fm_guest_beds.lua")
+dofile(core.get_modpath("freeminer_villagers") .. "/fm_resident_roles.lua")
 dofile(core.get_modpath("freeminer_villagers") .. "/fm_growth.lua")
+dofile(core.get_modpath("freeminer_villagers") .. "/fm_flexible_identity.lua")
 dofile(core.get_modpath("freeminer_villagers") .. "/fm_flexible_build.lua")
+dofile(core.get_modpath("freeminer_villagers") .. "/fm_flexible_layout.lua")
 dofile(core.get_modpath("freeminer_villagers") .. "/fm_flexible_sites.lua")
 dofile(core.get_modpath("freeminer_villagers") .. "/fm_room_extension.lua")
 dofile(core.get_modpath("freeminer_villagers") .. "/fm_destinations.lua")
@@ -1225,6 +1387,7 @@ dofile(core.get_modpath("freeminer_villagers") .. "/fm_default_gather.lua")
 dofile(core.get_modpath("freeminer_villagers") .. "/fm_idle_gather.lua")
 dofile(core.get_modpath("freeminer_villagers") .. "/fm_auto_forage.lua")
 dofile(core.get_modpath("freeminer_villagers") .. "/fm_gallery_mining.lua")
+dofile(core.get_modpath("freeminer_villagers") .. "/fm_gallery_shift.lua")
 dofile(core.get_modpath("freeminer_villagers") .. "/fm_gallery_stairs.lua")
 dofile(core.get_modpath("freeminer_villagers") .. "/fm_default_production.lua")
 dofile(core.get_modpath("freeminer_villagers") .. "/fm_snow.lua")
@@ -1241,6 +1404,8 @@ dofile(core.get_modpath("freeminer_villagers") .. "/fm_auto_village.lua")
 dofile(core.get_modpath("freeminer_villagers") .. "/fm_quarry_descent.lua")
 dofile(core.get_modpath("freeminer_villagers") .. "/fm_miner.lua")
 dofile(core.get_modpath("freeminer_villagers") .. "/fm_resident_recovery.lua")
+dofile(core.get_modpath("freeminer_villagers") .. "/fm_survival_meals.lua")
+dofile(core.get_modpath("freeminer_villagers") .. "/fm_survival.lua")
 dofile(core.get_modpath("freeminer_villagers") .. "/fm_job_dependencies.lua")
 dofile(core.get_modpath("freeminer_villagers") .. "/fm_job_recovery.lua")
 dofile(core.get_modpath("freeminer_villagers") .. "/fm_path_repair.lua")

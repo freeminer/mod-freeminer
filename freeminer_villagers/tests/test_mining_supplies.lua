@@ -2,6 +2,7 @@ local path = "mods/freeminer/freeminer_villagers/"
 local village = {stockpile_start=false, setup_actor="v", meeting={x=0,y=0,z=0},
 	resource_areas={{id="quarry",kind="stone"}}, residents={a={}}, jobs={}}
 local stock, stock_locks, equipped, busy, result, processed = {}, {}, false, false, nil, nil
+local live_position, capture_queue_job
 local dig_choice = {available=false}
 ItemStack = function(value)
 	local name, count = value:match("^(%S+)%s*(%d*)")
@@ -13,7 +14,7 @@ ItemStack = function(value)
 			return {speed=name == "default:pick_wood" and 1 or 10}
 		end}
 end
-local object = {get_wielded_item=function()
+local object = {get_pos=function() return live_position end,get_wielded_item=function()
 	return {is_empty=function() return not equipped end,to_string=function()
 		return equipped and "default:pick_wood" or ""
 	end}
@@ -62,6 +63,8 @@ freeminer_villagers = {
 	get_stock_shortages=function() return {{name="default:cobble",unmet=5}} end,
 	unmet_stock_count=function(s) return s.unmet end,
 	get_active_resident=function() return object end,
+	_load=function() return village end,
+	_save=function() return true end,
 	worker_dig_tool=function() return dig_choice end,
 	can_worker_gather=function() return equipped end,
 	is_resident_busy=function() return busy end,
@@ -131,9 +134,12 @@ freeminer_villagers.find_reachable_standing=function(_,work,actor,down,feet,acce
 	return candidate and (not accept or accept(candidate)) and candidate or nil
 end
 local overburden_calls=0
-freeminer_villagers.queue_gather=function(_,_,work,_,node)
+freeminer_villagers.queue_gather=function(_,_,work,_,node,_,_,managed)
 	overburden_calls=overburden_calls+1
-	assert(node=="default:dirt" and work.y==1)
+	assert(node=="default:dirt" and (work.y==1 or work.y==2))
+	if capture_queue_job then
+		village.jobs={{id=77,kind="gather",managed_adapter=managed.adapter}}
+	end
 	return 77
 end
 assert(plan("v")==77)
@@ -151,6 +157,33 @@ end
 freeminer_villagers.find_reachable_standing=function() return nil end
 overburden_calls=0
 assert(plan("v")~=(77) and overburden_calls==0)
+-- A meeting position can reach a cap while the live resident cannot. Do not
+-- queue that false-positive route from the unrelated village origin.
+live_position={x=0,y=5,z=0}
+freeminer_villagers.find_reachable_standing=function(start,work,actor,down,feet,accept)
+	if start.y==5 then return nil end
+	local candidate=freeminer_villagers.find_standing(work,actor)
+	return candidate and (not accept or accept(candidate)) and candidate or nil
+end
+overburden_calls=0
+assert(plan("v")~=(77) and overburden_calls==0,
+	"an active resident's blocked route must reject a cap reachable only from the meeting point")
+-- Bind an admitted cap to the resident whose current position passed the route
+-- query, so another resident cannot inherit an unverified approach.
+live_position={x=0,y=1,z=0}
+freeminer_villagers.find_reachable_standing=function(start,work,actor,down,feet,accept)
+	if start.y~=1 then return nil end
+	local candidate=freeminer_villagers.find_standing(work,actor)
+	return candidate and (not accept or accept(candidate)) and candidate or nil
+end
+capture_queue_job=true
+village.jobs={}
+overburden_calls=0
+assert(plan("v")==77 and village.jobs[1].resident=="a",
+	"a quarry cap should be assigned to the active resident whose route was verified")
+capture_queue_job=nil
+village.jobs={}
+live_position=nil
 freeminer_villagers.find_standing=function(pos)
 	if pos==village.meeting then return {x=1,y=2,z=0} end
 	return {x=pos.x+1,y=pos.y+1,z=pos.z}
@@ -159,13 +192,15 @@ freeminer_villagers.find_reachable_standing=function(_,work,actor,down,feet,acce
 	local candidate=freeminer_villagers.find_standing(work,actor)
 	return candidate and (not accept or accept(candidate)) and candidate or nil
 end
--- A deeper dirt cap must use the checked staircase instead of digging a
--- narrow shaft through the same column.
+-- Strip a deeper dirt cap one layer at a time; each queued cut still has to
+-- have a reachable standing cell and opens the next layer without a shaft.
+freeminer_villagers.plan_quarry_descent=function() return nil end
+freeminer_villagers.get=function() return village end
 core.get_node_or_nil=function(pos)
 	if pos.y==0 then return {name="default:stone"} end
 	if pos.y==1 or pos.y==2 then return {name="default:dirt"} end
 	return {name="air"}
 end
 overburden_calls=0
-assert(plan("v")~=77 and overburden_calls==0)
+assert(plan("v")==77 and overburden_calls==1)
 print("mining supply planning checks passed")

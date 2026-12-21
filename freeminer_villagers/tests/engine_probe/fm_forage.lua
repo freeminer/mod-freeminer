@@ -88,10 +88,6 @@ core.register_on_mods_loaded(function()
 			end end
 			local p,err=api.force_auto_village("forage_probe",{x=0,y=1009,z=0,exact=true})
 			if not p then return stop(false,"creation: "..tostring(err)) end
-			local inv=core.get_meta(p):get_inventory()
-			for i,stack in ipairs(inv:get_list("main")) do
-				if api._meal_values[stack:get_name()] then inv:set_stack("main",i,ItemStack("")) end
-			end
 			core.set_node({x=6,y=1009,z=0},{name="default:apple"})
 			core.log("action","VILLAGE_FORAGE_STARTED")
 		end)

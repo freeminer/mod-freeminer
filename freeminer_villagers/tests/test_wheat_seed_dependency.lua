@@ -27,6 +27,7 @@ local api = {
 	_position=function(pos) return type(pos)=="table" and copy(pos) or nil end,
 	valid_id=function(value) return type(value)=="string" end,
 	find_standing=function(pos) return copy(pos) end,
+	find_stockpile_standing=function(pos) return copy(pos) end,
 	register_job_handler=function(kind, handler) handlers[kind]=handler end,
 	append_job=append_job,
 	append_job_saved=function(record, job)

@@ -11,8 +11,6 @@ fi
 WORLD="$(mktemp -d /tmp/fm_village_cooking.XXXXXX)"
 CONFIG="$WORLD/probe.conf"
 mkdir -p "$WORLD/worldmods"
-ln -s "$ROOT/mods/freeminer/freeminer_mobs" "$WORLD/worldmods/freeminer_mobs"
-ln -s "$ROOT/mods/freeminer/freeminer_villagers" "$WORLD/worldmods/freeminer_villagers"
 ln -s "$ROOT/mods/freeminer/freeminer_villagers/tests/engine_probe" "$WORLD/worldmods/village_probe"
 printf '%s\n' 'gameid = minetest_game' 'backend = sqlite3' 'player_backend = files' \
 	'auth_backend = files' 'load_mod_freeminer_mobs = true' \

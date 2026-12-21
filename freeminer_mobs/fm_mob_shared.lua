@@ -34,33 +34,6 @@ local bird_food_items = {"group:seed", "group:flower"}
 local wolf_food_items = {"group:food_meat_raw", "group:food_meat"}
 local wolf_lua_prey = {}
 local rat_lua_threats = {}
-local function has_group(groups, name)
-	if type(groups) ~= "table" then return false end
-	local value = groups[name]
-	return value == true or (tonumber(value) or 0) > 0
-end
-local function classify_lua_mob(name, definition)
-	if type(definition) ~= "table" then return nil end
-	local groups = type(definition.groups) == "table" and definition.groups or nil
-	local mob_type = definition.type
-	local is_animal = mob_type == "animal" or has_group(groups, "animal")
-	local mobs_redo = definition._cmi_is_mob == true and name ~= "mobs:_pos"
-	local creatura = definition._creatura_mob == true
-	-- Mobkit exports these shared callbacks for direct comparison with entities.
-	local mobkit = _G.mobkit
-	local mobkit_entity = type(mobkit) == "table" and
-		type(mobkit.actfunc) == "function" and type(mobkit.stepfunc) == "function" and
-		definition.on_activate == mobkit.actfunc and definition.on_step == mobkit.stepfunc
-	local living_type = mob_type == "animal" or mob_type == "monster" or mob_type == "npc"
-	local living_group = has_group(groups, "animal") or has_group(groups, "mob") or
-		has_group(groups, "monster") or has_group(groups, "npc")
-	return {
-		framework = mobs_redo and "mobs_redo" or creatura and "creatura" or
-			mobkit_entity and "mobkit" or nil,
-		is_living = living_type or living_group or creatura or mobkit_entity or mobs_redo,
-		is_framework_animal = is_animal and (mobs_redo or creatura or mobkit_entity),
-	}
-end
 local function refresh_lua_mob_adapters()
 	for i = #wolf_lua_prey, 1, -1 do wolf_lua_prey[i] = nil end
 	for i = #rat_lua_threats, 1, -1 do rat_lua_threats[i] = nil end
@@ -74,18 +47,21 @@ local function refresh_lua_mob_adapters()
 	if not has_redo_meat and core.registered_items["mobs:meat_raw"] then
 		wolf_food_items[#wolf_food_items + 1] = "mobs:meat_raw"
 	end
-	for name, definition in pairs(core.registered_entities) do
-		local classification = classify_lua_mob(name, definition)
-		local framework_animal = classification and classification.is_framework_animal
-		if framework_animal then
-			wolf_lua_prey[#wolf_lua_prey + 1] = name
-		end
-		if classification and classification.is_living then
-			rat_lua_threats[#rat_lua_threats + 1] = name
+	if type(core.native_mob_lua_entity_adapters) == "function" then
+		local ok, adapters = pcall(core.native_mob_lua_entity_adapters)
+		if ok and type(adapters) == "table" and
+				type(adapters.wolf_lua_prey) == "table" and
+				type(adapters.rat_lua_threats) == "table" then
+			for _, name in ipairs(adapters.wolf_lua_prey) do
+				wolf_lua_prey[#wolf_lua_prey + 1] = name
+			end
+			for _, name in ipairs(adapters.rat_lua_threats) do
+				rat_lua_threats[#rat_lua_threats + 1] = name
+			end
+			return
 		end
 	end
-	table.sort(wolf_lua_prey)
-	table.sort(rat_lua_threats)
+	core.log("error", "[freeminer_mobs] native Lua mob classification is unavailable")
 end
 refresh_lua_mob_adapters()
 if core.register_on_mods_loaded then
@@ -177,70 +153,18 @@ for i = 2, 5 do
 	end
 end
 
--- Keep explicit per-mesh movement-heading corrections. Most imported meshes
--- use the native heading directly; the rat's authored forward axis is opposite.
-local model_yaw_offsets =
-		{
-				["fm_mob_rat.b3d"] = 270,
-				["fm_mob_cow.b3d"] = 270,
-				["fm_mob_bird.b3d"] = 270,
-				["fm_mob_bat.b3d"] = 270,
-				["fm_mob_gull.b3d"] = 270,
-				["fm_mob_rabbit.b3d"] = 270,
-				["fm_mob_sheep.b3d"] = 270,
-				["fm_mob_fish.b3d"] = 270,
-				["fm_mob_clownfish.b3d"] = 270,
-				["fm_mob_shark.b3d"] = 270,
-				["fm_mob_spider.b3d"] = 270,
-				["fm_mob_bramble_prowler.b3d"] = 270,
-				["fm_mob_npc.b3d"] = 90,
-				["fm_mob_cat.b3d"] = 270,
-				["fm_mob_fox.b3d"] = 270,
-				["fm_mob_bee.b3d"] = 270,
-				["fm_mob_stone_guardian.b3d"] = 270,
-			    ["fm_mob_cliff_raptor.b3d"] = 270,
-				["fm_mob_magma_elemental.b3d"] = 270,
-				["fm_mob_cave_salamander.b3d"] = 270,
-				["fm_mob_rock_hyrax.b3d"] = 270,
-				["fm_mob_wolf.b3d"] = 270,
-				["fm_mob_horse.x"] = 270,
-				["fm_mob_butterfly.x"] = 270,
-				["fm_mob_jellyfish.b3d"] = 270,
-				["fm_mob_turtle.x"] = 270,
-}
-
-		local function
-		common_properties(properties) properties.visual =
-				properties.visual or "sprite" properties.static_save =
-						true if properties.visual ==
-						"mesh" then local
-								model_offset = model_yaw_offsets[properties.mesh] assert(
-								model_offset ~= nil,
-								"missing native mob mesh yaw: "..tostring(
-										properties.mesh)) properties
-													   .automatic_face_movement_dir =
-								model_offset elseif properties.automatic_face_movement_dir
-								== nil then properties.automatic_face_movement_dir =
-										true end properties
-												.automatic_face_movement_max_rotation_per_sec =
-												180 return properties end
-
-
 	return {
 		rat_food_items = rat_food_items,
 		bird_food_items = bird_food_items,
 		wolf_food_items = wolf_food_items,
 		wolf_lua_prey = wolf_lua_prey,
 		rat_lua_threats = rat_lua_threats,
-		classify_lua_mob = classify_lua_mob,
 		cow_food_nodes = cow_food_nodes,
 		grazer_food_items = grazer_food_items,
 		fish_food_nodes = fish_food_nodes,
 		fish_food_regrowth = fish_food_regrowth,
 		cow_food_top_only = cow_food_top_only,
 		cow_food_regrowth = cow_food_regrowth,
-		model_yaw_offsets = model_yaw_offsets,
-		common_properties = common_properties,
 		refresh_lua_mob_adapters = refresh_lua_mob_adapters,
 	}
 end
