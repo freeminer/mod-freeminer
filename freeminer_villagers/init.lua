@@ -54,18 +54,9 @@ core.register_on_mods_loaded(function()
 end)
 local mod_path = assert(core.get_modpath("freeminer_villagers"),
 	"freeminer_villagers mod path is unavailable")
-local async_jobs_path = mod_path .. DIR_DELIM .. "fm_async_jobs.lua"
-if core.register_async_dofile then
-	local ok, result = pcall(core.register_async_dofile, async_jobs_path)
-	api.async_jobs_enabled = ok and result ~= false
-	if not api.async_jobs_enabled then
-		core.log("warning", "[freeminer_villagers] async ranking unavailable; " ..
-			"using inline ranking: " .. tostring(result))
-	end
-else
-	api.async_jobs_enabled = false
+if not core.native_village_rank_gather_sites then
+	dofile(mod_path .. DIR_DELIM .. "fm_async_jobs.lua")
 end
-dofile(async_jobs_path)
 
 -- Leave one node of headroom for adjacent floor, head and resource probes.
 function api.is_safe_node_position(pos)

@@ -44,7 +44,8 @@ return function(core, context)
 		local spawn_context = native_spawn_contexts[name]
 		local native_attempt_available = not trace_enabled and
 			type(core.native_mob_spawn_attempt) == "function" and
-			type(before_insert) == "function" and type(after_insert) == "function"
+			((type(before_insert) == "table" and after_insert == nil) or
+				(type(before_insert) == "function" and type(after_insert) == "function"))
 		local rule = (trace_enabled or not native_attempt_available) and get_rule(name) or nil
 		if spawn_context then
 			if type(core.native_mob_spawn_context_refresh) ~= "function" then

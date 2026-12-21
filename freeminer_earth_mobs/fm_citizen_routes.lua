@@ -1,6 +1,5 @@
 -- Route graph persistence, workplace selection, and mapped pedestrian targets.
 return function(deps)
-local MAX_ROUTE_RANK_PENDING = deps.MAX_ROUTE_RANK_PENDING
 local ROUTE_GRAPH_BATCH_LIMIT = deps.ROUTE_GRAPH_BATCH_LIMIT
 local ROUTE_GRAPH_LOCAL_ANCHOR_LIMIT = deps.ROUTE_GRAPH_LOCAL_ANCHOR_LIMIT
 local ROUTE_GRAPH_RADIUS = deps.ROUTE_GRAPH_RADIUS
@@ -8,14 +7,12 @@ local batches = deps.batches
 local bounded_integer_setting = deps.bounded_integer_setting
 local cache_identity = deps.cache_identity
 local clear_storage = deps.clear_storage
-local earth_async_jobs_enabled = deps.earth_async_jobs_enabled
 local local_calendar = deps.local_calendar
 local native_mob_route_costs = deps.native_mob_route_costs
 local nearby_anchors = deps.nearby_anchors
 local nearby_parks = deps.nearby_parks
 local nearby_persistent_batches = deps.nearby_persistent_batches
 local nearby_street_anchors = deps.nearby_street_anchors
-local next_route_rank = deps.next_route_rank
 local position_key = deps.position_key
 local read_spawn_record = deps.read_spawn_record
 local route_actors = deps.route_actors
@@ -25,8 +22,6 @@ local route_graph_cache = deps.route_graph_cache
 local route_graph_persistent_batch_limit = deps.route_graph_persistent_batch_limit
 local route_graph_persistent_radius = deps.route_graph_persistent_radius
 local route_graph_route_limit = deps.route_graph_route_limit
-local route_rank_cache = deps.route_rank_cache
-local route_rank_pending = deps.route_rank_pending
 local same_pos = deps.same_pos
 local schedule_state = deps.schedule_state
 local source_counts = deps.source_counts
@@ -410,105 +405,16 @@ local function route_target(origin, anchors, exclude, home, roam_radius, route_i
 	if #candidates == 0 then return nil end
 	local snapshot = {
 	origin = {x = origin.x, y = origin.y, z = origin.z}, candidates = {}}
-	local signature = {tostring(math.floor(origin.x)), tostring(math.floor(origin.y)),
-		tostring(math.floor(origin.z)), tostring(math.floor(home.x)),
-		tostring(math.floor(home.y)), tostring(math.floor(home.z)),
-		tostring(roam_radius), tostring(exclude or ""), tostring(route_id or "")}
-	local component_ids = {}
-	for connected_id in pairs(component or {}) do
-		component_ids[#component_ids + 1] = connected_id
-	end
-	table.sort(component_ids)
-	for _, connected_id in ipairs(component_ids) do
-		signature[#signature + 1] = "route:" .. connected_id
-	end
 	for index, candidate in ipairs(candidates) do
 		local pos = candidate.entry.anchor.pos
-		snapshot.candidates[index] = {
-	pos = { x = pos.x, y = pos.y, z = pos.z }}
-		signature[#signature + 1] = candidate.entry.key
-		signature[#signature + 1] = position_key(pos)
+		snapshot.candidates[index] = {pos = {x = pos.x, y = pos.y, z = pos.z}}
 	end
-	signature = table.concat(signature, "|")
-	local now = core.get_us_time() / 1000000
-	for key, cached in pairs(route_rank_cache) do
-		if cached.expires <= now then route_rank_cache[key] = nil end
-	end
-	for key, pending in pairs(route_rank_pending) do
-		if pending.expires <= now then
-			if pending.job and pending.job.cancel then pending.job:cancel() end
-			route_rank_pending[key] = nil
-		end
-	end
-	local ranked
-	local cached = route_rank_cache[signature]
-	if cached then
-		ranked = cached.indices
-		route_rank_cache[signature] = nil
-	else
-		local pending = route_rank_pending[signature]
-		local pending_count = 0
-		for _ in pairs(route_rank_pending) do pending_count = pending_count + 1 end
-		local rank = freeminer_earth_mobs_async and
-				freeminer_earth_mobs_async.rank_route_anchors
-		if earth_async_jobs_enabled and type(core.handle_async) == "function" and
-			type(rank) == "function" and
-				not pending and pending_count < MAX_ROUTE_RANK_PENDING then
-			next_route_rank = next_route_rank + 1
-			local token = next_route_rank
-			pending = {token=token, expires=now + 30}
-			route_rank_pending[signature] = pending
-			local ok, job = pcall(core.handle_async, rank, function(indices)
-				local live = route_rank_pending[signature]
-				if not live or live.token ~= token then return end
-				route_rank_pending[signature] = nil
-				if type(indices) ~= "table" or #indices == 0 or
-#indices> #candidates then
-					core.log("warning", "[freeminer_earth_mobs] invalid async route ranking")
-					return
-				end
-				local validated, seen = {}, {}
-				for _, index in ipairs(indices) do
-					if type(index) ~= "number" or index % 1 ~= 0 or index < 1 or
-							index > #candidates or seen[index] then
-						core.log("warning", "[freeminer_earth_mobs] malformed async route ranking")
-						return
-					end
-					seen[index] = true
-					validated[#validated + 1] = index
-				end
-				local cache_count, oldest_key, oldest_expiry = 0, nil, nil
-				for key, value in pairs(route_rank_cache) do
-					cache_count = cache_count + 1
-					if not oldest_expiry or value.expires < oldest_expiry then
-						oldest_key, oldest_expiry = key, value.expires
-					end
-				end
-				if cache_count >= 128 and oldest_key then
-					route_rank_cache[oldest_key] = nil
-				end
-				route_rank_cache[signature] = {indices=validated, expires=now + 10}
-				core.log("verbose", "[freeminer_earth_mobs] route ranking completed candidates=" ..
-#validated)
-			end, snapshot)
-			if ok and job then
-				pending.job = job
-				return nil, nil, "ranking pending"
-			end
-			route_rank_pending[signature] = nil
-			core.log("warning", "[freeminer_earth_mobs] async route ranking rejected or unavailable: " ..
-				tostring(job))
-		elseif pending or pending_count >= MAX_ROUTE_RANK_PENDING then
-			return nil, nil, "ranking pending"
-		end
-		local inline_ok, inline_indices = pcall(rank, snapshot)
-		if inline_ok and type(inline_indices) == "table" then
-			ranked = inline_indices
-		else
-			core.log("warning", "[freeminer_earth_mobs] route ranking failed: " ..
-				tostring(inline_indices))
-			return nil
-		end
+	local rank = core.native_mob_rank_route_anchors or
+		(freeminer_earth_mobs_async and freeminer_earth_mobs_async.rank_route_anchors)
+	local ok, ranked = pcall(rank, snapshot)
+	if not ok or type(ranked) ~= "table" then
+		core.log("warning", "[freeminer_earth_mobs] route ranking failed: " .. tostring(ranked))
+		return nil
 	end
 	local candidate_checks, examined = 0, 0
 	local route_candidates = {}

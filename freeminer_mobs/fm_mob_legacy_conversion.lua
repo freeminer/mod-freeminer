@@ -11,12 +11,16 @@ return function(core, modpath)
 		end
 	end
 	local queue = core.native_mob_legacy_conversion_queue()
-	local function conversion_step(dtime)
-		core.native_mob_legacy_conversion_step(queue, dtime)
+	local native_step = type(core.register_native_mob_legacy_conversion_step) == "function" and
+		core.register_native_mob_legacy_conversion_step(queue) == true
+	if not native_step then
+		local function conversion_step(dtime)
+			core.native_mob_legacy_conversion_step(queue, dtime)
+		end
+		local periodic = type(core.register_native_periodic_step) == "function" and
+			core.register_native_periodic_step(0.25, conversion_step) == true
+		if not periodic then core.register_globalstep(conversion_step) end
 	end
-	local periodic = type(core.register_native_periodic_step) == "function" and
-		core.register_native_periodic_step(0.25, conversion_step) == true
-	if not periodic then core.register_globalstep(conversion_step) end
 	core.register_on_mods_loaded(function()
 		core.native_mob_legacy_conversion_register_entities(queue, mappings)
 	end)

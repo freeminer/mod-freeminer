@@ -17,7 +17,6 @@ local spawn_marker_recovery_raw
 local spawn_marker_recovery_ready = false
 local spawn_marker_recovery_accepted = 0
 local spawn_marker_index
-local MAX_SPAWN_MARKERS = 4096
 local SPAWN_MARKER_RETRY_SECONDS = 30
 local function rebuild_spawn_marker_index()
 	spawn_marker_index = nil
@@ -192,23 +191,19 @@ end
 local function begin_spawn_marker(species, block, cooldown, now, landmark_cell_size, key,
 		with_transaction)
 	key = key or spawn_cooldown_key(species, block)
-	local index_reserved = false
-	if spawn_marker_index and
-			type(core.native_mob_spawn_marker_index_reserve) == "function" then
-		local ok, reserved = pcall(core.native_mob_spawn_marker_index_reserve,
-			spawn_marker_index, key, MAX_SPAWN_MARKERS)
-		if ok and type(reserved) == "boolean" then
-			if not reserved then return false end
-			index_reserved = true
-		else
-			spawn_marker_index = nil
-		end
+	if not spawn_marker_index then return false end
+	local ok, native_result, rolled_back, failure = pcall(
+		core.native_mob_spawn_marker_begin_and_save, mob_storage,
+		spawn_markers, key, spawn_marker_index, now, cooldown or 0,
+		type(landmark_cell_size) == "number" and landmark_cell_size or 0, species)
+	if not ok or type(native_result) ~= "boolean" or type(rolled_back) ~= "boolean" then
+		spawn_marker_index = nil
+		spawn_markers_loaded = false
+		return false
 	end
-	if not index_reserved then return false end
-	local native_result = try_native_spawn_marker_mutation(key, "begin", {
-		created=now, cooldown=math.max(0, cooldown or 0),
-		landmark=(type(landmark_cell_size) == "number" and
-			landmark_cell_size > 0) or species == "freeminer:stone_guardian"})
+	if not native_result then
+		handle_native_spawn_marker_mutation_failure(nil, rolled_back, failure)
+	end
 	if native_result and with_transaction then
 		return true, get_marker_transaction(key)
 	end

@@ -164,8 +164,6 @@ end
 
 local started = setmetatable({}, {__mode = "k"})
 local survey_state = {}
-local pending_gather_rankings = {}
-local next_gather_ranking = 0
 
 local function build_has_resident_material(village, village_id, job)
 	if job.kind ~= "build" or not api.build_material_available then return false end
@@ -318,15 +316,6 @@ function api.plan_default_gather(village_id)
 	local village = api.get(village_id)
 	if not village then return nil, "unknown village" end
 	connect_pending_gather_prerequisites(village_id, village)
-	local current_time = core.get_us_time() / 1000000
-	local pending = pending_gather_rankings[village_id]
-	if pending then
-		if pending.expires > current_time then
-			return nil, "gather ranking pending"
-		end
-		if pending.job and pending.job.cancel then pending.job:cancel() end
-		pending_gather_rankings[village_id] = nil
-	end
 	if village.quarry_gallery then
 		if not api.plan_gallery_mining_step then
 			return nil, "gallery mining planner unavailable"
@@ -804,43 +793,8 @@ function api.plan_default_gather(village_id)
 		end
 		return nil
 	end
-	local rank = freeminer_villagers_async and
-			freeminer_villagers_async.rank_gather_sites
-	if api.async_jobs_enabled and type(core.handle_async) == "function" and
-			type(rank) == "function" then
-		next_gather_ranking = next_gather_ranking + 1
-		local token = next_gather_ranking
-		local request = {token=token, expires=current_time + 30}
-		pending_gather_rankings[village_id] = request
-		local ok, job = pcall(core.handle_async, rank, function(indices)
-			local live = pending_gather_rankings[village_id]
-			if not live or live.token ~= token then return end
-			pending_gather_rankings[village_id] = nil
-			indices = validate_ranking(indices)
-			if not indices then
-				indices = rank_snapshot(rank)
-				core.log("warning", "[freeminer_villagers] async gather ranking returned invalid data")
-			end
-			if not indices then return end
-			local commit_ok, id = pcall(commit_ranked, indices)
-			if not commit_ok then
-				core.log("error", "[freeminer_villagers] gather ranking commit failed: " ..
-					tostring(id))
-				return
-			end
-			core.log("verbose", "[freeminer_villagers] gather ranking completed village=" ..
-					village_id .. " queued=" .. tostring(id or "none"))
-		end, snapshot)
-		if ok and job then
-			request.job = job
-			core.log("verbose", "[freeminer_villagers] gather ranking submitted village=" ..
-					village_id .. " candidates=" .. #options .. " workers=" .. #workers)
-			return nil, "gather ranking submitted"
-		end
-		pending_gather_rankings[village_id] = nil
-		core.log("warning", "[freeminer_villagers] async gather ranking rejected or unavailable: " ..
-				tostring(job))
-	end
+	local rank = core.native_village_rank_gather_sites or
+		(freeminer_villagers_async and freeminer_villagers_async.rank_gather_sites)
 	local indices = rank_snapshot(rank)
 	if not indices then return nil, "gather ranking failed" end
 	return commit_ranked(indices)

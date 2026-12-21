@@ -1,4 +1,4 @@
--- Read-only ranking jobs shared by the server and isolated async Lua states.
+-- Compatibility ranking for engines without the native C++ API.
 freeminer_earth_mobs_async = {}
 
 function freeminer_earth_mobs_async.finite_number(value)

@@ -15,7 +15,6 @@ local earth_sheep_scheduler_ready = false
 local earth_cow_scheduler_ready = false
 local earth_rat_scheduler_ready = false
 local earth_bird_scheduler_ready = false
-local earth_async_jobs_enabled = false
 local market_trading
 local function anchor_export_available()
 	local raw_earth = core.get_mapgen_setting("mg_earth")
@@ -99,16 +98,9 @@ end)
 if core.get_modpath then
 	local mod_path = core.get_modpath("freeminer_earth_mobs")
 	if mod_path then
-		local async_jobs_path = mod_path .. DIR_DELIM .. "fm_async_jobs.lua"
-		if core.register_async_dofile then
-			local ok, result = pcall(core.register_async_dofile, async_jobs_path)
-			earth_async_jobs_enabled = ok and result ~= false
-			if not earth_async_jobs_enabled then
-				core.log("warning", "[freeminer_earth_mobs] async route ranking " ..
-					"unavailable; using inline ranking: " .. tostring(result))
-			end
+		if not core.native_mob_rank_route_anchors then
+			dofile(mod_path .. DIR_DELIM .. "fm_async_jobs.lua")
 		end
-		dofile(async_jobs_path)
 end end
 
 		core.set_gen_notify("custom", nil, {"freeminer:earth_mob_anchors"})
@@ -579,11 +571,7 @@ function freeminer_earth_mobs.release_route_actor(object, route)
 end
 local citizen_death_retry_elapsed = 0
 local find_citizen_record_by_home
-local route_rank_cache = {}
-local route_rank_pending = {}
 local route_graph_cache = {}
-local next_route_rank = 0
-local MAX_ROUTE_RANK_PENDING = 32
 local MAX_WEEKEND_VENUES = 64
 local anchor_rebuild_batch
 local anchor_rebuild_restore_checked = false
@@ -1250,7 +1238,6 @@ local find_indoor_rest_target = dofile(core.get_modpath("freeminer_earth_mobs") 
 
 local citizen_routes = dofile(core.get_modpath("freeminer_earth_mobs") ..
 	"/fm_citizen_routes.lua")({
-	MAX_ROUTE_RANK_PENDING = MAX_ROUTE_RANK_PENDING,
 	ROUTE_GRAPH_BATCH_LIMIT = ROUTE_GRAPH_BATCH_LIMIT,
 	ROUTE_GRAPH_LOCAL_ANCHOR_LIMIT = ROUTE_GRAPH_LOCAL_ANCHOR_LIMIT,
 	ROUTE_GRAPH_RADIUS = ROUTE_GRAPH_RADIUS,
@@ -1258,14 +1245,12 @@ local citizen_routes = dofile(core.get_modpath("freeminer_earth_mobs") ..
 	bounded_integer_setting = bounded_integer_setting,
 	cache_identity = cache_identity,
 	clear_storage = clear_storage,
-	earth_async_jobs_enabled = earth_async_jobs_enabled,
 	local_calendar = local_calendar,
 	native_mob_route_costs = native_mob_route_costs,
 	nearby_anchors = nearby_anchors,
 	nearby_parks = nearby_parks,
 	nearby_persistent_batches = nearby_persistent_batches,
 	nearby_street_anchors = nearby_street_anchors,
-	next_route_rank = next_route_rank,
 	position_key = position_key,
 	read_spawn_record = read_spawn_record,
 	route_actors = route_actors,
@@ -1275,8 +1260,6 @@ local citizen_routes = dofile(core.get_modpath("freeminer_earth_mobs") ..
 	route_graph_persistent_batch_limit = route_graph_persistent_batch_limit,
 	route_graph_persistent_radius = route_graph_persistent_radius,
 	route_graph_route_limit = route_graph_route_limit,
-	route_rank_cache = route_rank_cache,
-	route_rank_pending = route_rank_pending,
 	same_pos = same_pos,
 	schedule_state = schedule_state,
 	source_counts = source_counts,

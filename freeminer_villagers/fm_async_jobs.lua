@@ -1,4 +1,4 @@
--- Pure snapshot ranking helpers shared by the normal and isolated Lua states.
+-- Compatibility ranking for engines without the native C++ API.
 freeminer_villagers_async = {}
 
 function freeminer_villagers_async.finite_number(value)
