@@ -16,7 +16,15 @@ local function owned(guid)
 	local entry = guid and tracked[guid]
 	if not entry then return false end
 	local village = api._load(entry.village)
-	for _, job in ipairs(village and village.jobs or {}) do
+	local jobs = village and village.jobs or {}
+	if type(core.native_village_harvest_drop_owned) == "function" then
+		if core.native_village_harvest_drop_owned(jobs, guid, entry.job) then
+			return true
+		end
+		tracked[guid]=nil
+		return false
+	end
+	for _, job in ipairs(jobs) do
 		if job.id==entry.job and job.kind=="gather" and job.harvest_phase=="harvested" and
 				job.source_guid==guid then return true end
 	end

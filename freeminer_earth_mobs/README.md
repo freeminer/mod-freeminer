@@ -182,8 +182,14 @@ search radius, then fills unused capacity with the nearest remaining anchors.
 Stable source-key tie-breaking
 makes the selected set repeatable and gives farther connected districts room
 in the graph.
-Workplace trips and nighttime, dinner, urgent-meal, and lunch-fallback home returns advance through connected street anchors with native path checks on every leg. Home-return legs skip recently blocked positions for 30 seconds and are canceled when their schedule purpose ends. Indoor bed and shelter searches wait until the citizen is within 18 nodes of home. Full cross-district venue routes
-and validation of parallel decks at shared coordinates remain unfinished.
+Workplace trips and nighttime, dinner, urgent-meal, and lunch-fallback home returns advance through connected street anchors with native path checks on every leg. Home-return legs skip recently blocked positions for 30 seconds and are canceled when their schedule purpose ends. Indoor bed and shelter searches wait until the citizen is within 18 nodes of home. Venue discovery now uses a separately bounded
+`fm_earth_mob_venue_radius` (128 nodes by default, 10–1,024) for market,
+food, park, weekend, and lunch candidates. Cached connected districts can
+supply candidates beyond the short roaming radius; it never exceeds the
+persistent route-search cap. Disconnected anchors without a usable route
+component retain the previous local fallback, and every selected target still
+passes live site, opening-hours, seat, and native path checks. Validation of
+parallel decks and ramps at shared coordinates remains unfinished and manual.
 Citizens are limited to a density- and schedule-aware target, capped at 12 active pedestrians near the selected player by default. The estimator samples at most 128 nearby street hints, allows about one new resident per four approaches, and treats distinct mapped way IDs separately from repeated samples along one road. Low-route or small sampled areas target at most four residents. Nighttime new admissions use 50% of that target and weekend admissions 75%, without retiring existing residents. These are route-space estimates, not preapproval: every insertion still requires valid street destinations and a native path. During weekday daylight they walk between validated street anchors within 9 nodes of their saved home approach. Outdoor approaches to
 `railway=station/halt/tram_stop`, `public_transport=station`, and
 `amenity=bus_station` create typed transit commutes. Passengers wait at the
@@ -297,7 +303,10 @@ lunch window, citizens use a mapped café, restaurant, food court, fast-food
 venue, or bakery when it has a verified nearby street approach and clear native
 ground path. `fm_earth_mob_cafe_seats` limits lunch and weekend outing
 reservations per venue (2 by default); day-scoped reservations include
-unloaded citizens and survive restart. A full or unreachable venue falls back
+unloaded citizens and survive restart. Venue candidate filtering for kind,
+radius, route-component membership, and park opening hours runs in native C++;
+Lua only supplies the bounded cached entries and retains a safe fallback when
+the binding is unavailable. A full or unreachable venue falls back
 to the citizen's home. An administrator can connect a mapped food venue to a
 stock chest with `/earth_mob_stock_register <venue_key> <x> <y> <z>`. Use
 `/earth_mob_anchor_info` to identify a nearby venue (`kind=6`); its key is

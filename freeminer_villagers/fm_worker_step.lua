@@ -17,11 +17,6 @@ local same_position = deps.same_position
 local village_brains = deps.village_brain
 local village_brain_job_models = deps.village_brain_job_models or {}
 
-local function blocked_route_delay(failures)
-	failures = math.min(8, math.max(1, tonumber(failures) or 1))
-	return math.min(1800, 60 * (2 ^ (failures - 1))), failures
-end
-
 local function refresh_recovered_route(travel, object)
 	local refreshers = {}
 	for _, name in ipairs({"refresh_gather_standing", "refresh_build_standing",
@@ -895,7 +890,8 @@ local function step_worker(worker, scheduler_now)
 		route_failures = route_failures or
 			((tonumber(job.route_failure_count) or 0) + 1)
 		local route_delay
-		route_delay, route_failures = blocked_route_delay(route_failures)
+		route_delay, route_failures =
+			core.native_village_blocked_route_delay(route_failures)
 		if retry_set then
 			retry_set(route_retry_key, now + route_delay)
 		else

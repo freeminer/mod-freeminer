@@ -28,6 +28,9 @@ local function finite_position(position, limit)
 end
 
 local function check_site(core, species, position)
+	if type(core.native_earth_mob_aquatic_site) == "function" then
+		return core.native_earth_mob_aquatic_site(species, position)
+	end
 	local limit = core.get_native_mob_position_limit()
 	local definition = core.registered_native_mobs[species]
 	if type(limit) ~= "number" or limit <= 0 or not definition or

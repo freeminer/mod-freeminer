@@ -17,6 +17,7 @@ end
 local function default_setting(_, default) return default end
 
 core = {
+	get_modpath = function() return "mods/freeminer/freeminer_earth_mobs" end,
 	settings = {get_bool = function(_, _, default) return default end},
 	get_connected_players = function() return {} end,
 	get_us_time = function() return clock * 1000000 end,
@@ -101,6 +102,7 @@ local dependencies = {
 	resident_friend = function() return nil end,
 	route_actors = route_actors,
 	route_component_for = function() return {["10"]=true}, graph_anchors end,
+	anchor_in_route_component = function(anchor) return anchor.route_id == "10" end,
 	route_is_compatible = function() return true end,
 	route_target = function() return nil end,
 	same_pos = same_pos,

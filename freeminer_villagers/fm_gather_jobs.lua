@@ -466,11 +466,16 @@ function api.cancel_gallery_gather_job(village_id, plan_id)
 			local active = expire(village_id)
 			local lease = active[job.id]
 			if lease then
-				if api._release_stock_reservation then
-					api._release_stock_reservation(village_id, lease.resident,
-						job.id, lease.token)
+				local released, release_error = api.release(village_id,
+					lease.resident, job.id, lease.token)
+				if not released then
+					-- The durable job is already gone. Keep the stale/unknown
+					-- lease visible for normal expiry rather than silently
+					-- bypassing reservation or native ownership cleanup.
+					core.log("warning", "[fm_villagers] event=gallery_cancel_release_failed " ..
+						"village=" .. village_id .. " job=" .. tostring(job.id) ..
+						" reason=" .. tostring(release_error))
 				end
-				active[job.id] = nil
 			end
 			return true
 		end

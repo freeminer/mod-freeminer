@@ -601,17 +601,9 @@ end
 local function local_calendar(longitude)
 	local day = core.get_day_count and core.get_day_count() or 0
 	local timeofday = core.get_timeofday and core.get_timeofday() or 0.5
-	if type(longitude) ~= "number" or longitude ~= longitude or
-			longitude < -180 or longitude > 180 or
-			not core.settings:get_bool("fm_earth_mob_local_solar_time", true) then
-		return day, timeofday
-	end
 	local reference = tonumber(core.settings:get("fm_earth_mob_clock_longitude")) or 0
-	if reference ~= reference or reference < -180 or reference > 180 then reference = 0 end
-	local longitude_delta = (longitude - reference + 180) % 360 - 180
-	local shifted = timeofday + longitude_delta / 360
-	local day_offset = math.floor(shifted)
-	return day + day_offset, shifted - day_offset
+	return core.native_earth_mob_local_calendar(longitude, day, timeofday,
+		core.settings:get_bool("fm_earth_mob_local_solar_time", true), reference)
 end
 
 local function schedule_state(position, longitude)
@@ -1698,6 +1690,7 @@ local update_pedestrian_routes = dofile(core.get_modpath("freeminer_earth_mobs")
 	resident_friend = resident_friend,
 	route_actors = route_actors,
 	route_component_for = route_component_for,
+	anchor_in_route_component = anchor_in_route_component,
 	route_is_compatible = route_is_compatible,
 	route_target = route_target,
 	same_pos = same_pos,

@@ -35,6 +35,16 @@ local route_target = deps.route_target
 local same_pos = deps.same_pos
 local schedule_state = deps.schedule_state
 local venue_is_open = deps.venue_is_open
+local venue_reach = assert(dofile(core.get_modpath("freeminer_earth_mobs") ..
+	"/fm_venue_reach.lua"))({
+		route_component_for = route_component_for,
+		anchor_in_route_component = deps.anchor_in_route_component,
+		nearby_anchors = nearby_anchors,
+		venue_is_open = venue_is_open,
+		weekday_origin = function()
+			return bounded_integer_setting("fm_earth_mob_weekday_origin", 0, 0, 6)
+		end,
+	})
 local weekend_seat_count = deps.weekend_seat_count
 local weekend_visit_open = deps.weekend_visit_open
 local work_start_time = deps.work_start_time
@@ -210,6 +220,8 @@ local function update_pedestrian_routes(dtime)
 				route.home, route.home_route_id)
 			local schedule, roam_radius, rain_shelter =
 				schedule_state(pos, route.longitude)
+			local venue_reach_radius = math.max(roam_radius,
+				bounded_integer_setting("fm_earth_mob_venue_radius", 128, 10, 1024))
 			local schedule_changed = route.schedule ~= schedule
 			if schedule_changed then
 				route.schedule = schedule
@@ -589,8 +601,8 @@ local home_goal_active = 																																																							
 	}
 					for
 						_,
-								market in ipairs(nearby_anchors(
-										route.home, 7, roam_radius, 32, 16)) do local
+								market in ipairs(venue_reach.entries(route, 7,
+										venue_reach_radius, 32, 16)) do local
 								anchor = market.anchor local key =
 										"market:"..market.key local seats =
 												weekend_seat_count(key, day) local p,
@@ -602,7 +614,7 @@ local home_goal_active = 																																																							
 														route_graph, anchor.route_id, p.y,
 														home.y) and
 										hx *hx + hy *hy + hz *hz
-												<= roam_radius *roam_radius
+												<= venue_reach_radius *venue_reach_radius
 														   and venue_is_open(anchor, day,
 																   timeofday) and
 										freeminer_earth_mobs.check_site(anchor, "")
@@ -615,7 +627,8 @@ local home_goal_active = 																																																							
 										if selected_index then selected =
 												markets[selected_index] end
 								else local venues =
-										nearby_food_venues(route.home) if preferred_venue
+										venue_reach.entries(route, 6, venue_reach_radius,
+											32, 16) if preferred_venue
 										then table.sort(venues,
 												function(a, b) return (
 														a.key == preferred_venue) and
@@ -638,7 +651,7 @@ local home_goal_active = 																																																							
 														venue.anchor.route_id, p.y,
 														route.home.y) and
 										hx *hx + hy *hy + hz *hz
-												<= roam_radius *roam_radius
+												<= venue_reach_radius *venue_reach_radius
 														   and venue_is_open(venue.anchor,
 																   day, timeofday) and
 										freeminer_earth_mobs.check_site(
@@ -652,8 +665,8 @@ local home_goal_active = 																																																							
 										if selected_index then selected =
 												eligible_venues[selected_index] end
 								if not selected and not route_pending then local parks =
-										nearby_open_parks(route.home, day,
-												timeofday) if preferred_venue then
+										venue_reach.parks(route, day, timeofday,
+											venue_reach_radius, 32, 16) if preferred_venue then
 										table.sort(parks,
 												function(a, b) return (
 														a.key == preferred_venue) and
@@ -674,7 +687,7 @@ local home_goal_active = 																																																							
 															park.anchor.route_id, p.y,
 															route.home.y) and
 											hx *hx + hy *hy + hz *hz <=
-													roam_radius *roam_radius
+													venue_reach_radius *venue_reach_radius
 															and freeminer_earth_mobs
 																	.check_site(
 																			park.anchor,
@@ -713,8 +726,8 @@ local home_goal_active = 																																																							
 																			.retry
 																	==
 																	0 then local venues =
-																	nearby_food_venues(
-																			route.home)
+																	venue_reach.entries(route, 6,
+																		venue_reach_radius, 32, 16)
 																			local
 									candidates,
 									targets = {},
@@ -734,7 +747,7 @@ local home_goal_active = 																																																							
 									route_is_compatible(route_graph,
 											venue.anchor.route_id, p.y, route.home.y) and
 									hx * hx + hy * hy + hz * hz
-											<= roam_radius * roam_radius
+											<= venue_reach_radius * venue_reach_radius
 									and venue_is_open(venue.anchor, day, timeofday) and
 									freeminer_earth_mobs.check_site(venue.anchor,
 											"") then candidates[#candidates + 1] =

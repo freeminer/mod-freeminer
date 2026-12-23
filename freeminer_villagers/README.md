@@ -410,6 +410,9 @@ an underground shortage persists a supply-return transition even when another
 resident can continue mining. Stock or supply mutations, node callbacks and
 per-cut safety remain in the ordinary Lua handlers. Full multi-cut reservations
 and automatically generated support/fuel bills are not yet implemented.
+Gallery cancellation saves the job removal first, then releases its stock
+reservation and native lease through the ordinary release API. A failed save
+leaves both job and lease untouched for reconciliation.
 
 Natural terrain, worker access and irrigation can still prevent a usable field.
 The engine fixture has verified wheat growth, harvesting, processing and
@@ -669,6 +672,7 @@ lua mods/freeminer/freeminer_villagers/tests/test_queue.lua
 lua mods/freeminer/freeminer_villagers/tests/test_resident_inventory_delivery.lua
 lua mods/freeminer/freeminer_villagers/tests/test_quarry_cargo_durability.lua
 lua mods/freeminer/freeminer_villagers/tests/test_quarry_descent_exit_guard.lua
+lua mods/freeminer/freeminer_villagers/tests/test_gallery_cancel_lease.lua
 lua mods/freeminer/freeminer_villagers/tests/test_default_gather.lua
 lua mods/freeminer/freeminer_villagers/tests/test_village_work.lua
 lua mods/freeminer/freeminer_villagers/tests/test_job_dependencies.lua
