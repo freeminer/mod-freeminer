@@ -10,6 +10,15 @@ local save = deps.save
 local valid_id = deps.valid_id
 local MAX_JOBS = deps.MAX_JOBS
 
+local function find_job(village, job_id)
+	assert(type(core.native_mob_job_index) == "function",
+		"native villager job index API is unavailable")
+	local index = core.native_mob_job_index(village.jobs, job_id)
+	local job = index and village.jobs[index]
+	if job and job.id == job_id then return job end
+	return nil
+end
+
 function api.queue_gather(village_id, area_id, work, standing, expected_name, planned,
 		drop_name, managed, gallery_plan_id, assigned_resident)
 	if assigned_resident ~= nil and (not gallery_plan_id or not valid_id(assigned_resident)) then
@@ -489,9 +498,8 @@ function api.get_claimed_gather_job(village_id, resident_id, job_id, token)
 	end
 	local village, err = load(village_id)
 	if not village then return nil, err end
-	for _, job in ipairs(village.jobs) do
-		if job.id == job_id and job.kind == "gather" then return copy(job) end
-	end
+	local job = core.native_village_copy_job(village.jobs, job_id, "gather")
+	if job then return job end
 	return nil, "gather job unavailable"
 end
 
@@ -512,20 +520,18 @@ function api.prepare_gather_harvest(village_id, resident_id, job_id, token)
 			return false, "gallery return route is no longer reachable"
 		end
 	end
-	for _, job in ipairs(village.jobs) do
-		if job.id == job_id then
-			if job.harvest_phase then return false, "harvest already started" end
-			job.harvest_phase = "prepared"
-			job.harvest_resident = resident_id
-			job.resident = resident_id
-			if not save(village) then
-				job.harvest_phase, job.harvest_resident, job.resident = nil, nil, nil
-				return false, "could not save harvest intent"
-			end
-			return true
-		end
+	local job = find_job(village, job_id)
+	if not job then return false, "job unavailable" end
+	if job.harvest_phase then return false, "harvest already started" end
+	job.harvest_phase = "prepared"
+	job.harvest_resident = resident_id
+	job.resident = resident_id
+	if not save(village) then
+		job.harvest_phase, job.harvest_resident, job.resident = nil, nil, nil
+		return false, "could not save harvest intent"
 	end
-	return false, "job unavailable"
+	return true
+
 end
 
 function api.finish_gather_harvest(village_id, resident_id, job_id, token, source_guid)
@@ -535,23 +541,23 @@ function api.finish_gather_harvest(village_id, resident_id, job_id, token, sourc
 	if type(source_guid) ~= "string" or #source_guid > 128 then return false, "invalid source" end
 	local village, err = load(village_id)
 	if not village then return false, err end
-	for _, job in ipairs(village.jobs) do
-		if job.id == job_id and job.kind == "gather" and job.harvest_phase == "prepared" and
-				job.harvest_resident == resident_id then
-			if not api.is_safe_node_position(job.work_pos) then return false, "worksite outside node API range" end
-			local node = core.get_node_or_nil(job.work_pos)
-			if not node or node.name == "ignore" or
-					(node.name == job.expected.name and (node.param2 or 0) == job.expected.param2) then
-				return false, "harvest not confirmed"
-			end
-			job.harvest_phase = "harvested"
-			job.source_guid = source_guid
-			if not save(village) then return false, "harvest found but village state could not be saved" end
-			if api._track_harvest_drop then api._track_harvest_drop(village_id, job.id, source_guid) end
-			return true
-		end
+	local job = find_job(village, job_id)
+	if not job or job.kind ~= "gather" or job.harvest_phase ~= "prepared" or
+			job.harvest_resident ~= resident_id then
+		return false, "harvest intent unavailable"
 	end
-	return false, "harvest intent unavailable"
+	if not api.is_safe_node_position(job.work_pos) then return false, "worksite outside node API range" end
+	local node = core.get_node_or_nil(job.work_pos)
+	if not node or node.name == "ignore" or
+			(node.name == job.expected.name and (node.param2 or 0) == job.expected.param2) then
+		return false, "harvest not confirmed"
+	end
+	job.harvest_phase = "harvested"
+	job.source_guid = source_guid
+	if not save(village) then return false, "harvest found but village state could not be saved" end
+	if api._track_harvest_drop then api._track_harvest_drop(village_id, job.id, source_guid) end
+	return true
+
 end
 
 -- A dropped item can expire while its harvested job is still saved. Reset a
@@ -564,31 +570,31 @@ function api.reset_missing_gather_drop(village_id, resident_id, job_id, token,
 	end
 	local village, err = load(village_id)
 	if not village then return false, err end
-	for _, job in ipairs(village.jobs) do
-		if job.id == job_id and job.kind == "gather" and
-				job.harvest_phase == "harvested" and job.source_guid == source_guid then
-			if not api.is_safe_node_position(job.work_pos) then
-				return false, "worksite outside node API range"
-			end
-			local node = core.get_node_or_nil(job.work_pos)
-			if not node or node.name == "ignore" then return false, "worksite unavailable" end
-			if node.name ~= job.expected.name or
-					(node.param2 or 0) ~= (job.expected.param2 or 0) then
-				return false, "resource already changed"
-			end
-			local previous = {job.harvest_phase, job.harvest_resident,
-				job.source_guid, job.resident}
-			job.harvest_phase, job.harvest_resident = nil, nil
-			job.source_guid, job.resident = nil, nil
-			if not save(village) then
-				job.harvest_phase, job.harvest_resident = previous[1], previous[2]
-				job.source_guid, job.resident = previous[3], previous[4]
-				return false, "could not save missing-drop recovery"
-			end
-			return true
-		end
+	local job = find_job(village, job_id)
+	if not job or job.kind ~= "gather" or job.harvest_phase ~= "harvested" or
+			job.source_guid ~= source_guid then
+		return false, "harvested gather job unavailable"
 	end
-	return false, "harvested gather job unavailable"
+	if not api.is_safe_node_position(job.work_pos) then
+		return false, "worksite outside node API range"
+	end
+	local node = core.get_node_or_nil(job.work_pos)
+	if not node or node.name == "ignore" then return false, "worksite unavailable" end
+	if node.name ~= job.expected.name or
+			(node.param2 or 0) ~= (job.expected.param2 or 0) then
+		return false, "resource already changed"
+	end
+	local previous = {job.harvest_phase, job.harvest_resident,
+		job.source_guid, job.resident}
+	job.harvest_phase, job.harvest_resident = nil, nil
+	job.source_guid, job.resident = nil, nil
+	if not save(village) then
+		job.harvest_phase, job.harvest_resident = previous[1], previous[2]
+		job.source_guid, job.resident = previous[3], previous[4]
+		return false, "could not save missing-drop recovery"
+	end
+	return true
+
 end
 
 end

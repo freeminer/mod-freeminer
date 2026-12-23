@@ -228,14 +228,11 @@ function api.reconcile_registered_crop_plant(village_id, job_id, actor, action)
 	if type(job_id) ~= "number" or job_id % 1 ~= 0 then
 		return false, "invalid plant job"
 	end
-	local job, index
-	for i, candidate in ipairs(village.jobs) do
-		if candidate.id == job_id and candidate.kind == "plant_crop" then
-			job, index = candidate, i
-			break
-		end
+	local index = core.native_mob_job_index(village.jobs, job_id)
+	local job = index and village.jobs[index]
+	if not job or job.kind ~= "plant_crop" or job.actor ~= actor then
+		return false, "plant job unavailable"
 	end
-	if not job or job.actor ~= actor then return false, "plant job unavailable" end
 	local active_job = job.resident and api.get_resident_job(village_id, job.resident)
 	if active_job and active_job.id == job_id then return false, "plant job is leased" end
 	local crop = crop_from_seed(job.seed_name)

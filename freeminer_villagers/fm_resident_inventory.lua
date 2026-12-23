@@ -142,52 +142,10 @@ local function stow_resident_carry(village_id, resident_id, lease)
 	local village = api._load(village_id)
 	local resident = village and village.residents and village.residents[resident_id]
 	if not resident or resident.transfer or (resident.carried or "") == "" then return false end
-	local inventory = api._copy(resident.inventory or {})
-	local native_stow = false
-	if type(core.native_mob_resident_inventory_stow_plan) == "function" then
-		local ok, plan = pcall(core.native_mob_resident_inventory_stow_plan,
-			inventory, resident.carried, api.resident_inventory_size)
-		if ok and plan == false then return false end
-		if ok and type(plan) == "table" then
-			local valid = true
-			for _, change in ipairs(plan) do
-				if type(change) ~= "table" or type(change.index) ~= "number" or
-						change.index ~= math.floor(change.index) or change.index < 1 or
-						change.index > api.resident_inventory_size or
-						type(change.stack) ~= "string" then
-					valid = false
-					break
-				end
-			end
-			if valid and #plan > 0 then
-				for _, change in ipairs(plan) do
-					inventory[change.index] = change.stack
-				end
-				native_stow = true
-			end
-		end
-	end
-	local remainder = ItemStack(resident.carried)
-	if not native_stow then
-		for index = 1, api.resident_inventory_size do
-			local stack = ItemStack(inventory[index] or "")
-			if stack:get_name() == remainder:get_name() and not stack:is_empty() then
-				remainder = stack:add_item(remainder)
-				inventory[index] = stack:to_string()
-			end
-			if remainder:is_empty() then break end
-		end
-		if not remainder:is_empty() then
-			for index = 1, api.resident_inventory_size do
-				if ItemStack(inventory[index] or ""):is_empty() then
-					local stored = remainder:take_item(remainder:get_count())
-					inventory[index] = stored:to_string()
-					break
-				end
-			end
-		end
-		if not remainder:is_empty() then return false end
-	end
+	local inventory = core.native_village_apply_stow_plan(
+		resident.inventory or {}, resident.carried,
+		api.resident_inventory_size, false)
+	if not inventory then return false end
 	local previous_inventory, previous_carried = resident.inventory, resident.carried
 	resident.inventory, resident.carried = inventory, ""
 	if not api._save(village) then
@@ -215,40 +173,16 @@ function api.take_resident_inventory_item(village_id, resident_id, lease, name, 
 	local resident = village and village.residents and village.residents[resident_id]
 	if not resident or resident.transfer or (resident.carried or "") ~= "" then return false end
 	local requested = math.max(1, math.floor(tonumber(count) or 1))
-	local inventory = api._copy(resident.inventory or {})
-	if type(core.native_mob_resident_inventory_take_plan) == "function" then
-		local ok, plan = pcall(core.native_mob_resident_inventory_take_plan,
-			inventory, name, requested)
-		if ok and plan == false then return false end
-		if ok and type(plan) == "table" and
-				type(plan.index) == "number" and plan.index == math.floor(plan.index) and
-				plan.index >= 1 and plan.index <= api.resident_inventory_size and
-				type(plan.remaining) == "string" and type(plan.taken) == "string" then
-			inventory[plan.index] = plan.remaining
-			local previous_inventory, previous_carried = resident.inventory, resident.carried
-			resident.inventory, resident.carried = inventory, plan.taken
-			if not api._save(village) then
-				resident.inventory, resident.carried = previous_inventory, previous_carried
-				return false
-			end
-			return true
-		end
+	local plan = core.native_village_apply_take_plan(resident.inventory or {},
+		name, requested)
+	if not plan then return false end
+	local previous_inventory, previous_carried = resident.inventory, resident.carried
+	resident.inventory, resident.carried = plan.inventory, plan.taken
+	if not api._save(village) then
+		resident.inventory, resident.carried = previous_inventory, previous_carried
+		return false
 	end
-	for index = 1, api.resident_inventory_size do
-		local stack = ItemStack(inventory[index] or "")
-		if stack:get_name() == name and stack:get_count() >= requested then
-			local taken = stack:take_item(requested)
-			inventory[index] = stack:to_string()
-			local previous_inventory, previous_carried = resident.inventory, resident.carried
-			resident.inventory, resident.carried = inventory, taken:to_string()
-			if not api._save(village) then
-				resident.inventory, resident.carried = previous_inventory, previous_carried
-				return false
-			end
-			return true
-		end
-	end
-	return false
+	return true
 end
 
 function api.stow_harvest(village_id, resident_id, lease)
@@ -256,67 +190,29 @@ function api.stow_harvest(village_id, resident_id, lease)
 	local village = api._load(village_id)
 	local resident = village and village.residents[resident_id]
 	if not resident or resident.transfer or (resident.carried or "") == "" then return false end
-	for _, job in ipairs(village.jobs) do
-		if job.id == lease.job_id and job.kind == "gather" and job.harvest_phase == "harvested" and
-				job.resident == resident_id then
-			local inventory = api._copy(resident.inventory or {})
-			local native_stow = false
-			if type(core.native_mob_resident_inventory_stow_plan) == "function" then
-				local ok, plan = pcall(core.native_mob_resident_inventory_stow_plan,
-					inventory, resident.carried, api.resident_inventory_size, true)
-				if ok and plan == false then return false end
-				if ok and type(plan) == "table" then
-					local valid = #plan > 0
-					for _, change in ipairs(plan) do
-						if type(change) ~= "table" or type(change.index) ~= "number" or
-								change.index ~= math.floor(change.index) or change.index < 1 or
-								change.index > api.resident_inventory_size or
-								type(change.stack) ~= "string" then
-							valid = false
-							break
-						end
-					end
-					if valid then
-						for _, change in ipairs(plan) do
-							inventory[change.index] = change.stack
-						end
-						native_stow = true
-					end
-				end
-			end
-			local remainder = ItemStack(resident.carried)
-			if not native_stow then
-				for index, value in ipairs(inventory) do
-					local stack = ItemStack(value)
-					if stack:get_name() == remainder:get_name() then
-						remainder = stack:add_item(remainder)
-						inventory[index] = stack:to_string()
-					end
-					if remainder:is_empty() then break end
-				end
-				if not remainder:is_empty() then
-					if #inventory >= api.resident_inventory_size then return false end
-					inventory[#inventory+1] = remainder:to_string()
-				end
-			end
-			local previous_inventory, previous_carried = resident.inventory, resident.carried
-			local previous_quarry_cargo, previous_collected =
-				resident.quarry_cargo, job.cargo_collected
-			resident.inventory, resident.carried = inventory, ""
-			if job.area_id == api.quarry_descent_area_id then
-				resident.quarry_cargo = true
-			end
-			job.cargo_collected = true
-			if not api._save(village) then
-				resident.inventory, resident.carried = previous_inventory, previous_carried
-				resident.quarry_cargo, job.cargo_collected =
-					previous_quarry_cargo, previous_collected
-				return false
-			end
-			return true
-		end
+	local index = core.native_mob_job_index(village.jobs, lease.job_id)
+	local job = index and village.jobs[index]
+	if not job or job.kind ~= "gather" or job.harvest_phase ~= "harvested" or
+			job.resident ~= resident_id then return false end
+	local inventory = core.native_village_apply_stow_plan(
+		resident.inventory or {}, resident.carried,
+		api.resident_inventory_size, true)
+	if not inventory then return false end
+	local previous_inventory, previous_carried = resident.inventory, resident.carried
+	local previous_quarry_cargo, previous_collected =
+		resident.quarry_cargo, job.cargo_collected
+	resident.inventory, resident.carried = inventory, ""
+	if job.area_id == api.quarry_descent_area_id then
+		resident.quarry_cargo = true
 	end
-	return false
+	job.cargo_collected = true
+	if not api._save(village) then
+		resident.inventory, resident.carried = previous_inventory, previous_carried
+		resident.quarry_cargo, job.cargo_collected =
+			previous_quarry_cargo, previous_collected
+		return false
+	end
+	return true
 end
 
 local function build_batch_context(village, resident)

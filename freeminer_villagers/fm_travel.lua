@@ -11,17 +11,15 @@ local save = deps.save
 local travel_by_object = {}
 local function queued_job(village, job_id)
 	local jobs = village and village.jobs or {}
-	if type(core.native_mob_job_index) == "function" then
-		local ok, index = pcall(core.native_mob_job_index, jobs, job_id)
-		if ok and type(index) == "number" and index % 1 == 0 and index >= 1 and
-				index <= #jobs then
-			local job = jobs[index]
-			if type(job) == "table" and job.id == job_id then return index, job end
-		end
+	assert(type(core.native_mob_job_index) == "function",
+		"native villager job index API is unavailable")
+	local index = core.native_mob_job_index(jobs, job_id)
+	if type(index) == "number" and index % 1 == 0 and index >= 1 and
+			index <= #jobs then
+		local job = jobs[index]
+		if type(job) == "table" and job.id == job_id then return index, job end
 	end
-	for index, job in ipairs(jobs) do
-		if job.id == job_id then return index, job end
-	end
+	return nil
 end
 local function sweep_travel_leases()
 	if type(core.native_mob_travel_sweep) == "function" then

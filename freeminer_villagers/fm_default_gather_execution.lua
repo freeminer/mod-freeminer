@@ -2,16 +2,10 @@
 return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, started)
 	local function stable_mining_support(node)
 		if not node or node.name == "ignore" then return false end
-		if type(core.native_mob_stable_mining_support) == "function" then
-			local ok, result = pcall(core.native_mob_stable_mining_support, node.name)
-			if ok and type(result) == "boolean" then return result end
-		end
-		local def = core.registered_nodes[node.name]
-		return def and def.walkable and (def.damage_per_second or 0) <= 0 and
-				(def.liquidtype == nil or def.liquidtype == "none") and
-				core.get_item_group(node.name, "falling_node") <= 0 and
-				core.get_item_group(node.name, "water") <= 0 and
-				core.get_item_group(node.name, "lava") <= 0
+		assert(type(core.native_mob_stable_mining_support) == "function",
+			"native stable mining support API is unavailable")
+		local ok, result = pcall(core.native_mob_stable_mining_support, node.name)
+		return ok and result == true
 	end
 
 	-- Avoid sending an unequipped worker to a resource another resident can
@@ -383,22 +377,16 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 			return nil
 		end
 		local village = api._load(village_id)
-		local current
-		for _, candidate in ipairs(village and village.jobs or {}) do
-			if candidate.id == lease.job_id and candidate.kind == "gather" then
-				current = candidate
-				break
-			end
-		end
-		if not current or current.harvest_phase ~= "harvested" or
-				current.source_guid ~= job.source_guid then return nil end
-		local previous = current.pickup_failures
-		current.pickup_failures = math.min(3, (tonumber(previous) or 0) + 1)
+		if not village then return nil end
+		local index, previous, failures =
+			core.native_village_record_pickup_failure(village.jobs, lease.job_id,
+				job.source_guid)
+		if not index then return nil end
 		if not api._save(village) then
-			current.pickup_failures = previous
+			village.jobs[index].pickup_failures = previous
 			return nil
 		end
-		return current.pickup_failures
+		return failures
 	end
 
 	function api.abandon_unreachable_pickup(village_id, resident_id, lease)

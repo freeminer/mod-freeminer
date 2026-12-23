@@ -15,19 +15,17 @@ return function(api, helpers)
 
 	local function current_build_job(village, job_id)
 		local jobs = village and village.jobs or {}
-		if type(core.native_mob_job_index) == "function" then
-			local ok, index = pcall(core.native_mob_job_index, jobs, job_id)
-			if ok and type(index) == "number" and index % 1 == 0 and index >= 1 and
-					index <= #jobs then
-				local job = jobs[index]
-				if type(job) == "table" and job.id == job_id and job.kind == "build" then
-					return job
-				end
+		assert(type(core.native_mob_job_index) == "function",
+			"native villager job index API is unavailable")
+		local index = core.native_mob_job_index(jobs, job_id)
+		if type(index) == "number" and index % 1 == 0 and index >= 1 and
+				index <= #jobs then
+			local job = jobs[index]
+			if type(job) == "table" and job.id == job_id and job.kind == "build" then
+				return job
 			end
 		end
-		for _, job in ipairs(jobs) do
-			if job.id == job_id and job.kind == "build" then return job end
-		end
+		return nil
 	end
 
 	local function prefetch_build_materials(village_id, resident_id, job, object, lease)

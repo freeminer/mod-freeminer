@@ -541,14 +541,8 @@ function api.return_unplanted_seed(village_id, resident_id, job_id, actor, token
 			not api.has_job_lease(village_id, resident_id, job_id, token) then
 		return false
 	end
-	local job
-	for _, candidate in ipairs(village.jobs) do
-		if candidate.id == job_id and (candidate.kind == "replant" or
-				candidate.kind == "plant_crop" or candidate.kind == "plant_wheat") then
-			job = candidate
-			break
-		end
-	end
+	local index = core.native_mob_job_index(village.jobs, job_id)
+	local job = index and village.jobs[index]
 	if not job or (job.kind ~= "replant" and job.kind ~= "plant_crop" and
 			job.kind ~= "plant_wheat") or job.actor ~= actor or
 			(job.resident and job.resident ~= resident_id) or

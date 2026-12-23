@@ -30,6 +30,11 @@ local function job_priority(job)
 end
 
 function api.select_resident_role(village, next_population, food)
+	if type(core.native_village_select_resident_role) == "function" then
+		local role = core.native_village_select_resident_role(village,
+			next_population, food)
+		if type(role) == "string" then return role end
+	end
 	local counts, demands, jobs = {}, {}, {}
 	for _, resident in pairs(village.residents or {}) do
 		local role = resident.role

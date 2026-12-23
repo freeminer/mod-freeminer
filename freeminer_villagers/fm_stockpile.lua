@@ -78,61 +78,10 @@ local reservations = {}
 local active_reservations
 
 local function pending_slots(village_id, except_resident, except_job)
-	local locked, hard_locked, sapling_counts = {}, {}, {}
 	local village = api.get(village_id)
-	if not village then return locked, sapling_counts, hard_locked end
-	for id, resident in pairs(village.residents) do
-		local transfer = resident.transfer
-		if id ~= except_resident and transfer and type(transfer.index) == "number" and transfer.index >= 1 and
-				transfer.index <= 32 then
-			locked[transfer.index], hard_locked[transfer.index] = true, true
-		end
-	end
-	for _, job in ipairs(village.jobs or {}) do
-		if job.kind == "process" and job.processing_phase and not job.processed then
-			for index in pairs(job.slots or {}) do
-				if type(index) == "number" and index % 1 == 0 and index >= 1 and index <= 32 then
-					locked[index], hard_locked[index] = true, true
-				end
-			end
-			local index = job.output_slot and job.output_slot.index
-			if type(index) == "number" and index % 1 == 0 and index >= 1 and index <= 32 then
-				locked[index], hard_locked[index] = true, true
-			end
-		end
-		local reservation = job.sapling_reservation
-		if job.id ~= except_job and reservation and not job.seed_before and
-				type(reservation.index) == "number" and reservation.index % 1 == 0 and
-				reservation.index >= 1 and reservation.index <= 32 and
-				type(reservation.name) == "string" and
-				type(reservation.count) == "number" and reservation.count >= 1 then
-			locked[reservation.index] = true
-			sapling_counts[reservation.index] =
-				(sapling_counts[reservation.index] or 0) + reservation.count
-		end
-	end
-	for _, operation in pairs(village.operations or {}) do
-		if type(operation) == "table" and operation.phase == "prepared" and
-				(operation.kind == "shop_purchase" or operation.kind == "shop_sale" or
-					operation.kind == "player_delivery" or
-					(operation.kind == nil and type(operation.delivered) == "string" and
-						type(operation.slot) == "number")) then
-			local changes = operation.stock_changes
-			if type(changes) ~= "table" and type(operation.slot) == "number" then
-				-- Retain destination and reward locks for legacy delivery intents.
-				changes = {[operation.slot] = true}
-				if type(operation.reward_slot) == "number" then
-					changes[operation.reward_slot] = true
-				end
-			end
-			for index in pairs(changes or {}) do
-				if type(index) == "number" and index % 1 == 0 and index >= 1 and index <= 32 then
-					locked[index], hard_locked[index] = true, true
-				end
-			end
-		end
-	end
-	return locked, sapling_counts, hard_locked
+	if not village then return {}, {}, {} end
+	return core.native_village_stock_pending_slots(village, except_resident,
+		except_job)
 end
 
 function api._release_stock_reservation(id,resid,jobid,token)
@@ -338,10 +287,8 @@ function api.reserve_stockpile(village_id, resident_id, job_id, token, actor, re
 	local entries = active_reservations(village_id, stacks)
 	if entries[job_id] then return false, "job already reserved" end
 	local village = api.get(village_id)
-	local sapling_reservation
-	for _, job in ipairs(village and village.jobs or {}) do
-		if job.id == job_id then sapling_reservation = job.sapling_reservation; break end
-	end
+	local sapling_reservation = village and core.native_village_job_field(
+		village.jobs, job_id, "sapling_reservation")
 	if sapling_reservation then
 		local name, index = sapling_reservation.name, sapling_reservation.index
 		if #names ~= 1 or requested[name] ~= sapling_reservation.count or
@@ -420,84 +367,17 @@ function api.get_stock_shortages(village_id, actor)
 	if not village then return nil, err end
 	local stacks, stock_error = api.get_stockpile(village_id, actor)
 	if not stacks then return nil, stock_error end
-	local counts = {}
-	for _, value in ipairs(stacks) do
-		local stack = ItemStack(value)
-		if not stack:is_empty() then
-			local name = stack:get_name()
-			counts[name] = (counts[name] or 0) + stack:get_count()
-		end
-	end
-	local locked, reserved = {}, {}
 	local locked_slots = pending_slots(village_id)
-	for _, reservation in pairs(active_reservations(village_id, stacks)) do
-		for index, slot in pairs(reservation.slots) do
-			locked_slots[index] = true
-			reserved[slot.name] = (reserved[slot.name] or 0) + slot.count
-		end
-	end
-	for index in pairs(locked_slots) do
-		local stack = ItemStack(stacks[index] or "")
-		if not stack:is_empty() then
-			local name = stack:get_name()
-			locked[name] = (locked[name] or 0) + stack:get_count()
-		end
-	end
-	local residents, carried, pending_by_item, pending_transfer_count = 0, {}, {}, 0
-	local function mark_pending(value, seen)
-		if type(value) ~= "string" or value == "" then return false end
-		local stack = ItemStack(value)
-		if stack:is_empty() then return false end
-		local name = stack:get_name()
-		if seen[name] then return true end
-		seen[name] = true
-		pending_by_item[name] = (pending_by_item[name] or 0) + 1
-		return true
-	end
-	local unknown_pending_count = 0
-	for _, resident in pairs(village.residents) do
-		residents = residents + 1
-		for _, value in ipairs(resident.inventory or {}) do
-			local stack = ItemStack(value)
-			if not stack:is_empty() then
-				local name = stack:get_name()
-				carried[name] = (carried[name] or 0) + stack:get_count()
-			end
-		end
-		if resident.transfer then
-			-- Suppress work for the item involved in this transfer only. Other
-			-- residents can keep gathering and processing unrelated shortages.
-			pending_transfer_count = pending_transfer_count + 1
-			local transfer = resident.transfer
-			local seen = {}
-			if transfer.kind ~= "wield" then
-				mark_pending(transfer.carried_before, seen)
-				mark_pending(transfer.carried_after, seen)
-				if transfer.kind == "meal" then
-					mark_pending(transfer.before, seen)
-					mark_pending(transfer.after, seen)
-				end
-			end
-			if not next(seen) and transfer.kind ~= "wield" then
-				-- A legacy or damaged journal without item names cannot be safely
-				-- scoped, so keep its conservative village-wide gate.
-				unknown_pending_count = unknown_pending_count + 1
-			end
-		else
-			local stack = ItemStack(resident.carried or "")
-			if not stack:is_empty() then
-				local name = stack:get_name()
-				carried[name] = (carried[name] or 0) + stack:get_count()
-			end
-		end
-	end
-	local desired_by_item = {}
-	for name, target in pairs(village.stock_targets or {}) do
-		if type(target) == "table" and type(target.base) == "number" and
-				type(target.per_resident) == "number" then
-			desired_by_item[name] = target.base + target.per_resident * residents
-		end
-	end
+	local locks = active_reservations(village_id, stacks)
+	local inputs = core.native_village_stock_inputs(village, stacks, locks,
+		locked_slots)
+	if not inputs then return nil, "native stock inputs unavailable" end
+	local counts, locked, reserved = inputs.counts, inputs.locked, inputs.reserved
+	local residents, carried = inputs.residents, inputs.carried
+	local pending_by_item = inputs.pending_by_item
+	local pending_transfer_count = inputs.pending_transfer_count
+	local unknown_pending_count = inputs.unknown_pending_count
+	local max_targets, add_targets = {}, {}
 	-- A flexible starter house cannot be admitted until its whole bill is in
 	-- stock. Advertise the bill while someone is homeless and no house project
 	-- has been admitted; once admitted the normal project bill takes over.
@@ -518,7 +398,7 @@ function api.get_stock_shortages(village_id, actor)
 		local bill = template and api.get_template_materials(template)
 		for name, count in pairs(bill or {}) do
 			if type(name) == "string" and type(count) == "number" and count > 0 then
-				desired_by_item[name] = math.max(desired_by_item[name] or 0, count)
+				max_targets[name] = math.max(max_targets[name] or 0, count)
 			end
 		end
 	end
@@ -531,33 +411,14 @@ function api.get_stock_shortages(village_id, actor)
 				for name, count in pairs(bill) do
 					if name ~= "actor" and name ~= "project" and
 							type(count) == "number" and count > 0 then
-						desired_by_item[name] = (desired_by_item[name] or 0) + count
+						add_targets[name] = (add_targets[name] or 0) + count
 					end
 				end
 			end
 		end
 	end
-	for name, count in pairs(village.job_stock_targets or {}) do
-		if type(count) == "number" and count > 0 then
-			desired_by_item[name] = (desired_by_item[name] or 0) + count
-		end
-	end
-	local result = {}
-	for name, desired in pairs(desired_by_item) do
-		local available = (counts[name] or 0) - (locked[name] or 0)
-		-- `shortage` is the amount missing from unlocked stock. `unmet` is the
-		-- actual reserve deficit after counting stock already earmarked in locked
-		-- slots and items carried by residents.
-		local unmet = math.max(0, desired - (counts[name] or 0) - (carried[name] or 0))
-		result[#result + 1] = {name = name, desired = desired, available = available,
-			carried = carried[name] or 0,
-			pending_transfers = (pending_by_item[name] or 0) + unknown_pending_count,
-			pending_transfer_count = pending_transfer_count,
-			reserved = reserved[name] or 0, locked = locked[name] or 0,
-			shortage = math.max(0, desired - available), unmet = unmet}
-	end
-	table.sort(result, function(a, b) return a.name < b.name end)
-	return result
+	return core.native_village_stock_shortages(village, inputs, max_targets,
+		add_targets)
 end
 
 -- Older game adapters may expose only the unlocked-stock shortage. That
@@ -586,27 +447,6 @@ function api.unmet_stock_count(shortage)
 end
 
 -- Values are whole meals per item, supplied by the game food adapter.
-local function transfer_food_status(transfer, meal_values)
-	if type(transfer) ~= "table" then return nil end
-	if transfer.kind == "meal" then return true end
-	-- These journals do not change stockpile contents.
-	if transfer.kind == "wield" or transfer.kind == "dropped" then return false end
-	local inspected = false
-	for _, field in ipairs({"before", "after", "carried_before", "carried_after"}) do
-		local value = transfer[field]
-		if type(value) == "string" then
-			inspected = true
-			if value ~= "" then
-				local stack = ItemStack(value)
-				if stack:is_empty() then return nil end
-				if (meal_values[stack:get_name()] or 0) > 0 then return true end
-			end
-		end
-	end
-	if inspected then return false end
-	return nil
-end
-
 function api.get_food_reserve(village_id, actor, meal_values, meals_per_resident)
 	if type(meal_values) ~= "table" or type(meals_per_resident) ~= "number" or
 			meals_per_resident ~= math.floor(meals_per_resident) or
@@ -629,27 +469,6 @@ function api.get_food_reserve(village_id, actor, meal_values, meals_per_resident
 	for _, reservation in pairs(locks) do
 		for index in pairs(reservation.slots) do locked[index] = true end
 	end
-	local meals, residents, pending_transfers = 0, 0, 0
-	for _, resident in pairs(village.residents) do
-		residents = residents + 1
-		local transfer = resident.transfer
-		if transfer then
-			local touches_food = transfer_food_status(transfer, meal_values)
-			if touches_food ~= false then
-				pending_transfers = pending_transfers + 1
-			end
-			if type(transfer.index) == "number" and transfer.index >= 1 and transfer.index <= 32 then
-				locked[transfer.index] = true
-			end
-		end
-	end
-	for index, value in ipairs(stacks) do
-		if not locked[index] then
-			local stack = ItemStack(value)
-			meals = meals + stack:get_count() * (meal_values[stack:get_name()] or 0)
-		end
-	end
-	return {meals = meals, residents = residents,
-			daily_budget = residents * meals_per_resident,
-			pending_transfers = pending_transfers, reliable = pending_transfers == 0}
+	return core.native_village_food_reserve(stacks, village.residents, locks, locked,
+		meal_values, meals_per_resident)
 end

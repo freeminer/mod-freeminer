@@ -73,11 +73,9 @@ function api.pickup_dropped_item(village_id, resident_id, job_id, token, actor, 
 		return false, "invalid pickup count"
 	end
 	if not api.has_job_lease(village_id, resident_id, job_id, token) then return false, "lease not held" end
-	local job, area
-	for _, candidate in ipairs(village.jobs) do
-		if candidate.id == job_id and candidate.kind == "gather" then job = candidate; break end
-	end
-	if not job or job.actor ~= actor or (job.drop_name or job.expected.name) ~= expected_name then
+	local job, area = find_job(village, job_id)
+	if not job or job.kind ~= "gather" or job.actor ~= actor or
+			(job.drop_name or job.expected.name) ~= expected_name then
 		return false, "item not authorized by gather job"
 	end
 	for _, candidate in ipairs(village.resource_areas or {}) do
@@ -223,11 +221,10 @@ end
 function api.recover_gather_harvest(village_id, job_id, actor, action, source_guid)
 	local village, err = load(village_id)
 	if not village then return false, err end
-	local job
-	for _, candidate in ipairs(village.jobs) do
-		if candidate.id == job_id and candidate.kind == "gather" then job = candidate; break end
+	local job = find_job(village, job_id)
+	if not job or job.kind ~= "gather" or job.harvest_phase ~= "prepared" then
+		return false, "no prepared harvest"
 	end
-	if not job or job.harvest_phase ~= "prepared" then return false, "no prepared harvest" end
 	if type(actor) ~= "string" or actor ~= job.actor then return false, "invalid actor" end
 	local area
 	for _, candidate in ipairs(village.resource_areas or {}) do

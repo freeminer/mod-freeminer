@@ -679,16 +679,13 @@ local function gather_site_key(village_id, pos)
 end
 
 local function find_job_index(jobs, job_id)
-	if core.native_mob_job_index then
-		local index = core.native_mob_job_index(jobs, job_id)
-		if type(index) == "number" and index % 1 == 0 and index >= 1 and
-				index <= #jobs and type(jobs[index]) == "table" and
-				jobs[index].id == job_id then
-			return index
-		end
-	end
-	for index, job in ipairs(jobs) do
-		if job.id == job_id then return index end
+	assert(type(core.native_mob_job_index) == "function",
+		"native villager job index API is unavailable")
+	local index = core.native_mob_job_index(jobs, job_id)
+	if type(index) == "number" and index % 1 == 0 and index >= 1 and
+			index <= #jobs and type(jobs[index]) == "table" and
+			jobs[index].id == job_id then
+		return index
 	end
 	return nil
 end

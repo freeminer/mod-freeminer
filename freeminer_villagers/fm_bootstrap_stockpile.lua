@@ -458,12 +458,12 @@ local function queue_survivor_wood(village, resident_id, object)
 	local job_id = api.queue_gather(village.id, area.id, work, standing, node.name, true, node.name)
 	if not job_id then return nil, "wood recovery job was rejected" end
 	local updated = api._load(village.id)
-	for _, job in ipairs(updated and updated.jobs or {}) do
-		if job.id == job_id then
-			job.resident, job.priority, job.stockpile_recovery_wood = resident_id, 100, true
-			if api._save(updated) then return job_id end
-			return nil, "wood recovery job ownership could not be saved"
-		end
+	local index = updated and core.native_mob_job_index(updated.jobs, job_id)
+	if index then
+		local job = updated.jobs[index]
+		job.resident, job.priority, job.stockpile_recovery_wood = resident_id, 100, true
+		if api._save(updated) then return job_id end
+		return nil, "wood recovery job ownership could not be saved"
 	end
 	return nil, "wood recovery job disappeared after queueing"
 end
