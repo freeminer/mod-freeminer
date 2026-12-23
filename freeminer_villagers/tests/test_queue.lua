@@ -74,6 +74,9 @@ core = {
 	native_mob_route_cache_clear = function(context) context:close() end,
 	registered_nodes = {air={walkable=false},["default:dirt"]={walkable=true}},
 }
+
+dofile("mods/freeminer/freeminer_villagers/tests/test_village_native_stubs.lua").install(core)
+
 dofile("mods/freeminer/freeminer_villagers/tests/native_claim_stub.lua")
 local path = "mods/freeminer/freeminer_villagers/init.lua"
 ticks = {}
@@ -743,9 +746,15 @@ auto_resident.status = "arrived"
 run_ticks()
 run_ticks()
 assert(v.get_resident_carry("auto", "worker").stack == "")
-assert(v.get_resident_carry("auto", "worker").transfer.phase == "committed")
+assert(not v.get_resident_carry("auto", "worker").transfer,
+	"an acknowledged committed delivery must not leave a transfer journal")
 assert(slots[1] == "example:wood 4 17 metadata")
-assert(v.reconcile_carry_transfer("auto", "worker", "alice", true) == "committed")
+do
+	local reconciled, reconcile_reason =
+		v.reconcile_carry_transfer("auto", "worker", "alice", true)
+	assert(not reconciled and reconcile_reason == "no transfer",
+		"reconciling a completed delivery must be an idempotent no-op")
+end
 run_ticks()
 for _, job in ipairs(v.get("auto").jobs) do assert(job.id ~= delivery) end
 protected = true

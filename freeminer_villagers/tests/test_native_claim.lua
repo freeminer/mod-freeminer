@@ -42,8 +42,10 @@ core = {
 		return 2
 	end,
 }
+dofile("mods/freeminer/freeminer_villagers/tests/test_village_native_stubs.lua").install(core)
 local route_calls=0
-local api={inherited_job_priorities=function() return {[200]=80} end}
+local api={inherited_job_priorities=function() return {[200]=80} end,
+	resident_inventory_size=8}
 dofile("mods/freeminer/freeminer_villagers/fm_job_claim.lua")({
 	api=api,copy=copy,
 	load=function(id) assert(id=="v"); return village end,

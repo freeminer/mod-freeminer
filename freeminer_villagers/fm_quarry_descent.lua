@@ -548,6 +548,18 @@ function api.resident_is_in_quarry(village_id, object)
 		y=math.floor(pos.y+0.5),z=math.floor(pos.z+0.5)}, AREA) ~= nil
 end
 
+local function save_quarry_cargo_state(village, resident, value)
+	local previous = resident.quarry_cargo
+	resident.quarry_cargo = value
+	if api._save(village) then return true end
+	resident.quarry_cargo = previous
+	if core.log then
+		core.log("warning", "[fm_villagers] event=quarry_cargo_save_failed village=" ..
+			tostring(village.id) .. " resident=" .. tostring(resident.id))
+	end
+	return false
+end
+
 function api.quarry_cargo_return_needed(village_id,resident_id,object)
 	local village=api.get(village_id)
 	local resident=village and village.residents and village.residents[resident_id]
@@ -567,11 +579,9 @@ function api.quarry_cargo_return_needed(village_id,resident_id,object)
 				type(decision.action)=="string" and
 				type(decision.return_needed)=="boolean" then
 			if decision.action=="set" then
-				resident.quarry_cargo=true
-				api._save(village)
+				if not save_quarry_cargo_state(village,resident,true) then decision=nil end
 			elseif decision.action=="clear" then
-				resident.quarry_cargo=nil
-				api._save(village)
+				if not save_quarry_cargo_state(village,resident,nil) then decision=nil end
 			elseif decision.action~="none" then
 				decision=nil
 			end
@@ -585,13 +595,11 @@ function api.quarry_cargo_return_needed(village_id,resident_id,object)
 			return api.resident_inventory_quarry_batch_full and
 				api.resident_inventory_quarry_batch_full(resident,summary) or false
 		end
-		resident.quarry_cargo=nil
-		api._save(village)
+		if not save_quarry_cargo_state(village,resident,nil) then return false end
 		return false
 	end
 	if has_cargo and in_quarry then
-		resident.quarry_cargo=true
-		api._save(village)
+		if not save_quarry_cargo_state(village,resident,true) then return false end
 		return api.resident_inventory_quarry_batch_full and
 			api.resident_inventory_quarry_batch_full(resident,summary) or false
 	end
@@ -612,6 +620,15 @@ local function active_descent_cut(village, plan)
 				job.managed_adapter == "quarry_descent" and
 				api.validate_quarry_descent_cut(village.id, job) then
 			return job.id
+		end
+	end
+end
+
+local function active_descent_resident(village)
+	for _, worker in ipairs(api._active_workers or {}) do
+		if worker.village == village.id and worker.object and
+				api.resident_is_in_quarry(village.id, worker.object) then
+			return worker.resident
 		end
 	end
 end
@@ -792,6 +809,12 @@ function api.plan_quarry_descent(village)
 			if active_job then
 				plan_diagnostic(village, "keeping saved descent while active cut " .. active_job .. " completes")
 				return active_job
+			end
+			local active_resident = active_descent_resident(village)
+			if active_resident then
+				plan_diagnostic(village, "keeping saved descent while resident " ..
+					tostring(active_resident) .. " remains inside")
+				return nil
 			end
 			if not valid then
 				plan_diagnostic(village, "saved descent invalid at step " ..

@@ -54,6 +54,7 @@ core = {
 	get_item_group = function() return 0 end,
 	registered_nodes = {air={walkable=false}},
 }
+dofile("mods/freeminer/freeminer_villagers/tests/test_village_native_stubs.lua").install(core)
 dofile("mods/freeminer/freeminer_villagers/tests/native_claim_stub.lua")
 dofile("mods/freeminer/freeminer_villagers/init.lua")
 local api = assert(freeminer_villagers)

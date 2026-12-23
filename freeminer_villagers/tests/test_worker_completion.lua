@@ -58,7 +58,7 @@ local step=dofile("mods/freeminer/freeminer_villagers/fm_worker_step.lua")({
 	postpone=function() postponed=postponed+1;return true end,
 	queue_path_hole_repair=function() end,
 	record_postponed_failure=function() recovery_recorded=recovery_recorded+1 end,
-	retry_after={},retry_key=function() return "retry" end,
+	retry_after={},retry_key=function() return "retry" end,village_brain={},
 	retry_set=function() return true end,same_position=function() return false end,
 })
 local travel

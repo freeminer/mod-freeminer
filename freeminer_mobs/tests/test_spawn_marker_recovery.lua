@@ -10,14 +10,20 @@ local storage = {
 }
 local full_info_calls = 0
 local globalsteps = {}
-local core = {
+local engine = core
+if type(engine) ~= "table" or
+		type(engine.native_mob_spawn_storage_context) ~= "function" then
+	return
+end
+local core = setmetatable({
  log = function() end,
 	register_globalstep = function(fn) globalsteps[#globalsteps + 1] = fn end,
- register_on_shutdown = function() end,
+	register_native_periodic_step = function() return false end,
+	register_on_shutdown = function() end,
 	get_native_mob_identity = function() return nil end,
 	get_native_mob_info = function() full_info_calls = full_info_calls + 1; return nil end,
- get_objects_inside_radius = function() return {} end,
-}
+	get_objects_inside_radius = function() return {} end,
+}, {__index = engine})
 local api = dofile('mods/freeminer/freeminer_mobs/fm_mob_spawn_storage.lua')(
  core, storage, 30000, 1875)
 assert(api.ensure_markers_loaded(200))

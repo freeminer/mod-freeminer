@@ -17,7 +17,9 @@ adapters.
   resident even with eight inventory entries: pickup uses the exact carried-item
   transfer, then normal stowing or carried delivery. Claim eligibility is not
   based on the raw inventory array length. Exact source and transfer ownership
-  remain authoritative.
+  remain authoritative. Harvest stowing and quarry return flags are committed
+  atomically: a failed save restores resident inventory, carried cargo, job
+  collection state, and the previous durable return marker.
 - Automatic villages can admit up to two additional irrigated fields after
   three reliable minute checks below one day of meals, followed by an
   1800-game-second expansion cooldown. Each survey is bounded to 16 offsets
@@ -308,6 +310,11 @@ bounded, requires a reachable approach, and skips sources adjacent to other
 sources, protected cells and cistern sources. Missing materials, inaccessible
 sources and ambiguous interrupted bucket operations remain unresolved; this
 does not drain arbitrary lakes or remove water using sponges.
+
+Claim eligibility checks the native retry context even when a native structural
+claim-state snapshot is available; that snapshot does not contain retry
+deadlines. This keeps temporarily protected or blocked work queued through its
+backoff instead of letting immediate retries exhaust the failure budget.
 
 Jobs can contain prerequisite jobs. A parent is not claimable until successful
 completion or explicit retirement of each child has been saved. Nested children
@@ -659,6 +666,9 @@ objects, reachable work positions, and overlap with other active projects.
 
 ```sh
 lua mods/freeminer/freeminer_villagers/tests/test_queue.lua
+lua mods/freeminer/freeminer_villagers/tests/test_resident_inventory_delivery.lua
+lua mods/freeminer/freeminer_villagers/tests/test_quarry_cargo_durability.lua
+lua mods/freeminer/freeminer_villagers/tests/test_quarry_descent_exit_guard.lua
 lua mods/freeminer/freeminer_villagers/tests/test_default_gather.lua
 lua mods/freeminer/freeminer_villagers/tests/test_village_work.lua
 lua mods/freeminer/freeminer_villagers/tests/test_job_dependencies.lua

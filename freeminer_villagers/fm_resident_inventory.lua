@@ -299,12 +299,21 @@ function api.stow_harvest(village_id, resident_id, lease)
 					inventory[#inventory+1] = remainder:to_string()
 				end
 			end
+			local previous_inventory, previous_carried = resident.inventory, resident.carried
+			local previous_quarry_cargo, previous_collected =
+				resident.quarry_cargo, job.cargo_collected
 			resident.inventory, resident.carried = inventory, ""
 			if job.area_id == api.quarry_descent_area_id then
 				resident.quarry_cargo = true
 			end
 			job.cargo_collected = true
-			return api._save(village)
+			if not api._save(village) then
+				resident.inventory, resident.carried = previous_inventory, previous_carried
+				resident.quarry_cargo, job.cargo_collected =
+					previous_quarry_cargo, previous_collected
+				return false
+			end
+			return true
 		end
 	end
 	return false

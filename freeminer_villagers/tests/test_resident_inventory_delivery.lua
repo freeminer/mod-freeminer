@@ -99,6 +99,18 @@ assert(freeminer_villagers.stow_harvest("v","farmer",{job_id=2,token="t"}))
 assert(resident.quarry_cargo and resident.inventory[3]=="default:cobble",
 	"mined quarry cargo should remain marked until it is delivered")
 resident.inventory={"default:axe_wood",""}
+resident.carried="default:cobble 2"
+resident.quarry_cargo=nil
+village.jobs[1].cargo_collected=nil
+freeminer_villagers._save=function() return false end
+assert(not freeminer_villagers.stow_harvest("v","farmer",{job_id=2,token="t"}),
+	"a failed stow save must not report success")
+assert(resident.carried=="default:cobble 2" and resident.inventory[1]=="default:axe_wood" and
+	resident.inventory[2]=="" and not resident.quarry_cargo and
+	not village.jobs[1].cargo_collected,
+	"failed stow saves must restore carry, inventory and job state")
+freeminer_villagers._save=function() return true end
+resident.inventory={"default:axe_wood",""}
 resident.carried="default:cobble"
 freeminer_villagers.is_resident_busy=function() return true end
 assert(not freeminer_villagers.stow_idle_resident_carry("v","farmer") and

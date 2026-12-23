@@ -100,6 +100,17 @@ return function(core, context)
 			end
 			return false, type(failures) == "string" and failures or "no_candidate"
 		end
+		if trace_enabled and rule and
+				type(core.native_mob_spawn_trace_attempt) == "function" then
+			local call_ok, success, reason, detail, stop_scheduler = pcall(
+				core.native_mob_spawn_trace_attempt, player_pos, name,
+				candidate_block, climate_cache, probe_budget, before_insert,
+				after_insert, spawn_context, is_swimmer, rule,
+				spawn_rejection_trace)
+			if call_ok and type(success) == "boolean" then
+				return success, reason, detail, stop_scheduler == true
+			end
+		end
 		if type(core.native_mob_spawn_column_batch) ~= "function" or
 				type(core.native_mob_spawn_validate_candidate_at) ~= "function" then
 			reject("native_spawn_context_unavailable", "native_column")

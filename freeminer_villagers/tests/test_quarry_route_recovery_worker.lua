@@ -15,7 +15,7 @@ local step=dofile("mods/freeminer/freeminer_villagers/fm_worker_step.lua")({
 	copy=function(value) return value end,job_handlers={},position=function(value) return value end,
 	postpone=function() return false end,queue_path_hole_repair=function() end,
 	record_postponed_failure=function() end,retry_after={},
-	retry_key=function() return "retry" end,
+	retry_key=function() return "retry" end,village_brain={},
 	same_position=function(a,b) return a and b and a.x==b.x and a.y==b.y and a.z==b.z end,
 })
 local worker={village="v",resident="r",object=object}

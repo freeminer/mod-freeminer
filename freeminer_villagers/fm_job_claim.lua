@@ -138,11 +138,12 @@ function api.claim(id, resident_id, duration, eligible, origin, route_aware, obj
 		native_job_states(village.jobs, active, resident, resident_id, now, nil, village,
 			object)
 	if native_state_error then return nil, native_state_error end
-	-- Retry readiness is part of the validated native state snapshot. Keep the
-	-- Lua callback for content-specific conditions, but avoid recomputing the
-	-- same retry lookup once per candidate.
+	-- Native claim state validates structural dependencies and cargo, but not
+	-- the native retry context. Eligibility must consult the retry deadline;
+	-- otherwise three immediate handler/route failures retire a job that was
+	-- only temporarily blocked (for example by a short-lived protection flag).
 	local claim_eligible = type(eligible) == "function" and function(job)
-		return eligible(job, true)
+		return eligible(job)
 	end or nil
 	local availability_ok, claim_candidates, unavailable_or_error = pcall(
 		core.native_mob_job_claim_candidates, village.jobs, native_state,

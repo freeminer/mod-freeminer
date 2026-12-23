@@ -153,7 +153,8 @@ local recent_spawn_state = spawn_runtime.recent_state
 
 dofile(mob_modpath .. "/fm_mob_tracks.lua")(core, mob_texture)
 
-local next_spawn_block = dofile(mob_modpath .. "/fm_mob_spawn_blocks.lua")(
+local next_spawn_block, spawn_block_context =
+	dofile(mob_modpath .. "/fm_mob_spawn_blocks.lua")(
 	core, spawn_rule_context, spawn_storage, spawn_block_size, recent_spawn_state)
 local summarize_spawn_rejections = spawn_runtime.summarize_spawn_rejections
 local summarize_spawn_markers = spawn_runtime.summarize_spawn_markers
@@ -171,6 +172,9 @@ local spawn_scheduler = dofile(mob_modpath .. "/fm_mob_spawn_scheduler.lua")(
 		try_spawn_group = try_spawn_group,
 		spawn_rejection_trace = spawn_rejection_trace,
 		next_spawn_block = next_spawn_block,
+		spawn_block_context = spawn_block_context,
+		spawn_center = spawn_center,
+		progression_band_width = progression_band_width,
 		prune_recent_spawn_blocks = spawn_runtime.prune_recent_spawn_blocks,
 	})
 

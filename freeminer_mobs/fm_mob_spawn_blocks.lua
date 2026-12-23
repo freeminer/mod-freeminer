@@ -28,5 +28,5 @@ return function(core, spawn_rule_context, spawn_storage, spawn_block_size,
 		return block, player_pos, reservation_block, spawn_key, selection_reason
 	end
 
-	return next_spawn_block
+	return next_spawn_block, native_scan_context
 end

@@ -15,6 +15,18 @@ return function(core, deps)
 			reason, message) == true, "native mob spawn rejection recording failed")
 	end
 	local function run_cycle(dtime)
+	local native_cycle = not deps.spawn_rejection_trace.enabled() and
+		type(core.native_mob_spawn_scheduler_run_cycle) == "function" and
+		type(deps.spawn_block_context) == "userdata" and
+		type(deps.spawn_center) == "table" and
+		type(deps.progression_band_width) == "number"
+	if native_cycle then
+		core.native_mob_spawn_scheduler_run_cycle(native_scheduler, dtime, periodic,
+			deps.spawn_rule_context, deps.spawn_storage, deps.spawn_block_context,
+			deps.spawn_center, deps.progression_band_width, deps.recent_state,
+			deps.natural_spawning_enabled(), state)
+		return
+	end
 	if core.native_mob_spawn_rule_context_has_rules(deps.spawn_rule_context) ~= true or
 			not deps.natural_spawning_enabled() then
 		return
@@ -49,6 +61,24 @@ return function(core, deps)
 	end
 	local cycle_started_us = get_us_time()
 	local evaluation_time_us = 0
+	local native_attempts = not deps.spawn_rejection_trace.enabled() and
+		type(core.native_mob_spawn_scheduler_run_native_attempts) == "function" and
+		type(deps.spawn_block_context) == "userdata" and
+		type(deps.recent_state.native_context) == "userdata" and
+		type(deps.spawn_center) == "table" and
+		type(deps.progression_band_width) == "number"
+	if native_attempts then
+		local executed
+		executed, evaluation_time_us =
+			core.native_mob_spawn_scheduler_run_native_attempts(
+			native_scheduler, attempt_budget, probe_limit, block_limit,
+			player_positions, deps.spawn_rule_context, deps.spawn_block_context,
+			deps.spawn_storage, deps.recent_state.native_context, climate_cache,
+			now, cycle, deps.spawn_center, deps.progression_band_width,
+			deps.recent_state)
+		assert(type(executed) == "number" and type(evaluation_time_us) == "number",
+			"native mob spawn attempt loop failed")
+	else
 	local function run_attempt(player_index, player_pos, name, cooldown,
 			landmark_cell_size, group_min, group_max)
 		local reason, population_detail, stop_cycle
@@ -189,6 +219,7 @@ return function(core, deps)
 	core.native_mob_spawn_scheduler_run_attempts(native_scheduler, attempt_budget,
 		probe_limit, block_limit, #player_positions, player_positions,
 		deps.spawn_rule_context, nil, run_attempt)
+	end
 	state.cycle_time_ms = (get_us_time() - cycle_started_us) / 1000
 	state.cycle_time_max_ms = math.max(state.cycle_time_max_ms, state.cycle_time_ms)
 	state.evaluation_time_ms = evaluation_time_us / 1000
