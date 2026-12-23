@@ -906,22 +906,16 @@ local function postpone(travel, resident_scoped)
 				travel.job.id, travel.job.actor, travel.token) then
 		return false
 	end
-	if travel.resident and
-			(resident_scoped or travel.job.managed_adapter == "bootstrap_flora" or
-				travel.job.managed_adapter == "field_flora") then
-		-- A blocked approach by one resident must not prevent another worker
-		-- from attempting the same work. Keep bootstrap flora's longer delay.
-		local bootstrap_flora = travel.job.managed_adapter == "bootstrap_flora" or
-			travel.job.managed_adapter == "field_flora"
+	local resident_delay, job_delay =
+		core.native_village_postpone_retry(travel.job, travel.resident,
+			resident_scoped)
+	local retry_now = core.get_us_time() / 1000000
+	if resident_delay > 0 then
 		retry_set(retry_key(travel.village, travel.job, travel.resident),
-				core.get_us_time() / 1000000 +
-				(bootstrap_flora and 30 or 15))
-		-- Still report the failure so retry accounting can retire deadlocked work.
-		if bootstrap_flora then return true end
+			retry_now + resident_delay)
 	end
-	if not resident_scoped then
-		retry_set(retry_key(travel.village, travel.job),
-				core.get_us_time() / 1000000 + 15)
+	if job_delay > 0 then
+		retry_set(retry_key(travel.village, travel.job), retry_now + job_delay)
 	end
 	return true
 end

@@ -28,6 +28,10 @@ local NEIGHBORS = {
 }
 
 function api.inspect_grade_change(pos, actor, mode, planned_support)
+	if type(core.native_village_inspect_grade_change) == "function" then
+		return core.native_village_inspect_grade_change(pos, actor, mode,
+			planned_support)
+	end
 	if not api._position(pos) or type(actor) ~= "string" or
 			(mode ~= "cut" and mode ~= "fill" and mode ~= "keep") or
 			(planned_support ~= nil and type(planned_support) ~= "boolean") then
