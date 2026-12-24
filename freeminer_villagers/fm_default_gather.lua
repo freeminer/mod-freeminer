@@ -793,8 +793,8 @@ function api.plan_default_gather(village_id)
 		end
 		return nil
 	end
-	local rank = core.native_village_rank_gather_sites or
-		(freeminer_villagers_async and freeminer_villagers_async.rank_gather_sites)
+	local rank = assert(core.native_village_rank_gather_sites,
+		"native gather-site ranking API is unavailable")
 	local indices = rank_snapshot(rank)
 	if not indices then return nil, "gather ranking failed" end
 	return commit_ranked(indices)

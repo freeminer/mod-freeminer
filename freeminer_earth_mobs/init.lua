@@ -95,13 +95,8 @@ core.register_on_mods_loaded(function()
 	end
 end)
 
-if core.get_modpath then
-	local mod_path = core.get_modpath("freeminer_earth_mobs")
-	if mod_path then
-		if not core.native_mob_rank_route_anchors then
-			dofile(mod_path .. DIR_DELIM .. "fm_async_jobs.lua")
-		end
-end end
+assert(type(core.native_mob_rank_route_anchors) == "function",
+	"native route-anchor ranking API is unavailable")
 
 		core.set_gen_notify("custom", nil, {"freeminer:earth_mob_anchors"})
 

@@ -2,6 +2,10 @@
 -- The working stack is also used by construction and crafting transactions.
 local api = freeminer_villagers
 api.resident_inventory_size = 8
+assert(type(core.native_mob_resident_inventory_counts) == "function",
+	"native resident inventory counts API is unavailable")
+assert(type(core.native_mob_resident_inventory_can_store) == "function",
+	"native resident inventory storage API is unavailable")
 
 local function native_inventory_summary(resident, names, excluded, batch_steps,
 		first_batch_step)
@@ -33,16 +37,7 @@ end
 
 function api.resident_inventory_deliverable_count(resident)
 	local summary = native_inventory_summary(resident)
-	if summary then return summary.deliverable_count end
-	local count = 0
-	for _, value in ipairs(resident and resident.inventory or {}) do
-		local stack = ItemStack(value)
-		local definition = core.registered_items[stack:get_name()]
-		if not stack:is_empty() and (not definition or definition.type ~= "tool") then
-			count = count + 1
-		end
-	end
-	return count
+	return summary and summary.deliverable_count or 0
 end
 
 function api.resident_inventory_summary(resident)
@@ -59,12 +54,7 @@ end
 
 function api.resident_inventory_has_free_slot(resident)
 	local summary = native_inventory_summary(resident)
-	if summary then return summary.has_free_slot end
-	local inventory = resident and resident.inventory or {}
-	for index = 1, api.resident_inventory_size do
-		if ItemStack(inventory[index] or ""):is_empty() then return true end
-	end
-	return false
+	return summary and summary.has_free_slot or false
 end
 
 function api.resident_inventory_quarry_batch_full(resident, summary)
@@ -77,20 +67,13 @@ function api.resident_inventory_quarry_batch_full(resident, summary)
 end
 
 function api.resident_inventory_item_count(resident, name)
-	if type(resident) == "table" and type(name) == "string" and
-			type(core.native_mob_resident_inventory_counts) == "function" then
-		local counts = native_inventory_summary(resident, {name})
-		local count = counts and counts[name]
-		if type(count) == "number" and count >= 0 and count == math.floor(count) then
-			return count
-		end
+	if type(resident) ~= "table" or type(name) ~= "string" then return 0 end
+	local counts = native_inventory_summary(resident, {name})
+	local count = counts and counts[name]
+	if type(count) == "number" and count >= 0 and count == math.floor(count) then
+		return count
 	end
-	local count = 0
-	for _, value in ipairs(resident and resident.inventory or {}) do
-		local stack = ItemStack(value)
-		if stack:get_name() == name then count = count + stack:get_count() end
-	end
-	return count
+	return 0
 end
 
 function api.resident_inventory_item_counts(resident, names)
@@ -114,22 +97,9 @@ end
 function api.resident_inventory_can_store(resident, name, count)
 	local remaining = math.max(1, math.floor(tonumber(count) or 1))
 	local inventory = resident and resident.inventory or {}
-	if type(core.native_mob_resident_inventory_can_store) == "function" then
-		local ok, result = pcall(core.native_mob_resident_inventory_can_store,
-			inventory, name, remaining, api.resident_inventory_size)
-		if ok and type(result) == "boolean" then return result end
-	end
-	local stack_max = ItemStack(name):get_stack_max()
-	for index = 1, api.resident_inventory_size do
-		local stack = ItemStack(inventory[index] or "")
-		if stack:is_empty() then
-			remaining = remaining - stack_max
-		elseif stack:get_name() == name then
-			remaining = remaining - math.max(0, stack_max - stack:get_count())
-		end
-		if remaining <= 0 then return true end
-	end
-	return false
+	local ok, result = pcall(core.native_mob_resident_inventory_can_store,
+		inventory, name, remaining, api.resident_inventory_size)
+	return ok and result == true
 end
 
 local function stow_resident_carry(village_id, resident_id, lease)
@@ -234,13 +204,7 @@ local function build_batch_context(village, resident)
 end
 
 local function build_batch_items(steps, first_step)
-	local keep = {}
-	for index = first_step or 1, #(steps or {}) do
-		local step = steps[index]
-		local item = type(step) == "table" and step.item or nil
-		if type(item) == "string" then keep[item] = true end
-	end
-	return keep
+	return core.native_village_build_batch_items(steps, first_step)
 end
 
 function api.resident_inventory_pending_delivery_count(village, resident)

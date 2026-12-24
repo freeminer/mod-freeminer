@@ -22,17 +22,9 @@ local function queued_job(village, job_id)
 	return nil
 end
 local function sweep_travel_leases()
-	if type(core.native_mob_travel_sweep) == "function" then
-		core.native_mob_travel_sweep(travel_by_object)
-	else
-		for object, travel in pairs(travel_by_object) do
-			local lease = expire(travel.village)[travel.job.id]
-			if not lease or lease.token ~= travel.token then
-				core.set_native_mob_task_target(object, nil)
-				travel_by_object[object] = nil
-			end
-		end
-	end
+	assert(type(core.native_mob_travel_sweep) == "function",
+		"native travel sweep API is unavailable")
+	core.native_mob_travel_sweep(travel_by_object)
 end
 local periodic = type(core.register_native_periodic_step) == "function" and
 	core.register_native_periodic_step(1, sweep_travel_leases, 1) == true

@@ -8,6 +8,15 @@ local position = helpers.position
 local same_position = helpers.same_position
 local MAX_JOBS = helpers.MAX_JOBS
 
+local function find_job(village, job_id)
+	assert(type(core.native_mob_job_index) == "function",
+		"native villager job index API is unavailable")
+	local index = core.native_mob_job_index(village.jobs, job_id)
+	local job = index and village.jobs[index]
+	if job and job.id == job_id then return job end
+	return nil
+end
+
 -- Persist the exact soil and standing positions for the wheat adapter.
 function api.queue_wheat_plant(village_id, area_id, soil, standing, planned,
 		resident_id)
@@ -38,11 +47,10 @@ function api.check_wheat_plant_job(village_id, resident_id, job_id, token)
 	end
 	local village, err = load(village_id)
 	if not village then return nil, err end
-	local job
-	for _, candidate in ipairs(village.jobs) do
-		if candidate.id == job_id and candidate.kind == "plant_wheat" then job = candidate; break end
+	local job = find_job(village, job_id)
+	if not job or job.kind ~= "plant_wheat" then
+		return nil, "plant job unavailable"
 	end
-	if not job then return nil, "plant job unavailable" end
 	local site, site_error = api.inspect_default_wheat_plant_site(
 			village_id, job.area_id, job.work_pos, job.target)
 	if not site then return nil, site_error end
@@ -78,20 +86,17 @@ function api.prepare_wheat_plant(village_id, resident_id, job_id, token)
 	if seed:get_name() ~= "farming:seed_wheat" or seed:get_count() ~= 1 then
 		return false, "resident needs one wheat seed"
 	end
-	for _, job in ipairs(village.jobs) do
-		if job.id == job_id and job.kind == "plant_wheat" then
-			if job.plant_phase then return false, "planting already prepared" end
-			job.plant_phase = "prepared"
-			job.resident = resident_id
-			job.seed_before = seed:to_string()
-			if not save(village) then
-				job.plant_phase, job.resident, job.seed_before = nil, nil, nil
-				return false, "could not save planting intent"
-			end
-			return true
-		end
+	local job = find_job(village, job_id)
+	if not job or job.kind ~= "plant_wheat" then return false, "plant job unavailable" end
+	if job.plant_phase then return false, "planting already prepared" end
+	job.plant_phase = "prepared"
+	job.resident = resident_id
+	job.seed_before = seed:to_string()
+	if not save(village) then
+		job.plant_phase, job.resident, job.seed_before = nil, nil, nil
+		return false, "could not save planting intent"
 	end
-	return false, "plant job unavailable"
+	return true
 end
 
 -- Invoke Default Game's placement so its timer and node callbacks are kept.
@@ -102,12 +107,10 @@ function api.commit_wheat_plant(village_id, resident_id, job_id, token)
 	local village, load_error = load(village_id)
 	if not village then return false, load_error end
 	local resident = village.residents[resident_id]
-	local job
-	for _, candidate in ipairs(village.jobs) do
-		if candidate.id == job_id and candidate.kind == "plant_wheat" then job = candidate; break end
-	end
-	if not job or job.plant_phase ~= "prepared" or job.resident ~= resident_id or
-			not resident or resident.transfer or resident.carried ~= job.seed_before then
+	local job = find_job(village, job_id)
+	if not job or job.kind ~= "plant_wheat" or job.plant_phase ~= "prepared" or
+			job.resident ~= resident_id or not resident or resident.transfer or
+			resident.carried ~= job.seed_before then
 		return false, "planting intent changed"
 	end
 	local object=api.get_active_resident(village_id,resident_id)
@@ -132,12 +135,10 @@ function api.commit_wheat_plant(village_id, resident_id, job_id, token)
 		return false, "placement requires inspection"
 	end
 	resident = village.residents[resident_id]
-	job = nil
-	for _, candidate in ipairs(village.jobs) do
-		if candidate.id == job_id and candidate.kind == "plant_wheat" then job = candidate; break end
-	end
-	if not job or job.plant_phase ~= "prepared" or job.resident ~= resident_id or
-			not resident or resident.transfer or resident.carried ~= job.seed_before then
+	job = find_job(village, job_id)
+	if not job or job.kind ~= "plant_wheat" or job.plant_phase ~= "prepared" or
+			job.resident ~= resident_id or not resident or resident.transfer or
+			resident.carried ~= job.seed_before then
 		return false, "placement requires inspection"
 	end
 	resident.carried = ""
@@ -162,54 +163,53 @@ function api.retry_wheat_plant(village_id, job_id, actor)
 	local village, err = load(village_id)
 	if not village then return false, err end
 	if expire(village_id)[job_id] then return false, "job is leased" end
-	for _, job in ipairs(village.jobs) do
-		if job.id == job_id and job.kind == "plant_wheat" and job.plant_phase == "prepared" then
-			if actor ~= job.actor then return false, "invalid actor" end
-			local resident = village.residents[job.resident]
-			if not resident or resident.transfer or resident.carried ~= job.seed_before then
-				return false, "carried seed changed"
-			end
-			local site, site_error = api.inspect_default_wheat_plant_site(
-					village_id, job.area_id, job.work_pos, job.target)
-			if not site then return false, site_error end
-			if site.actor ~= actor or site.soil_param2 ~= job.expected.param2 then
-				return false, "field site changed"
-			end
-			job.plant_phase, job.seed_before, job.resident = nil, nil, nil
-			if not save(village) then return false, "could not save planting retry" end
-			return true
-		end
+	local job = find_job(village, job_id)
+	if not job or job.kind ~= "plant_wheat" or job.plant_phase ~= "prepared" then
+		return false, "no prepared planting"
 	end
-	return false, "no prepared planting"
+	if actor ~= job.actor then return false, "invalid actor" end
+	local resident = village.residents[job.resident]
+	if not resident or resident.transfer or resident.carried ~= job.seed_before then
+		return false, "carried seed changed"
+	end
+	local site, site_error = api.inspect_default_wheat_plant_site(
+			village_id, job.area_id, job.work_pos, job.target)
+	if not site then return false, site_error end
+	if site.actor ~= actor or site.soil_param2 ~= job.expected.param2 then
+		return false, "field site changed"
+	end
+	job.plant_phase, job.seed_before, job.resident = nil, nil, nil
+	if not save(village) then return false, "could not save planting retry" end
+	return true
 end
 
 function api.acknowledge_wheat_plant(village_id, job_id, actor)
 	local village, err = load(village_id)
 	if not village then return false, err end
 	if expire(village_id)[job_id] then return false, "job is leased" end
-	for index, job in ipairs(village.jobs) do
-		if job.id == job_id and job.kind == "plant_wheat" and job.plant_phase == "committed" then
-			if actor ~= job.actor then return false, "invalid actor" end
-			local resident = village.residents[job.resident]
-			if not resident or resident.transfer or (resident.carried or "") ~= "" then
-				return false, "resident carry changed"
-			end
-			local crop = {x=job.work_pos.x, y=job.work_pos.y+1, z=job.work_pos.z}
-			if not api.is_safe_node_position(job.work_pos) or not api.is_safe_node_position(crop) or
-					core.is_protected(job.work_pos, actor) or core.is_protected(crop, actor) then
-				return false, "field unavailable or protected"
-			end
-			local node = core.get_node_or_nil(crop)
-			if not node or (node.name ~= "farming:seed_wheat" and
-					not node.name:match("^farming:wheat_[1-8]$")) then
-				return false, "expected wheat unavailable"
-			end
-			table.remove(village.jobs, index)
-			if not save(village) then return false, "could not save planting acknowledgement" end
-			return true
-		end
+	local index = core.native_mob_job_index(village.jobs, job_id)
+	local job = index and village.jobs[index]
+	if not job or job.kind ~= "plant_wheat" or job.plant_phase ~= "committed" then
+		return false, "no committed planting"
 	end
-	return false, "no committed planting"
+	if actor ~= job.actor then return false, "invalid actor" end
+	local resident = village.residents[job.resident]
+	if not resident or resident.transfer or (resident.carried or "") ~= "" then
+		return false, "resident carry changed"
+	end
+	local crop = {x=job.work_pos.x, y=job.work_pos.y+1, z=job.work_pos.z}
+	if not api.is_safe_node_position(job.work_pos) or not api.is_safe_node_position(crop) or
+			core.is_protected(job.work_pos, actor) or core.is_protected(crop, actor) then
+		return false, "field unavailable or protected"
+	end
+	local node = core.get_node_or_nil(crop)
+	if not node or (node.name ~= "farming:seed_wheat" and
+			not node.name:match("^farming:wheat_[1-8]$")) then
+		return false, "expected wheat unavailable"
+	end
+	table.remove(village.jobs, index)
+	if not save(village) then return false, "could not save planting acknowledgement" end
+	return true
 end
 
 -- Explicitly accept a possibly completed placement after inspecting the
@@ -218,30 +218,29 @@ function api.accept_wheat_plant(village_id, job_id, actor)
 	local village, err = load(village_id)
 	if not village then return false, err end
 	if expire(village_id)[job_id] then return false, "job is leased" end
-	for _, job in ipairs(village.jobs) do
-		if job.id == job_id and job.kind == "plant_wheat" and job.plant_phase == "prepared" then
-			if actor ~= job.actor then return false, "invalid actor" end
-			local resident = village.residents[job.resident]
-			if not resident or resident.transfer or resident.carried ~= job.seed_before then
-				return false, "carried seed changed"
-			end
-			local crop = {x=job.work_pos.x, y=job.work_pos.y+1, z=job.work_pos.z}
-			if not api.is_safe_node_position(job.work_pos) or not api.is_safe_node_position(crop) or
-					core.is_protected(job.work_pos, actor) or core.is_protected(crop, actor) then
-				return false, "field unavailable or protected"
-			end
-			local node = core.get_node_or_nil(crop)
-			if not node or (node.name ~= "farming:seed_wheat" and
-					not node.name:match("^farming:wheat_[1-8]$")) then
-				return false, "expected wheat unavailable"
-			end
-			resident.carried = ""
-			job.plant_phase = "committed"
-			if not save(village) then return false, "could not save accepted planting" end
-			return true
-		end
+	local job = find_job(village, job_id)
+	if not job or job.kind ~= "plant_wheat" or job.plant_phase ~= "prepared" then
+		return false, "no prepared planting"
 	end
-	return false, "no prepared planting"
+	if actor ~= job.actor then return false, "invalid actor" end
+	local resident = village.residents[job.resident]
+	if not resident or resident.transfer or resident.carried ~= job.seed_before then
+		return false, "carried seed changed"
+	end
+	local crop = {x=job.work_pos.x, y=job.work_pos.y+1, z=job.work_pos.z}
+	if not api.is_safe_node_position(job.work_pos) or not api.is_safe_node_position(crop) or
+			core.is_protected(job.work_pos, actor) or core.is_protected(crop, actor) then
+		return false, "field unavailable or protected"
+	end
+	local node = core.get_node_or_nil(crop)
+	if not node or (node.name ~= "farming:seed_wheat" and
+			not node.name:match("^farming:wheat_[1-8]$")) then
+		return false, "expected wheat unavailable"
+	end
+	resident.carried = ""
+	job.plant_phase = "committed"
+	if not save(village) then return false, "could not save accepted planting" end
+	return true
 end
 
 end

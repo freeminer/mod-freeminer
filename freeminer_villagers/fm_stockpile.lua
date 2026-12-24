@@ -5,10 +5,7 @@ local api = freeminer_villagers
 -- selection and transfer commits. Pickups already support normal player reach;
 -- a safe interaction stance must not be invalidated by a narrower deposit gate.
 function api.stockpile_target_in_range(stockpile, candidate)
-	if not stockpile or not candidate then return false end
-	local dx, dy, dz = candidate.x - stockpile.x, candidate.y - stockpile.y,
-		candidate.z - stockpile.z
-	return dx * dx + dy * dy + dz * dz <= 2.5 * 2.5
+	return core.native_village_stockpile_target_in_range(stockpile, candidate)
 end
 
 local function same_cell(first, second)
@@ -223,19 +220,8 @@ function api.find_unreserved_stockpile_slot(village_id, actor, name)
 	local stacks, err = api.get_stockpile(village_id, actor)
 	if not stacks then return nil, err end
 	local locked, sapling_counts, hard_locked = pending_slots(village_id)
-	for _, reservation in pairs(active_reservations(village_id, stacks)) do
-		for index in pairs(reservation.slots) do
-			locked[index], hard_locked[index] = true, true
-		end
-	end
-	for index, value in ipairs(stacks) do
-		local stack = ItemStack(value)
-		if stack:get_name() == name and stack:get_count() > (sapling_counts[index] or 0) and
-				(not locked[index] or (sapling_counts[index] or 0) > 0) and not hard_locked[index] then
-			return index, value
-		end
-	end
-	return nil, "no unreserved item"
+	return core.native_village_find_unreserved_slot(stacks, name, locked,
+		sapling_counts, hard_locked, active_reservations(village_id, stacks))
 end
 
 function api.validate_sapling_job_reservation(village_id, resident_id, job_id, token, actor)
@@ -251,20 +237,9 @@ function api.validate_sapling_job_reservation(village_id, resident_id, job_id, t
 	if not saved then return false, "sapling reservation missing" end
 	local stacks, stock_error = api.get_stockpile(village_id, actor)
 	if not stacks then return false, stock_error end
-	local _, other_saplings, hard_locked = pending_slots(village_id, nil, job_id)
-	for _, reservation in pairs(active_reservations(village_id, stacks)) do
-		for index in pairs(reservation.slots) do hard_locked[index] = true end
-	end
-	local index = saved.index
-	if type(index) ~= "number" or index % 1 ~= 0 or index < 1 or index > 32 then
-		return false, "invalid sapling reservation"
-	end
-	local stack = ItemStack(stacks[index])
-	if hard_locked[index] or stack:get_name() ~= saved.name or
-			stack:get_count() - (other_saplings[index] or 0) < saved.count then
-		return false, "reserved sapling stock changed"
-	end
-	return true
+	local _, other_saplings = pending_slots(village_id, nil, job_id)
+	return core.native_village_validate_sapling_reservation(stacks, saved,
+		other_saplings, active_reservations(village_id, stacks))
 end
 
 function api.reserve_stockpile(village_id, resident_id, job_id, token, actor, requested)
@@ -312,22 +287,9 @@ function api.reserve_stockpile(village_id, resident_id, job_id, token, actor, re
 	for _, entry in pairs(entries) do
 		for index in pairs(entry.slots) do used[index] = true end
 	end
-	local selected = {}
-	for _, name in ipairs(names) do
-		local remaining = requested[name]
-		for index, value in ipairs(stacks) do
-			local stack = ItemStack(value)
-			if not used[index] and not stack:is_empty() and stack:get_name() == name then
-				local amount = math.min(remaining, stack:get_count())
-				selected[index] = {stack = value, name = name, count = amount,
-					locked = stack:get_count()}
-				used[index] = true
-				remaining = remaining - amount
-				if remaining == 0 then break end
-			end
-		end
-		if remaining > 0 then return false, "insufficient unreserved stock" end
-	end
+	local selected = core.native_village_select_reservation_slots(stacks, names,
+		requested, used)
+	if not selected then return false, "insufficient unreserved stock" end
 	entries[job_id] = {resident = resident_id, token = token, slots = selected}
 	return true
 end
@@ -425,25 +387,7 @@ end
 -- amount includes locked stock, so subtract the locked count before cargo.
 function api.unmet_stock_count(shortage)
 	if type(shortage) ~= "table" then return 0 end
-	local function nonnegative(value)
-		if type(value) ~= "number" or value ~= value or value == math.huge or
-				value == -math.huge then
-			return 0
-		end
-		return math.max(0, value)
-	end
-	local unmet = shortage.unmet
-	if type(unmet) == "number" and unmet == unmet and unmet ~= math.huge and
-			unmet ~= -math.huge and unmet >= 0 then
-		return unmet
-	end
-	local locked = shortage.locked
-	if type(locked) ~= "number" or locked ~= locked or locked == math.huge or
-			locked == -math.huge or locked < 0 then
-		locked = shortage.reserved
-	end
-	return math.max(0, nonnegative(shortage.shortage) - nonnegative(locked) -
-		nonnegative(shortage.carried))
+	return core.native_village_unmet_stock_count(shortage)
 end
 
 -- Values are whole meals per item, supplied by the game food adapter.

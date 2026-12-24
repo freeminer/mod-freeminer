@@ -8,25 +8,6 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 		return ok and result == true
 	end
 
-	-- Avoid sending an unequipped worker to a resource another resident can
-	-- handle. A started harvest remains assigned to its owner for recovery.
-	local function dig_profile(node_name, tool)
-		local def = core.registered_nodes[node_name]
-		if not def then return nil end
-		local capabilities
-		if tool:is_empty() then
-			local hand = core.registered_items[""]
-			capabilities = hand and hand.tool_capabilities
-		else
-			capabilities = tool:get_tool_capabilities()
-		end
-		if not capabilities then return nil end
-		local params = core.get_dig_params(def.groups, capabilities, tool:get_wear())
-		if not params.diggable or type(params.time) ~= "number" or params.time < 0 or
-				params.time > 30 then return nil end
-		return params.time
-	end
-
 	-- Pick the fastest usable item just as a player would select a hotbar slot.
 	-- Hand is a real candidate from the game's registered hand capabilities.
 	function api.worker_dig_tool(job, object, village_id, resident_id, resident_data)
@@ -71,34 +52,7 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 				end
 			end
 		end
-		local current = object:get_wielded_item()
-		local current_def = core.registered_items[current:get_name()]
-		local current_time = current_def and current_def.type == "tool" and
-			dig_profile(node_name, current) or nil
-		local best = current_time and {available=true,time=current_time,source="wield"} or nil
-		local empty_inventory_slot
-		for index = 1, api.resident_inventory_size or 8 do
-			if ItemStack(resident and resident.inventory and resident.inventory[index] or ""):is_empty() then
-				empty_inventory_slot = empty_inventory_slot or index
-			end
-		end
-		for index, value in ipairs(resident and resident.inventory or {}) do
-			local stack = ItemStack(value)
-			local def = core.registered_items[stack:get_name()]
-			if def and def.type == "tool" and stack:get_count() == 1 then
-				local time = dig_profile(node_name, stack)
-				if time and (not best or time < best.time) then
-					best = {available=true,time=time,source="inventory",index=index,
-						item=stack:to_string()}
-				end
-			end
-		end
-		local hand_time = dig_profile(node_name, ItemStack(""))
-		if hand_time and (current:is_empty() or empty_inventory_slot) and
-				(not best or hand_time < best.time) then
-			best = {available=true,time=hand_time,source="hand"}
-		end
-		return best or {available=false}
+		return {available=false}
 	end
 
 	local function resident_can_fetch_tool(village, resident_id, object)
@@ -135,20 +89,7 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 				if not result.available then return nil end
 			end
 		end
-		local best_name,best_time
-		for index,value in ipairs(stock) do
-			if not locks[index] then
-				local stack=ItemStack(value)
-				local definition=core.registered_items[stack:get_name()]
-				local time=definition and definition.type=="tool" and
-					dig_profile(job.expected.name,stack)
-				if time and (not best_time or time<best_time or
-						(time==best_time and stack:get_name()<best_name)) then
-					best_name,best_time=stack:get_name(),time
-				end
-			end
-		end
-		return best_name,best_time
+		return nil
 	end
 
 	-- When a queued harvest can be improved by an unlocked stockpile tool, make

@@ -17,16 +17,10 @@ local function owned(guid)
 	if not entry then return false end
 	local village = api._load(entry.village)
 	local jobs = village and village.jobs or {}
-	if type(core.native_village_harvest_drop_owned) == "function" then
-		if core.native_village_harvest_drop_owned(jobs, guid, entry.job) then
-			return true
-		end
-		tracked[guid]=nil
-		return false
-	end
-	for _, job in ipairs(jobs) do
-		if job.id==entry.job and job.kind=="gather" and job.harvest_phase=="harvested" and
-				job.source_guid==guid then return true end
+	assert(type(core.native_village_harvest_drop_owned) == "function",
+		"native harvest-drop ownership API is unavailable")
+	if core.native_village_harvest_drop_owned(jobs, guid, entry.job) then
+		return true
 	end
 	tracked[guid]=nil
 	return false
@@ -34,14 +28,11 @@ end
 
 if storage.to_table then
 	local data = storage:to_table()
-	for key in pairs(data and data.fields or {}) do
-		local id = key:match("^village:(.+)$")
-		local village = id and api._load(id)
-		for _, job in ipairs(village and village.jobs or {}) do
-			if job.kind=="gather" and job.harvest_phase=="harvested" then
-				api._track_harvest_drop(id, job.id, job.source_guid)
-			end
-		end
+	assert(type(core.native_village_collect_harvest_drops) == "function",
+		"native harvest-drop scan API is unavailable")
+	for _, entry in ipairs(core.native_village_collect_harvest_drops(
+			data and data.fields or {}, api._load) or {}) do
+		api._track_harvest_drop(entry.village, entry.job, entry.guid)
 	end
 end
 

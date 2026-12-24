@@ -54,9 +54,8 @@ core.register_on_mods_loaded(function()
 end)
 local mod_path = assert(core.get_modpath("freeminer_villagers"),
 	"freeminer_villagers mod path is unavailable")
-if not core.native_village_rank_gather_sites then
-	dofile(mod_path .. DIR_DELIM .. "fm_async_jobs.lua")
-end
+assert(type(core.native_village_rank_gather_sites) == "function",
+	"native gather-site ranking API is unavailable")
 
 -- Leave one node of headroom for adjacent floor, head and resource probes.
 function api.is_safe_node_position(pos)

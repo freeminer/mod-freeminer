@@ -409,8 +409,8 @@ local function route_target(origin, anchors, exclude, home, roam_radius, route_i
 		local pos = candidate.entry.anchor.pos
 		snapshot.candidates[index] = {pos = {x = pos.x, y = pos.y, z = pos.z}}
 	end
-	local rank = core.native_mob_rank_route_anchors or
-		(freeminer_earth_mobs_async and freeminer_earth_mobs_async.rank_route_anchors)
+	local rank = assert(core.native_mob_rank_route_anchors,
+		"native route-anchor ranking API is unavailable")
 	local ok, ranked = pcall(rank, snapshot)
 	if not ok or type(ranked) ~= "table" then
 		core.log("warning", "[freeminer_earth_mobs] route ranking failed: " .. tostring(ranked))

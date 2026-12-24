@@ -25,7 +25,7 @@ function api.get_resident_carry(village_id, resident_id)
 	if not village then return nil, err end
 	local resident = village.residents[resident_id]
 	if not resident then return nil, "unknown resident" end
-	return {stack = resident.carried or "", transfer = copy(resident.transfer)}
+	return core.native_village_resident_carry(village, resident_id)
 end
 
 function api.equip_carried_tool(village_id, resident_id, actor, job_id)
