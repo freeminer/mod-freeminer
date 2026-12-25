@@ -44,10 +44,16 @@ function api.step_guard_patrol(worker)
 			not api.find_standing then return false end
 	-- Alarms are handled by step_defense. A durable job uses the normal lease
 	-- scheduler and takes over native task ownership immediately.
-	local village = api._load(worker.village)
-	local resident = village and village.residents[worker.resident]
-	if worker.travel or not resident or resident.role ~= "guard" or village.alarm or
-			#(village.jobs or {}) > 0 then
+	if type(core.native_village_store_resident) ~= "function" or
+			type(core.native_village_store_field) ~= "function" or
+			type(core.native_village_store_job_count) ~= "function" then
+		return false
+	end
+	local resident = core.native_village_store_resident(worker.village, worker.resident)
+	local job_count = core.native_village_store_job_count(worker.village)
+	local alarm = core.native_village_store_field(worker.village, "alarm")
+	if worker.travel or not resident or not job_count or
+			resident.role ~= "guard" or alarm or job_count > 0 then
 		if state and state.target and not worker.travel then
 			core.set_native_mob_task_target(object, nil)
 		end

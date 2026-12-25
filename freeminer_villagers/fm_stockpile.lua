@@ -38,36 +38,37 @@ end
 
 function api.refresh_stock_standing(travel, object)
 	if not travel then return false end
-	local village = api._load(travel.village)
-	local job
-	for _, candidate in ipairs(village and village.jobs or {}) do
-		if candidate.id == travel.job.id then job = candidate; break end
-	end
-	local resident = village and village.residents and village.residents[travel.resident]
+	local job_id = travel.job.id
+	local kind = core.native_village_store_job_field(travel.village, job_id, "kind")
+	local actor = core.native_village_store_job_field(travel.village, job_id, "actor")
+	local old = core.native_village_store_job_field(travel.village, job_id, "target")
+	local old_stock = core.native_village_store_job_field(travel.village, job_id,
+		"stock_target")
+	local carry = core.native_village_store_resident_carry(travel.village,
+		travel.resident)
+	local carried = carry and carry.stack or nil
 	-- Path repair jobs first visit the stockpile to fetch fill material, then
 	-- return to the hole with cargo. Retarget only the empty handed stock trip.
-	local stock_trip = travel.job.kind == "fetch_wheat_seed" or
-		travel.job.kind == "fetch_crop_seed" or travel.job.kind == "fetch_tool" or
-		travel.job.kind == "deliver" or travel.job.kind == "process" or
-		(travel.job.kind == "build" and resident and
-			(resident.carried or "") == "") or
-		(travel.job.kind == "path_repair_fill" and resident and
-			(resident.carried or "") == "")
+	local stock_trip = kind == "fetch_wheat_seed" or kind == "fetch_crop_seed" or
+		kind == "fetch_tool" or kind == "deliver" or kind == "process" or
+		(kind == "build" and carried == "") or
+		(kind == "path_repair_fill" and carried == "")
 	if not stock_trip then return false end
-	if not job or not api.has_job_lease(travel.village,travel.resident,job.id,travel.token) then return false end
-	local origin, old, old_stock = object:get_pos(), job.target, job.stock_target
-	if not origin or not old or not village.stockpile then return false end
-	local target = api.find_stockpile_standing(village.stockpile, job.actor,
-		origin, old)
+	if not api.has_job_lease(travel.village, travel.resident, job_id,
+			travel.token) then return false end
+	local origin = object:get_pos()
+	local stockpile = core.native_village_store_field(travel.village, "stockpile")
+	if not origin or not old or not stockpile then return false end
+	local target = api.find_stockpile_standing(stockpile, actor, origin, old)
 	if not target then return false end
-	job.target,job.stock_target=api._copy(target),api._copy(target)
-	if not api._save(village) then job.target,job.stock_target=old,old_stock; return false end
-	if api.retarget_work(object,target,travel.village,travel.resident) then
+	if not core.native_village_store_set_job_fields(travel.village, job_id,
+			{target = target, stock_target = target}) then return false end
+	if api.retarget_work(object, target, travel.village, travel.resident) then
 		travel.stockpile_close_approach = nil
 		return true
 	end
-	job.target,job.stock_target=old,old_stock
-	api._save(village)
+	core.native_village_store_set_job_fields(travel.village, job_id,
+		{target = old, stock_target = old_stock})
 	return false
 end
 local NODE = "freeminer_villagers:stockpile"
@@ -75,10 +76,8 @@ local reservations = {}
 local active_reservations
 
 local function pending_slots(village_id, except_resident, except_job)
-	local village = api.get(village_id)
-	if not village then return {}, {}, {} end
-	return core.native_village_stock_pending_slots(village, except_resident,
-		except_job)
+	return core.native_village_store_stock_pending_slots(village_id,
+		except_resident, except_job)
 end
 
 function api._release_stock_reservation(id,resid,jobid,token)
@@ -176,43 +175,17 @@ end
 -- the actor's current protection. The metadata prevents two villages from
 -- silently adopting the same stockpile.
 function api.bind_stockpile(village_id, actor)
-	if type(actor) ~= "string" or #actor > 64 then return false, "invalid actor" end
-	local village, err = api.get(village_id)
-	if not village then return false, err end
-	local pos = village.stockpile
-	if not api.is_safe_node_position(pos) then return false, "stockpile outside node API range" end
-	local node = core.get_node_or_nil(pos)
-	if not node or node.name ~= NODE then return false, "stockpile unavailable" end
-	if core.is_protected(pos, actor) then return false, "stockpile protected" end
-	local meta = core.get_meta(pos)
-	local owner = meta:get_string("village_id")
-	if owner ~= "" and owner ~= village_id then return false, "stockpile already bound" end
-	if meta:get_inventory():get_size("main") ~= 32 then return false, "invalid stockpile inventory" end
-	meta:set_string("village_id", village_id)
-	meta:set_string("infotext", "Village Stockpile: " .. village_id)
+	local ok, err = core.native_village_store_bind_stockpile(village_id, actor)
+	if not ok then return false, err or "stockpile unavailable" end
 	return true
 end
 
 -- Return copies of each stack, preserving wear and metadata. Unloaded or
 -- replaced nodes never look like empty stockpiles.
 function api.get_stockpile(village_id, actor)
-	if type(actor) ~= "string" or #actor > 64 then return nil, "invalid actor" end
-	local village, err = api.get(village_id)
-	if not village then return nil, err end
-	local pos = village.stockpile
-	if not api.is_safe_node_position(pos) then return nil, "stockpile outside node API range" end
-	local node = core.get_node_or_nil(pos)
-	if not node or node.name ~= NODE then return nil, "stockpile unavailable" end
-	if core.is_protected(pos, actor) then return nil, "stockpile protected" end
-	local meta = core.get_meta(pos)
-	if meta:get_string("village_id") ~= village_id then return nil, "stockpile not bound" end
-	local inventory = meta:get_inventory()
-	if inventory:get_size("main") ~= 32 then return nil, "invalid stockpile inventory" end
-	local result = {}
-	for index = 1, 32 do
-		result[index] = inventory:get_stack("main", index):to_string()
-	end
-	return result
+	local stacks, err = core.native_village_store_get_stockpile(village_id, actor)
+	if not stacks then return nil, err or "stockpile unavailable" end
+	return stacks
 end
 
 function api.find_unreserved_stockpile_slot(village_id, actor, name)
@@ -228,12 +201,8 @@ function api.validate_sapling_job_reservation(village_id, resident_id, job_id, t
 	if not api.has_job_lease(village_id, resident_id, job_id, token) then
 		return false, "lease not held"
 	end
-	local village, err = api.get(village_id)
-	if not village then return false, err end
-	local saved
-	for _, job in ipairs(village.jobs or {}) do
-		if job.id == job_id then saved = job.sapling_reservation; break end
-	end
+	local saved = core.native_village_store_job_field(village_id, job_id,
+		"sapling_reservation")
 	if not saved then return false, "sapling reservation missing" end
 	local stacks, stock_error = api.get_stockpile(village_id, actor)
 	if not stacks then return false, stock_error end
@@ -261,9 +230,8 @@ function api.reserve_stockpile(village_id, resident_id, job_id, token, actor, re
 	if not stacks then return false, err end
 	local entries = active_reservations(village_id, stacks)
 	if entries[job_id] then return false, "job already reserved" end
-	local village = api.get(village_id)
-	local sapling_reservation = village and core.native_village_job_field(
-		village.jobs, job_id, "sapling_reservation")
+	local sapling_reservation = core.native_village_store_job_field(village_id,
+		job_id, "sapling_reservation")
 	if sapling_reservation then
 		local name, index = sapling_reservation.name, sapling_reservation.index
 		if #names ~= 1 or requested[name] ~= sapling_reservation.count or
@@ -325,8 +293,18 @@ function api.get_stockpile_reservation(village_id, resident_id, job_id, token, a
 end
 
 function api.get_stock_shortages(village_id, actor)
-	local village, err = api.get(village_id)
-	if not village then return nil, err end
+	local residents = core.native_village_store_field(village_id, "residents")
+	if not residents then return nil, "village record unavailable" end
+	local village = {
+		residents = residents,
+		projects = core.native_village_store_field(village_id, "projects"),
+		building_wood = core.native_village_store_field(village_id,
+			"building_wood"),
+		stock_targets = core.native_village_store_field(village_id,
+			"stock_targets"),
+		job_stock_targets = core.native_village_store_field(village_id,
+			"job_stock_targets"),
+	}
 	local stacks, stock_error = api.get_stockpile(village_id, actor)
 	if not stacks then return nil, stock_error end
 	local locked_slots = pending_slots(village_id)
@@ -404,8 +382,8 @@ function api.get_food_reserve(village_id, actor, meal_values, meals_per_resident
 				type(value) ~= "number" or value ~= math.floor(value) or
 				value < 1 or value > 1000 then return nil, "invalid meal value" end
 	end
-	local village, err = api.get(village_id)
-	if not village then return nil, err end
+	local residents = core.native_village_store_field(village_id, "residents")
+	if not residents then return nil, "village record unavailable" end
 	local stacks, stock_error = api.get_stockpile(village_id, actor)
 	if not stacks then return nil, stock_error end
 	local locks = active_reservations(village_id, stacks)
@@ -413,6 +391,6 @@ function api.get_food_reserve(village_id, actor, meal_values, meals_per_resident
 	for _, reservation in pairs(locks) do
 		for index in pairs(reservation.slots) do locked[index] = true end
 	end
-	return core.native_village_food_reserve(stacks, village.residents, locks, locked,
+	return core.native_village_food_reserve(stacks, residents, locks, locked,
 		meal_values, meals_per_resident)
 end

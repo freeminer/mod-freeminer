@@ -154,30 +154,21 @@ function api.ensure_resident_name(village, resident_id)
 end
 
 local function add_resident(id, resident_id, bed, role, homeless)
-	local village, err = load(id)
-	if not village then return false, err end
-	local bed_pos = bed and position(bed)
-	if not valid_id(resident_id) or (not bed_pos and not (homeless and bed == nil)) or not valid_id(role) then
-		return false, "invalid resident"
+	if type(core) ~= "table" or
+			type(core.native_village_store_add_resident) ~= "function" then
+		return false, "native village storage unavailable"
 	end
-	if village.residents[resident_id] then return false, "resident already exists" end
-	if bed_pos and api.guest_bed_reserved_at and
-			api.guest_bed_reserved_at(village, bed_pos) then
-		return false, "bed is booked by a visitor"
+	local now
+	if type(core.get_gametime) == "function" then
+		local ok, value = pcall(core.get_gametime)
+		if ok and type(value) == "number" and value == value and
+				value >= 0 and value < math.huge then now = value end
 	end
-	local count = 0
-	for _, resident in pairs(village.residents) do
-		count = count + 1
-		if resident.bed and bed_pos and same_position(resident.bed, bed_pos) then return false, "bed already assigned" end
-	end
-	if count >= MAX_RESIDENTS then return false, "resident limit reached" end
-	local name = api.resident_name_for(village, resident_id)
-	village.residents[resident_id] = {bed = bed_pos, role = role, name = name}
-	if not save(village) then
-		village.residents[resident_id] = nil
-		return false, "village storage unavailable"
-	end
-	return true
+	local ok, added, err = pcall(core.native_village_store_add_resident,
+		id, resident_id, bed, role, homeless == true, now)
+	if not ok then return false, "native village storage failed" end
+	if added then return true end
+	return false, err or "village storage unavailable"
 end
 
 function api.add_resident(id, resident_id, bed, role)
@@ -190,28 +181,18 @@ end
 
 -- Kinds and roles are adapter-defined. Work is not executed by the queue.
 function api.enqueue(id, kind, target, priority, role)
-	local village, err = load(id)
-	if not village then return nil, err end
-	local pos = position(target)
-	if not valid_id(kind) or not pos or not valid_id(role) or
-			type(priority) ~= "number" or priority ~= priority or
-			priority % 1 ~= 0 or priority < 0 or priority > 100 then
-		return nil, "invalid job"
+	if type(core) ~= "table" or
+			type(core.native_village_store_enqueue) ~= "function" then
+		return nil, "native village storage unavailable"
 	end
-	if #village.jobs >= MAX_JOBS then return nil, "job limit reached" end
-	if village.next_job > 2147483647 then return nil, "job id limit reached" end
-	local job = {id = village.next_job, kind = kind, target = pos,
-		priority = priority, role = role}
-	village.next_job = village.next_job + 1
-	village.jobs[#village.jobs + 1] = job
-	if not save(village) then
-		village.jobs[#village.jobs] = nil
-		village.next_job = job.id
-		return nil, "village storage unavailable"
+	local job = {kind = kind, target = target, priority = priority, role = role}
+	local ok, job_id, err = pcall(core.native_village_store_enqueue, id, job)
+	if not ok then return nil, "native village storage failed" end
+	if type(job_id) ~= "number" then
+		return nil, err or "village storage unavailable"
 	end
-	local retry_prefix = id .. ":" .. job.id .. ":"
-	retry_clear_prefix(retry_prefix)
-	return job.id
+	retry_clear_prefix(id .. ":" .. job_id .. ":")
+	return job_id
 end
 
 local function cargo_available_for_job(job, resident, resident_id, village)

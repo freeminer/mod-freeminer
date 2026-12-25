@@ -211,6 +211,45 @@ function api.queue_gather(village_id, area_id, work, standing, expected_name, pl
 			return nil, "snow road changed"
 		end
 	end
+	if not gallery_plan_id and
+			not (managed_fields and (managed_fields.grade_plan_id or
+				managed_fields.room_extension_id)) then
+		local reach = managed_fields and
+			(managed_fields.managed_adapter == "quarry_descent_clearance" or
+				managed_fields.managed_adapter == "quarry_escape") and 2 or 1
+		local job = {kind="gather", role="gatherer", priority=50,
+			target=position(standing), work_pos=position(work), area_id=area_id,
+			expected={name=site.name, param2=site.param2}, actor=site.actor,
+			reach=reach, planned=planned == true,
+			drop_name=drop_name or expected_name}
+		if managed_fields then
+			job.managed_adapter = managed_fields.managed_adapter
+			job.role = managed_fields.role
+			job.priority = managed_fields.priority or job.priority
+			job.sapling_name = managed_fields.sapling_name
+			job.tree_key = managed_fields.tree_key
+			job.tree_base = managed_fields.tree_base
+			job.tree_cells = managed_fields.tree_cells
+			job.sapling_reservation = managed_fields.sapling_reservation
+			job.crop_node = managed_fields.crop_node
+			job.soil_node = managed_fields.soil_node
+			job.field_soil = managed_fields.field_soil
+			job.snow_road_pos = managed_fields.snow_road_pos
+			job.snow_road_expected = managed_fields.snow_road_expected
+			job.path_repair_hole = managed_fields.path_repair_hole
+			job.path_repair_stock_target = managed_fields.path_repair_stock_target
+			job.quarry_escape_hole = managed_fields.quarry_escape_hole
+			job.stuck_from = managed_fields.stuck_from
+			job.stuck_target = managed_fields.stuck_target
+			job.stuck_detour = managed_fields.stuck_detour
+			job.stuck_depth = managed_fields.stuck_depth
+		end
+		job.resident = assigned_resident
+		local id, err = core.native_village_store_append_job_unique(village_id,
+			job, "work_pos", job.work_pos)
+		if not id then return nil, err or "job limit reached" end
+		return id
+	end
 	local village, load_error = load(village_id)
 	if not village then return nil, load_error end
 	if gallery_plan_id and (not api.gallery_plan_target_matches or
@@ -293,35 +332,15 @@ function api.update_gather_priorities(village_id, area_id, priorities)
 	if type(area_id) ~= "string" or not valid_id(area_id) or type(priorities) ~= "table" then
 		return false, "invalid gather priority update"
 	end
-	local village, err = load(village_id)
-	if not village then return false, err end
-	local active = expire(village_id)
-	local changed = false
-	for _, job in ipairs(village.jobs) do
-		if job.kind == "gather" and job.area_id == area_id and job.expected then
-			local priority = priorities[job.drop_name or job.expected.name]
-			if job.harvest_phase == "harvested" then
-				priority = 100
-			end
-			if type(priority) == "number" and priority == priority and
-					priority % 1 == 0 and priority >= 0 and priority <= 100 and
-					job.priority ~= priority then
-				job.priority = priority
-				changed = true
-			end
-		end
-	end
-	if changed and not save(village) then
-		return false, "failed to save gather priorities"
-	end
+	local ok, err = core.native_village_store_update_gather_priorities(
+		village_id, area_id, priorities)
+	if not ok then return false, err or "failed to save gather priorities" end
 	return true
 end
 
 -- Re-rank queued, unleased work against the village's current reserve deficits.
 -- Leased work keeps its urgency until the resident reaches a safe handoff.
 function api.refresh_need_priorities(village_id, actor)
-	local village, err = load(village_id)
-	if not village then return false, err end
 	if type(actor) ~= "string" then return false, "invalid stock actor" end
 	local shortages, stock_error = api.get_stock_shortages(village_id, actor)
 	if type(shortages) ~= "table" then
@@ -367,62 +386,22 @@ function api.refresh_need_priorities(village_id, actor)
 		urgency["__food"] = deficit > 0 and math.min(100,
 			96 + math.ceil(4 * math.min(1, deficit / needed))) or 20
 	end
-	local changed = false
-	for _, job in ipairs(village.jobs) do
-		local food_farm_job = job.kind == "plant_wheat" or
-			job.kind == "fetch_wheat_seed" or
-			job.kind == "prepare_soil" and
-				(job.crop_seed == "farming:seed_wheat" or not job.crop_seed) or
-			job.kind == "fetch_tool" and api.is_farming_hoe and
-				api.is_farming_hoe(job.tool) or
-			job.kind == "gather" and job.managed_adapter == "wheat"
-		if (not active[job.id] or job.kind == "gather") and
-				(not job.resident or food_farm_job or job.kind == "gather") then
-			local priority
-			if job.kind == "gather" and job.expected then
-				priority = urgency[job.drop_name or job.expected.name]
-				if job.managed_adapter == "wheat" and urgency["__food"] then
-					priority = math.max(priority or 0, urgency["__food"])
-				end
-				if job.harvest_phase == "harvested" then priority = 100 end
-			elseif food_farm_job then
-				priority = urgency["__food"]
-			elseif job.kind == "cook" then
-				priority = urgency["__food"]
-			elseif job.kind == "process" then
-				priority = urgency[job.output]
-				local food_chain = api._meal_values and
-					api._meal_values[job.output] ~= nil
-				if not food_chain and type(job.input) == "string" then
-					food_chain = job.input == "farming:wheat" or
-						job.input == "farming:flour" or
-						(api._meal_values and api._meal_values[job.input] ~= nil)
-				end
-				if not food_chain then
-					local inputs = type(job.inputs) == "table" and job.inputs or {}
-					for name in pairs(inputs) do
-						if name == "farming:wheat" or name == "farming:flour" or
-								api._meal_values and api._meal_values[name] ~= nil then
-							food_chain = true
-							break
-						end
-					end
-				end
-				if food_chain and urgency["__food"] then
-					priority = math.max(priority or 0, urgency["__food"])
-				end
-			end
-			if priority and priority ~= job.priority then
-				job.priority = priority
-				changed = true
-			end
+	local leased = {}
+	for job_id in pairs(active) do leased[#leased + 1] = job_id end
+	local food_tools = {}
+	if api.is_farming_hoe then
+		for name in pairs(core.registered_items) do
+			if api.is_farming_hoe(name) then food_tools[name] = true end
 		end
 	end
-	if changed and not save(village) then
-		return false, "failed to save village need priorities"
+	local ok, err = core.native_village_store_refresh_need_priorities(village_id,
+		urgency, leased, food_tools, api._meal_values or {})
+	if not ok then
+		return false, err or "failed to save village need priorities"
 	end
 	return true
 end
+
 
 -- Adapters must call this immediately before their own interaction checks and
 -- commit. It refuses changed areas, nodes, protection, leases, and workers.
@@ -430,13 +409,10 @@ function api.check_gather_job(village_id, resident_id, job_id, token)
 	if not api.has_job_lease(village_id, resident_id, job_id, token) then
 		return nil, "lease not held"
 	end
-	local village, err = load(village_id)
-	if not village then return nil, err end
-	local job
-	for _, candidate in ipairs(village.jobs) do
-		if candidate.id == job_id and candidate.kind == "gather" then job = candidate; break end
+	local job = core.native_village_store_job(village_id, job_id)
+	if not job or job.kind ~= "gather" then
+		return nil, "gather job unavailable"
 	end
-	if not job then return nil, "gather job unavailable" end
 	local site, site_error = api.inspect_resource_site(
 			village_id, job.area_id, job.work_pos, job.target, job.expected,
 			(job.managed_adapter == "quarry_descent_clearance" or
@@ -444,10 +420,14 @@ function api.check_gather_job(village_id, resident_id, job_id, token)
 				api.QUARRY_DESCENT_CLEARANCE_REACH or nil)
 	if not site then return nil, site_error end
 	if site.actor ~= job.actor then return nil, "area policy changed" end
-	if job.gallery_plan_id and (not api.gallery_plan_target_matches or
-			not api.gallery_plan_target_matches(village.quarry_gallery,
-				job.gallery_plan_id, job.work_pos)) then
-		return nil, "gallery mining plan changed"
+	if job.gallery_plan_id then
+		local gallery = core.native_village_store_field(village_id,
+			"quarry_gallery")
+		if not api.gallery_plan_target_matches or
+				not api.gallery_plan_target_matches(gallery, job.gallery_plan_id,
+					job.work_pos) then
+			return nil, "gallery mining plan changed"
+		end
 	end
 	local object = api.get_active_resident(village_id, resident_id)
 	local p = object and object:get_pos()
@@ -455,38 +435,25 @@ function api.check_gather_job(village_id, resident_id, job_id, token)
 	local dx, dy, dz = p.x-job.work_pos.x, p.y-job.work_pos.y, p.z-job.work_pos.z
 	if job.managed_adapter == "lumber" and dy < 0 then dy = math.min(0, dy + 1) end
 	if dx*dx + dy*dy + dz*dz > 6.25 then return nil, "resident out of reach" end
-	return copy(job)
+	return job
 end
 
 function api.cancel_gallery_gather_job(village_id, plan_id)
 	if type(plan_id) ~= "string" then return false, "invalid gallery plan id" end
-	local village, err = load(village_id)
-	if not village then return false, err end
-	for index, job in ipairs(village.jobs or {}) do
-		if job.kind == "gather" and job.gallery_plan_id == plan_id then
-			if job.harvest_phase then
-				return false, "harvest already started and needs reconciliation"
+	local removed, err = core.native_village_store_remove_jobs_by_field(
+		village_id, "gallery_plan_id", plan_id, "harvest_phase")
+	if not removed then return false, err end
+	local active = expire(village_id)
+	for _, job_id in ipairs(removed) do
+		local lease = active[job_id]
+		if lease then
+			local released, release_error = api.release(village_id,
+				lease.resident, job_id, lease.token)
+			if not released then
+				core.log("warning", "[fm_villagers] event=gallery_cancel_release_failed " ..
+					"village=" .. village_id .. " job=" .. tostring(job_id) ..
+					" reason=" .. tostring(release_error))
 			end
-			table.remove(village.jobs, index)
-			if not save(village) then
-				table.insert(village.jobs, index, job)
-				return false, "could not save gallery job cancellation"
-			end
-			local active = expire(village_id)
-			local lease = active[job.id]
-			if lease then
-				local released, release_error = api.release(village_id,
-					lease.resident, job.id, lease.token)
-				if not released then
-					-- The durable job is already gone. Keep the stale/unknown
-					-- lease visible for normal expiry rather than silently
-					-- bypassing reservation or native ownership cleanup.
-					core.log("warning", "[fm_villagers] event=gallery_cancel_release_failed " ..
-						"village=" .. village_id .. " job=" .. tostring(job.id) ..
-						" reason=" .. tostring(release_error))
-				end
-			end
-			return true
 		end
 	end
 	return true
@@ -496,22 +463,23 @@ function api.get_claimed_gather_job(village_id, resident_id, job_id, token)
 	if not api.has_job_lease(village_id, resident_id, job_id, token) then
 		return nil, "lease not held"
 	end
-	local village, err = load(village_id)
-	if not village then return nil, err end
-	local job = core.native_village_copy_job(village.jobs, job_id, "gather")
-	if job then return job end
+	local job = core.native_village_store_job(village_id, job_id)
+	if job and job.kind == "gather" then return job end
 	return nil, "gather job unavailable"
 end
 
 function api.prepare_gather_harvest(village_id, resident_id, job_id, token)
 	local checked, err = api.check_gather_job(village_id, resident_id, job_id, token)
 	if not checked then return false, err end
-	local village = load(village_id)
-	local resident = village.residents[resident_id]
-	if not resident or resident.transfer or (resident.carried and resident.carried ~= "") then
+	local carry = core.native_village_store_resident_carry(village_id, resident_id)
+	if not carry or carry.transfer or (carry.stack or "") ~= "" then
 		return false, "resident carrying or reconciling another item"
 	end
 	if checked.gallery_plan_id then
+		local village = core.native_village_store_fields(village_id,
+			{"resource_areas", "quarry_gallery", "projects", "sectors",
+				"sector_approach_bounds", "boundary", "meeting", "stockpile"})
+		if not village then return false, "village record unavailable" end
 		local object = api.get_active_resident(village_id, resident_id)
 		local worker_position = object and object:get_pos()
 		if not worker_position or not api.gallery_plan_access_valid or
@@ -520,18 +488,16 @@ function api.prepare_gather_harvest(village_id, resident_id, job_id, token)
 			return false, "gallery return route is no longer reachable"
 		end
 	end
-	local job = find_job(village, job_id)
+	local job = core.native_village_store_job_fields(village_id, job_id,
+		{"harvest_phase"})
 	if not job then return false, "job unavailable" end
 	if job.harvest_phase then return false, "harvest already started" end
-	job.harvest_phase = "prepared"
-	job.harvest_resident = resident_id
-	job.resident = resident_id
-	if not save(village) then
-		job.harvest_phase, job.harvest_resident, job.resident = nil, nil, nil
+	if not core.native_village_store_set_job_fields(village_id, job_id, {
+			harvest_phase = "prepared", harvest_resident = resident_id,
+			resident = resident_id}) then
 		return false, "could not save harvest intent"
 	end
 	return true
-
 end
 
 function api.finish_gather_harvest(village_id, resident_id, job_id, token, source_guid)
@@ -539,9 +505,8 @@ function api.finish_gather_harvest(village_id, resident_id, job_id, token, sourc
 		return false, "lease not held"
 	end
 	if type(source_guid) ~= "string" or #source_guid > 128 then return false, "invalid source" end
-	local village, err = load(village_id)
-	if not village then return false, err end
-	local job = find_job(village, job_id)
+	local job = core.native_village_store_job_fields(village_id, job_id,
+		{"kind", "harvest_phase", "harvest_resident", "work_pos", "expected"})
 	if not job or job.kind ~= "gather" or job.harvest_phase ~= "prepared" or
 			job.harvest_resident ~= resident_id then
 		return false, "harvest intent unavailable"
@@ -552,12 +517,14 @@ function api.finish_gather_harvest(village_id, resident_id, job_id, token, sourc
 			(node.name == job.expected.name and (node.param2 or 0) == job.expected.param2) then
 		return false, "harvest not confirmed"
 	end
-	job.harvest_phase = "harvested"
-	job.source_guid = source_guid
-	if not save(village) then return false, "harvest found but village state could not be saved" end
-	if api._track_harvest_drop then api._track_harvest_drop(village_id, job.id, source_guid) end
+	if not core.native_village_store_set_job_fields(village_id, job_id,
+			{harvest_phase = "harvested", source_guid = source_guid}) then
+		return false, "harvest found but village state could not be saved"
+	end
+	if api._track_harvest_drop then
+		api._track_harvest_drop(village_id, job_id, source_guid)
+	end
 	return true
-
 end
 
 -- A dropped item can expire while its harvested job is still saved. Reset a
@@ -568,9 +535,8 @@ function api.reset_missing_gather_drop(village_id, resident_id, job_id, token,
 	if not api.has_job_lease(village_id, resident_id, job_id, token) then
 		return false, "lease not held"
 	end
-	local village, err = load(village_id)
-	if not village then return false, err end
-	local job = find_job(village, job_id)
+	local job = core.native_village_store_job_fields(village_id, job_id,
+		{"kind", "harvest_phase", "source_guid", "work_pos", "expected"})
 	if not job or job.kind ~= "gather" or job.harvest_phase ~= "harvested" or
 			job.source_guid ~= source_guid then
 		return false, "harvested gather job unavailable"
@@ -584,17 +550,11 @@ function api.reset_missing_gather_drop(village_id, resident_id, job_id, token,
 			(node.param2 or 0) ~= (job.expected.param2 or 0) then
 		return false, "resource already changed"
 	end
-	local previous = {job.harvest_phase, job.harvest_resident,
-		job.source_guid, job.resident}
-	job.harvest_phase, job.harvest_resident = nil, nil
-	job.source_guid, job.resident = nil, nil
-	if not save(village) then
-		job.harvest_phase, job.harvest_resident = previous[1], previous[2]
-		job.source_guid, job.resident = previous[3], previous[4]
+	if not core.native_village_store_clear_job_fields(village_id, job_id,
+			{"harvest_phase", "harvest_resident", "source_guid", "resident"}) then
 		return false, "could not save missing-drop recovery"
 	end
 	return true
-
 end
 
 end

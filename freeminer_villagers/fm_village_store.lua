@@ -2,7 +2,6 @@
 return function(deps)
 local api = deps.api
 local leases = deps.leases
-local storage = deps.storage
 local MAX_COORD = deps.MAX_COORD
 local MAX_FIELD_EXPANSION_CURSOR = deps.MAX_FIELD_EXPANSION_CURSOR
 local MAX_JOBS = deps.MAX_JOBS
@@ -38,37 +37,16 @@ api._copy = copy
 api._valid_id = valid_id
 api._position = position
 
-local function key(id) return "village:" .. id end
 local function load(id)
-	if not valid_id(id) then return nil, "invalid village id" end
-	local raw = storage:get_string(key(id))
-	if raw == "" then return nil, "unknown village" end
-	local ok, village = pcall(core.deserialize, raw, true)
-	if not ok or type(village) ~= "table" or village.version ~= 1 or
-			village.id ~= id or type(village.residents) ~= "table" or
-			type(village.jobs) ~= "table" or type(village.next_job) ~= "number" then
-		return nil, "invalid or unsupported village record"
-	end
-	return village
+	return core.native_village_store_load(id)
 end
 local function save(village)
-	local serialized_ok, serialized = pcall(core.serialize, village)
-	if not serialized_ok or type(serialized) ~= "string" then
-		core.log("error", "[freeminer_villagers] failed to serialize village " ..
-			tostring(village.id) .. (serialized_ok and "" or ": " .. tostring(serialized)))
-		return false
-	end
-	local ok, result = pcall(function()
-		local record_key = key(village.id)
-		storage:set_string(record_key, serialized)
-		return storage:get_string(record_key) == serialized
-	end)
-	if not ok or result ~= true then
+	local ok = core.native_village_store_save(village)
+	if not ok and core.log then
 		core.log("error", "[freeminer_villagers] failed to save village " ..
-			tostring(village.id) .. (ok and ": readback mismatch" or ": " .. tostring(result)))
-		return false
+			tostring(village and village.id))
 	end
-	return true
+	return ok
 end
 api._load = load
 api._save = save
@@ -136,6 +114,14 @@ function api.append_job(village, job)
 	return job.id
 end
 function api.append_job_saved(village, job)
+	if not (job.goal_key or job.goal_step) and village.id then
+		local id = core.native_village_store_append_job(village.id, job)
+		if not id then return nil, "village storage unavailable" end
+		job.id = id
+		village.jobs[#village.jobs + 1] = job
+		village.next_job = id + 1
+		return id
+	end
 	local id, err = api.append_job(village, job)
 	if not id then return nil, err end
 	local goal_change
@@ -221,14 +207,9 @@ end
 
 -- IDs are caller-supplied stable identifiers, not transient active-object IDs.
 function api.create(id, meeting, stockpile)
-	local center, chest = position(meeting), position(stockpile)
-	if not valid_id(id) or not center or not chest then return false, "invalid village" end
-	if storage:get_string(key(id)) ~= "" then return false, "village already exists" end
-	if not save({version = 1, id = id, meeting = center, stockpile = chest,
-			residents = {}, jobs = {}, next_job = 1}) then
-		return false, "village storage unavailable"
-	end
-	api._notify_village_created(id, center)
+	local ok, err = core.native_village_store_create(id, meeting, stockpile)
+	if not ok then return false, err end
+	api._notify_village_created(id, meeting)
 	return true
 end
 
@@ -240,34 +221,19 @@ end
 
 -- Exact item names keep one stack from satisfying multiple group targets.
 function api.set_stock_targets(id, targets)
-	local village, err = load(id)
-	if not village then return false, err end
-	if type(targets) ~= "table" then return false, "invalid targets" end
-	local checked, count = {}, 0
-	for name, target in pairs(targets) do
-		count = count + 1
-		if count > 64 or type(name) ~= "string" or #name > 128 or
-				not name:match("^[%w_-]+:[%w_-]+$") or type(target) ~= "table" then
-			return false, "invalid targets"
-		end
-		local base = target.base == nil and 0 or target.base
-		local per_resident = target.per_resident == nil and 0 or target.per_resident
-		if type(base) ~= "number" or base ~= base or base % 1 ~= 0 or
-				base < 0 or base > 1000000 or type(per_resident) ~= "number" or
-				per_resident ~= per_resident or per_resident % 1 ~= 0 or
-				per_resident < 0 or per_resident > 10000 then
-			return false, "invalid targets"
-		end
-		checked[name] = {base = base, per_resident = per_resident}
-	end
-	village.stock_targets = checked
-	if not save(village) then return false, "village storage unavailable" end
+	local ok, err = core.native_village_store_set_stock_targets(id, targets)
+	if not ok then return false, err or "village storage unavailable" end
 	return true
 end
 
 -- Define finite resource areas; actual edits still require protection checks
 -- against the configured actor at the time of work.
 function api.set_resource_areas(id, areas, field_expansion)
+	if not field_expansion and not api._validate_road_repair_areas then
+		local ok, err = core.native_village_store_set_resource_areas(id, areas)
+		if not ok then return false, err end
+		return true
+	end
 	local village, err = load(id)
 	if not village then return false, err end
 	if type(areas) ~= "table" or #areas > MAX_RESOURCE_AREAS then return false, "invalid areas" end

@@ -30,8 +30,8 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 		resident_id = resident_id or entity and entity.resident_id
 		local resident = resident_data
 		if not resident then
-			local village = village_id and resident_id and api._load(village_id)
-			resident = village and village.residents and village.residents[resident_id]
+			resident = village_id and resident_id and
+				core.native_village_store_resident(village_id, resident_id)
 		end
 		if type(core.native_mob_worker_dig_tool) == "function" then
 			local ok, result = pcall(core.native_mob_worker_dig_tool, object,
@@ -55,8 +55,7 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 		return {available=false}
 	end
 
-	local function resident_can_fetch_tool(village, resident_id, object)
-		local resident=village and village.residents and village.residents[resident_id]
+	local function resident_can_fetch_tool(resident, object)
 		if not resident or resident.transfer or (resident.carried or "")~="" then
 			return false
 		end
@@ -99,35 +98,33 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 			resident_id)
 		if not job or job.kind~="gather" or job.harvest_phase or
 				not api.add_job_prerequisite then return false end
-		local village=api._load(village_id)
-		local resident=village and village.residents and village.residents[resident_id]
-		if not village or not resident then return false end
+		local resident=core.native_village_store_resident(village_id, resident_id)
+		if not resident then return false end
 		local choice=api.worker_dig_tool(job,object,village_id,resident_id)
 		local name,time=best_stockpile_dig_tool(job,village_id,job.actor or
-			village.setup_actor or "")
+			core.native_village_store_field(village_id, "setup_actor") or "")
 		if not name or choice.available and time>=choice.time or
-				not resident_can_fetch_tool(village,resident_id,object) then
+				not resident_can_fetch_tool(resident,object) then
 			return false
 		end
-		for _,candidate in ipairs(village.jobs or {}) do
-			if candidate.kind=="fetch_tool" and candidate.resident==resident_id and
-					candidate.tool==name then
-				if candidate.id then
-					return api.link_existing_job_prerequisite(village_id,
-						job.id,candidate.id)==true
-				end
-			end
+		local existing_id = resident_id and core.native_village_store_job_id(
+			village_id, "fetch_tool", "resident", resident_id, "tool", name)
+		if existing_id then
+			return api.link_existing_job_prerequisite(village_id, job.id,
+				existing_id) == true
 		end
-		local current_job
-		for _,candidate in ipairs(village.jobs or {}) do
-			if candidate.id==job.id then current_job=candidate;break end
-		end
+		local current_job = core.native_village_store_job_fields(village_id,
+			job.id, {"resident"})
 		if not current_job then return false end
 		if current_job.resident and current_job.resident~=resident_id then return false end
+		local stockpile = core.native_village_store_field(village_id, "stockpile")
+		if not stockpile then return false end
+		local actor = job.actor or
+			core.native_village_store_field(village_id, "setup_actor") or ""
 		local fetch_id,reason=api.add_job_prerequisite(village_id,job.id,{
-			kind="fetch_tool",target=api._copy(village.stockpile),priority=70,
-			role=resident.role,resident=resident_id,actor=job.actor or
-				village.setup_actor or "",tool=name,reach=1.9},resident_id)
+			kind="fetch_tool",target=api._copy(stockpile),priority=70,
+			role=resident.role,resident=resident_id,actor=actor,tool=name,reach=1.9},
+			resident_id)
 		if not fetch_id then return false,reason end
 		core.log("action","[fm_villagers] event=gather_tool_fetch village=" ..
 			tostring(village_id) .. " resident=" .. tostring(resident_id) ..
@@ -142,15 +139,14 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 		local entity=object and object:get_luaentity()
 		village_id=village_id or entity and entity.village_id
 		resident_id=resident_id or entity and entity.resident_id
-		local village=village_id and api._load(village_id)
 		local resident=resident_data or
-			(village and village.residents and village.residents[resident_id])
-		if not village or not resident or
-				not resident_can_fetch_tool(village,resident_id,object) then
+			(village_id and resident_id and
+				core.native_village_store_resident(village_id, resident_id))
+		if not resident or not resident_can_fetch_tool(resident,object) then
 			return false
 		end
 		local _,time=best_stockpile_dig_tool(job,village_id,job.actor or
-			village.setup_actor or "")
+			core.native_village_store_field(village_id, "setup_actor") or "")
 		return time~=nil,time
 	end
 
@@ -317,29 +313,15 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 		if not api.has_job_lease(village_id, resident_id, lease.job_id, lease.token) then
 			return nil
 		end
-		local village = api._load(village_id)
-		if not village then return nil end
-		local index, previous, failures =
-			core.native_village_record_pickup_failure(village.jobs, lease.job_id,
-				job.source_guid)
-		if not index then return nil end
-		if not api._save(village) then
-			village.jobs[index].pickup_failures = previous
-			return nil
-		end
-		return failures
+		return core.native_village_store_record_pickup_failure(village_id,
+			lease.job_id, job.source_guid)
 	end
 
 	function api.abandon_unreachable_pickup(village_id, resident_id, lease)
-		local village = api._load(village_id)
-		local job
-		for _, candidate in ipairs(village and village.jobs or {}) do
-			if candidate.id == lease.job_id and candidate.kind == "gather" then
-				job = candidate
-				break
-			end
-		end
-		if not job or job.harvest_phase ~= "harvested" or
+		local job = core.native_village_store_job_fields(village_id,
+			lease.job_id, {"kind", "harvest_phase", "source_guid",
+				"pickup_failures", "drop_name", "expected"})
+		if not job or job.kind ~= "gather" or job.harvest_phase ~= "harvested" or
 				type(job.source_guid) ~= "string" or job.source_guid == "" or
 				(job.pickup_failures or 0) < 3 or
 				not api.has_job_lease(village_id, resident_id, lease.job_id, lease.token) then
@@ -383,10 +365,8 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 				if api.stow_harvest and api.stow_harvest(village_id, resident_id, lease) then return "done" end
 				local delivery = api.queue_delivery(village_id, resident_id, current_job.actor)
 				if delivery then return "done" end
-				local village = api.get(village_id)
-				for _, queued in ipairs(village and village.jobs or {}) do
-					if queued.kind == "deliver" and queued.resident == resident_id then return "done" end
-				end
+				if core.native_village_store_has_job_field(village_id, "deliver",
+						"resident", resident_id) then return "done" end
 				return "retry"
 			end
 			if not current_job.source_guid or current_job.source_guid == "" then return "wait" end
@@ -424,8 +404,9 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 				return "done"
 			end
 			local source_pos=source.get_pos and source:get_pos()
-			local village = api._load(village_id)
-			local area = village and api.area_for(village, current_job.area_id)
+			local area = api.area_for({resource_areas =
+				core.native_village_store_field(village_id, "resource_areas")},
+				current_job.area_id)
 			local exact_harvest_drop = current_job.harvest_phase == "harvested" and
 				current_job.source_guid ~= nil and current_job.source_guid ~= ""
 			local allow_harvest_obstruction = exact_harvest_drop
@@ -466,7 +447,8 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 		end
 		local checked = api.check_gather_job(village_id, resident_id, lease.job_id, lease.token)
 		if not checked then return "retry" end
-		local village = api.get(village_id)
+		local village = {resource_areas = core.native_village_store_field(
+			village_id, "resource_areas")}
 		local area
 		for _, entry in ipairs(village.resource_areas or {}) do
 			if entry.id == checked.area_id then area = entry; break end
@@ -496,7 +478,7 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 					math.abs(standing.x-work.x) + math.abs(standing.z-work.z) ~= 1 then
 				return false
 			end
-			local current_village = api.get(village_id)
+			local current_village = village
 			if not current_village or
 					not api.in_approved_area(current_village, work, area.id) or
 					not api.in_approved_area(current_village, standing, area.id) then
@@ -509,7 +491,7 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 			if not is_stone or not standing then
 				return false
 			end
-			local current_village = api.get(village_id)
+			local current_village = village
 			local registered_area = current_village and api.area_for(current_village, area.id)
 			local surface_stance = registered_area and work.y == registered_area.max.y and
 				standing.y == work.y + 1 and standing.x == work.x and standing.z == work.z and
@@ -535,7 +517,7 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 					standing.z ~= work.z or standing.y + 1 ~= work.y then
 				return false
 			end
-			local current_village = api.get(village_id)
+			local current_village = village
 			if not current_village or
 					not api.in_approved_area(current_village, work, area.id) or
 					not api.in_approved_area(current_village, standing, area.id) then
@@ -608,8 +590,8 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 				checked.actor, lease.job_id, lease.token, choice.index, choice.item)
 			return swapped and "wait" or "retry"
 		elseif choice.source == "hand" and not tool:is_empty() then
-			local village = api._load(village_id)
-			local resident = village and village.residents and village.residents[resident_id]
+			local resident = core.native_village_store_resident(village_id,
+				resident_id)
 			local empty_slot
 			for index = 1, api.resident_inventory_size or 8 do
 				if ItemStack(resident and resident.inventory and resident.inventory[index] or ""):is_empty() then
@@ -639,7 +621,9 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 		if not api.check_gather_job(village_id, resident_id, lease.job_id, lease.token) or
 				core.is_protected(work, "") then return "retry" end
 		if checked.gallery_plan_id then
-			local current_village = api.get(village_id)
+			local current_village = core.native_village_store_fields(village_id,
+				{"resource_areas", "quarry_gallery", "projects", "sectors",
+					"sector_approach_bounds", "boundary", "meeting", "stockpile"})
 			local gallery_plan = current_village and current_village.quarry_gallery
 			if not gallery_plan or gallery_plan.id ~= checked.gallery_plan_id or
 					not api.gallery_work_light_valid or
@@ -654,13 +638,15 @@ return function(api, trunks, ore_drops, wild_food_drops, wild_resource_drops, st
 		if not safe_resource(above, below) then return "retry" end
 		if not current or current.name ~= checked.expected.name or
 				(current.param2 or 0) ~= checked.expected.param2 then return "retry" end
-		local village = api._load(village_id)
-		local resident = village and village.residents and village.residents[resident_id]
+		local resident = core.native_village_store_resident(village_id,
+			resident_id)
 		if resident and api.resident_inventory_has_free_slot and
 				not api.resident_inventory_has_free_slot(resident) then
 			if api.queue_delivery then
 				api.queue_delivery(village_id, resident_id,
-					checked.actor or village.setup_actor or "", nil, true)
+					checked.actor or
+						core.native_village_store_field(village_id,
+							"setup_actor") or "", nil, true)
 			end
 			return "retry"
 		end

@@ -15,11 +15,8 @@ end
 local function owned(guid)
 	local entry = guid and tracked[guid]
 	if not entry then return false end
-	local village = api._load(entry.village)
-	local jobs = village and village.jobs or {}
-	assert(type(core.native_village_harvest_drop_owned) == "function",
-		"native harvest-drop ownership API is unavailable")
-	if core.native_village_harvest_drop_owned(jobs, guid, entry.job) then
+	if core.native_village_store_harvest_drop_owned(entry.village, entry.job,
+			guid) then
 		return true
 	end
 	tracked[guid]=nil

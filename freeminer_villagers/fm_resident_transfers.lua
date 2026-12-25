@@ -21,17 +21,13 @@ end
 -- storage and mapblock saves are independent, so committed records remain for
 -- explicit reconciliation rather than pretending the operation is crash-atomic.
 function api.get_resident_carry(village_id, resident_id)
-	local village, err = load(village_id)
-	if not village then return nil, err end
-	local resident = village.residents[resident_id]
-	if not resident then return nil, "unknown resident" end
-	return core.native_village_resident_carry(village, resident_id)
+	local carry = core.native_village_store_resident_carry(village_id, resident_id)
+	if not carry then return nil, "unknown resident" end
+	return carry
 end
 
 function api.equip_carried_tool(village_id, resident_id, actor, job_id)
-	local village, err = load(village_id)
-	if not village then return false, err end
-	local resident = village.residents[resident_id]
+	local resident = core.native_village_store_resident(village_id, resident_id)
 	if not resident then return false, "unknown resident" end
 	if resident.transfer then return false, "unreconciled transfer" end
 	if type(actor) ~= "string" or #actor > 64 then return false, "invalid actor" end
@@ -46,16 +42,24 @@ function api.equip_carried_tool(village_id, resident_id, actor, job_id)
 		return false, "resident is not carrying one tool"
 	end
 	if not object:get_wielded_item():is_empty() then return false, "wield slot is occupied" end
-	local sequence = village.next_transfer or 1
-	if sequence > 2147483647 then return false, "transfer id limit reached" end
-	village.next_transfer = sequence + 1
+	local sequence = core.native_village_store_field(village_id, "next_transfer")
+	if sequence == nil then sequence = 1 end
+	if type(sequence) ~= "number" or sequence ~= sequence or sequence % 1 ~= 0 or
+			sequence < 1 or sequence > 2147483647 then
+		return false, "transfer id limit reached"
+	end
 	local tool = carried:to_string()
-	resident.transfer = {id=sequence, kind="wield", job_id=job_id,
+	local transfer = {id=sequence, kind="wield", job_id=job_id,
 		phase="prepared", actor=actor,
 		before="", after=tool, carried_before=tool, carried_after=""}
-	if not save(village) then
-		resident.transfer = nil
-		village.next_transfer = sequence
+	if not core.native_village_store_set_village_fields(village_id,
+			{next_transfer = sequence + 1}) then
+		return false, "could not save tool transfer"
+	end
+	if not core.native_village_store_set_resident_fields(village_id, resident_id,
+			{transfer = transfer}) then
+		core.native_village_store_set_village_fields(village_id,
+			{next_transfer = sequence})
 		return false, "could not save tool transfer"
 	end
 	if api.get_active_resident(village_id, resident_id) ~= object or not object:get_pos() or
@@ -63,18 +67,16 @@ function api.equip_carried_tool(village_id, resident_id, actor, job_id)
 		return false, "tool transfer prepared but resident changed"
 	end
 	if not object:set_wielded_item(carried) then return false, "tool transfer rejected" end
-	resident.carried = ""
-	resident.transfer.phase = "committed"
-	if not save(village) then
+	transfer.phase = "committed"
+	if not core.native_village_store_set_resident_fields(village_id, resident_id,
+			{carried = "", transfer = transfer}) then
 		return false, "tool transfer applied but commit could not be saved"
 	end
 	return true, sequence
 end
 
 function api.reconcile_wield_transfer(village_id, resident_id, actor, acknowledge)
-	local village, err = load(village_id)
-	if not village then return nil, err end
-	local resident = village.residents[resident_id]
+	local resident = core.native_village_store_resident(village_id, resident_id)
 	local transfer = resident and resident.transfer
 	if not transfer or (transfer.kind ~= "wield" and transfer.kind ~= "wield_swap") then
 		return nil, "no wield transfer"
@@ -97,33 +99,50 @@ function api.reconcile_wield_transfer(village_id, resident_id, actor, acknowledg
 		if transfer.phase == "prepared" and wield == transfer.before and
 				inventory_value == transfer.inventory_before and
 				carried == transfer.carried_before then
-			resident.transfer = nil
-			if not save(village) then return nil, "could not abort wield swap" end
+			if not core.native_village_store_clear_resident_fields(village_id,
+					resident_id, {"transfer"}) then
+				return nil, "could not abort wield swap"
+			end
 			return "aborted"
 		end
 		if wield == transfer.after and carried == transfer.carried_before and
 				(inventory_value == transfer.inventory_before or
 				inventory_value == transfer.inventory_after) then
-			resident.inventory = inventory
 			inventory[slot] = transfer.inventory_after
 			transfer.phase = "committed"
-			if acknowledge then resident.transfer = nil end
-			if not save(village) then return nil, "could not reconcile wield swap" end
+			if not core.native_village_store_set_resident_fields(village_id,
+					resident_id, {inventory = inventory, transfer = transfer}) then
+				return nil, "could not reconcile wield swap"
+			end
+			if acknowledge and not core.native_village_store_clear_resident_fields(
+					village_id, resident_id, {"transfer"}) then
+				return nil, "could not reconcile wield swap"
+			end
 			return "committed"
 		end
 		return nil, "wield swap conflict"
 	end
-	if transfer.phase == "prepared" and wield == transfer.before and carried == transfer.carried_before then
-		resident.transfer = nil
-		if not save(village) then return nil, "could not save aborted tool transfer" end
+	if transfer.phase == "prepared" and wield == transfer.before and
+			carried == transfer.carried_before then
+		if not core.native_village_store_clear_resident_fields(village_id,
+				resident_id, {"transfer"}) then
+			return nil, "could not save aborted tool transfer"
+		end
 		return "aborted"
 	end
-	if wield == transfer.after and ((transfer.phase == "prepared" and carried == transfer.carried_before) or
+	if wield == transfer.after and
+			((transfer.phase == "prepared" and carried == transfer.carried_before) or
 			(transfer.phase == "committed" and carried == transfer.carried_after)) then
-		resident.carried = transfer.carried_after
 		transfer.phase = "committed"
-		if acknowledge then resident.transfer = nil end
-		if not save(village) then return nil, "could not save reconciled tool transfer" end
+		if not core.native_village_store_set_resident_fields(village_id,
+				resident_id, {carried = transfer.carried_after,
+					transfer = transfer}) then
+			return nil, "could not save reconciled tool transfer"
+		end
+		if acknowledge and not core.native_village_store_clear_resident_fields(
+				village_id, resident_id, {"transfer"}) then
+			return nil, "could not save reconciled tool transfer"
+		end
 		return "committed"
 	end
 	return nil, "tool transfer conflict"
@@ -137,9 +156,7 @@ function api.swap_wield_inventory_slot(village_id, resident_id, actor, job_id,
 	if not api.has_job_lease(village_id, resident_id, job_id, token) then
 		return false, "job lease not held"
 	end
-	local village, err = load(village_id)
-	if not village then return false, err end
-	local resident = village.residents[resident_id]
+	local resident = core.native_village_store_resident(village_id, resident_id)
 	if not resident then return false, "resident unavailable" end
 	if resident.transfer then
 		api.resolve_transfer(village_id, resident_id, actor)
@@ -163,18 +180,25 @@ function api.swap_wield_inventory_slot(village_id, resident_id, actor, job_id,
 	end
 	local before = object:get_wielded_item():to_string()
 	if before == before_slot then return true end
-	local sequence = village.next_transfer or 1
-	if sequence > 2147483647 then return false, "transfer id limit reached" end
+	local sequence = core.native_village_store_field(village_id, "next_transfer")
+	if sequence == nil then sequence = 1 end
+	if type(sequence) ~= "number" or sequence ~= sequence or sequence % 1 ~= 0 or
+			sequence < 1 or sequence > 2147483647 then
+		return false, "transfer id limit reached"
+	end
 	local after_slot = before
 	local transfer = {id=sequence, kind="wield_swap", job_id=job_id,
 		phase="prepared", index=index, actor=actor, before=before,
 		after=before_slot, inventory_before=before_slot, inventory_after=after_slot,
 		carried_before=resident.carried or ""}
-	village.next_transfer = sequence + 1
-	resident.transfer = transfer
-	if not save(village) then
-		resident.transfer = nil
-		village.next_transfer = sequence
+	if not core.native_village_store_set_village_fields(village_id,
+			{next_transfer = sequence + 1}) then
+		return false, "could not save wield swap intent"
+	end
+	if not core.native_village_store_set_resident_fields(village_id, resident_id,
+			{transfer = transfer}) then
+		core.native_village_store_set_village_fields(village_id,
+			{next_transfer = sequence})
 		return false, "could not save wield swap intent"
 	end
 	if not api.has_job_lease(village_id, resident_id, job_id, token) or
@@ -183,17 +207,17 @@ function api.swap_wield_inventory_slot(village_id, resident_id, actor, job_id,
 		return false, "wield swap state changed"
 	end
 	if not object:set_wielded_item(selected) then return false, "wield swap rejected" end
-	resident.inventory = inventory
 	inventory[index] = after_slot
 	transfer.phase = "committed"
-	if not save(village) then return false, "wield swap applied but commit save failed" end
+	if not core.native_village_store_set_resident_fields(village_id, resident_id,
+			{inventory = inventory, transfer = transfer}) then
+		return false, "wield swap applied but commit save failed"
+	end
 	return api.reconcile_wield_transfer(village_id, resident_id, actor, true) == "committed"
 end
 
 function api.pickup_reserved_slot(village_id, resident_id, job_id, token, actor, index)
-	local village, err = load(village_id)
-	if not village then return false, err end
-	local resident = village.residents[resident_id]
+	local resident = core.native_village_store_resident(village_id, resident_id)
 	if not resident then return false, "unknown resident" end
 	if resident.transfer then return false, "unreconciled transfer" end
 	if resident.carried and resident.carried ~= "" then return false, "resident already carrying" end
@@ -203,7 +227,8 @@ function api.pickup_reserved_slot(village_id, resident_id, job_id, token, actor,
 	local object = api.get_active_resident(village_id, resident_id)
 	local pos = object and object:get_pos()
 	if not pos then return false, "resident is not active" end
-	local chest = village.stockpile
+	local chest = core.native_village_store_field(village_id, "stockpile")
+	if not chest then return false, "stockpile unavailable" end
 	local dx, dy, dz = pos.x - chest.x, pos.y - chest.y, pos.z - chest.z
 	-- Delivery may use a nearby reachable stance when terrain blocks the
 	-- adjacent stockpile face. Keep the interaction within normal player reach.
@@ -217,15 +242,23 @@ function api.pickup_reserved_slot(village_id, resident_id, job_id, token, actor,
 	local carried = source:take_item(selected.count)
 	local before, after, taken = selected.stack, source:to_string(), carried:to_string()
 	if taken == "" then return false, "empty transfer" end
-	local sequence = village.next_transfer or 1
-	if sequence > 2147483647 then return false, "transfer id limit reached" end
-	village.next_transfer = sequence + 1
-	resident.transfer = {id = sequence, job_id = job_id,
+	local sequence = core.native_village_store_field(village_id, "next_transfer")
+	if sequence == nil then sequence = 1 end
+	if type(sequence) ~= "number" or sequence ~= sequence or sequence % 1 ~= 0 or
+			sequence < 1 or sequence > 2147483647 then
+		return false, "transfer id limit reached"
+	end
+	local transfer = {id = sequence, job_id = job_id,
 		phase = "prepared", index = index,
 		before = before, after = after, carried_before = "", carried_after = taken}
-	if not save(village) then
-		resident.transfer = nil
-		village.next_transfer = sequence
+	if not core.native_village_store_set_village_fields(village_id,
+			{next_transfer = sequence + 1}) then
+		return false, "could not save stockpile pickup intent"
+	end
+	if not core.native_village_store_set_resident_fields(village_id, resident_id,
+			{transfer = transfer}) then
+		core.native_village_store_set_village_fields(village_id,
+			{next_transfer = sequence})
 		return false, "could not save stockpile pickup intent"
 	end
 	-- No yielding or callbacks occur between the final checks and slot change.
@@ -238,9 +271,9 @@ function api.pickup_reserved_slot(village_id, resident_id, job_id, token, actor,
 		return false, "transfer prepared but source changed"
 	end
 	inventory:set_stack("main", index, source)
-	resident.carried = taken
-	resident.transfer.phase = "committed"
-	if not save(village) then
+	transfer.phase = "committed"
+	if not core.native_village_store_set_resident_fields(village_id, resident_id,
+			{carried = taken, transfer = transfer}) then
 		return false, "pickup applied but committed transfer could not be saved"
 	end
 	return true, sequence
@@ -376,6 +409,64 @@ end
 -- trusted setup code and is checked again when the resident arrives.
 function api.queue_delivery(village_id, resident_id, actor, source_job_id, inventory_delivery,
 		perimeter_retirement_receipt)
+	if source_job_id == nil and not inventory_delivery and
+			not perimeter_retirement_receipt then
+		local resident = core.native_village_store_resident(village_id, resident_id)
+		if not resident then return nil, "unknown resident" end
+		if type(actor) ~= "string" or #actor > 64 then return nil, "invalid actor" end
+		if not resident.carried or resident.carried == "" then
+			return nil, "nothing carried"
+		end
+		if core.native_village_store_has_job_field(village_id, "deliver",
+				"resident", resident_id) then
+			return nil, "delivery already queued"
+		end
+		local stockpile = core.native_village_store_field(village_id, "stockpile")
+		local standing = stockpile and
+			stockpile_standing({stockpile = stockpile}, actor)
+		if not standing then return nil, "stockpile inaccessible" end
+		local job = {kind = "deliver", target = copy(standing),
+			priority = 60, role = resident.role,
+			resident = resident_id, actor = actor, reach = 1}
+		local id, err = core.native_village_store_append_job(village_id, job)
+		if not id then return nil, err or "job limit reached" end
+		return id
+	end
+	if source_job_id ~= nil and not perimeter_retirement_receipt and
+			not core.native_village_store_has_job_field(village_id, "deliver",
+				"resident", resident_id) then
+		local resident = core.native_village_store_resident(village_id, resident_id)
+		if not resident then return nil, "unknown resident" end
+		if type(actor) ~= "string" or #actor > 64 then return nil, "invalid actor" end
+		local source = core.native_village_store_job_fields(village_id,
+			source_job_id, {"kind", "processed", "phase", "output"})
+		local output = source and (source.kind == "process" and source.processed or
+			source.kind == "cook" and source.phase == "to_stock" and source.output)
+		if not source or not output then
+			return nil, "production source unavailable"
+		end
+		if resident.carried and resident.carried ~= "" and
+				resident.carried ~= output then
+			return nil, "resident carries a different item"
+		end
+		if (not resident.carried or resident.carried == "") and
+				not resident.transfer then
+			return nil, "production output is no longer carried"
+		end
+		local stockpile = core.native_village_store_field(village_id, "stockpile")
+		local standing = stockpile and
+			stockpile_standing({stockpile = stockpile}, actor)
+		if not standing then return nil, "stockpile inaccessible" end
+		local job = {kind = "deliver", target = copy(standing),
+			priority = inventory_delivery and 90 or 60, role = resident.role,
+			resident = resident_id, actor = actor, reach = 1,
+			source_job_id = source_job_id,
+			inventory_delivery = inventory_delivery or nil}
+		local id, err = core.native_village_store_append_job_to_source(
+			village_id, job, source_job_id, resident_id, actor)
+		if not id then return nil, err or "job limit reached" end
+		return id
+	end
 	local village, err = load(village_id)
 	if not village then return nil, err end
 	local resident = village.residents[resident_id]
@@ -638,10 +729,11 @@ api.register_job_handler("deliver", function(job, object, village_id, resident_i
 end)
 
 function api.queue_tool_pickup(village_id, resident_id, actor, name, priority)
-	local village, err = load(village_id)
-	if not village then return nil, err end
-	local resident = resident_id and village.residents[resident_id]
-	if resident_id and not resident then return nil, "unknown resident" end
+	local resident
+	if resident_id then
+		resident = core.native_village_store_resident(village_id, resident_id)
+		if not resident then return nil, "unknown resident" end
+	end
 	if type(actor) ~= "string" or #actor > 64 or type(name) ~= "string" or
 			#name > 128 or not name:match("^[%w_-]+:[%w_-]+$") or
 			not core.registered_items[name] or core.registered_items[name].type ~= "tool" then
@@ -668,28 +760,28 @@ function api.queue_tool_pickup(village_id, resident_id, actor, name, priority)
 			return nil, "no inventory slot to stow the held item"
 		end
 	end
-	for _, job in ipairs(village.jobs) do
-		if job.kind == "fetch_tool" and
-				(job.tool == name or
-					(resident_id and job.resident == resident_id)) then
-			return nil, "tool pickup already queued"
-		end
-	end
-	if #village.jobs >= MAX_JOBS or village.next_job > 2147483647 then
-		return nil, "job limit reached"
+	if core.native_village_store_has_job_field(village_id, "fetch_tool", "tool",
+			name) or
+			(resident_id and core.native_village_store_has_job_field(village_id,
+				"fetch_tool", "resident", resident_id)) then
+		return nil, "tool pickup already queued"
 	end
 	if type(priority) ~= "number" or priority ~= priority or priority % 1 ~= 0 or
 			priority < 0 or priority > 100 or math.abs(priority) == math.huge then
 		priority = 70
 	end
-	local standing = stockpile_standing(village, actor)
+	local stockpile = core.native_village_store_field(village_id, "stockpile")
+	if not stockpile then return nil, "stockpile inaccessible" end
+	local standing = stockpile_standing({stockpile = stockpile}, actor)
 	if not standing then return nil, "stockpile inaccessible" end
 	local job = {kind="fetch_tool", target=copy(standing),
 		stock_target=copy(standing),
 		priority=priority, role=resident and resident.role or "farmer",
 		resident=resident_id, actor=actor,
 		tool=name, reach=1.9}
-	return api.append_job_saved(village, job)
+	local id, err = core.native_village_store_append_job(village_id, job)
+	if not id then return nil, err or "job limit reached" end
+	return id
 end
 
 api.register_job_handler("fetch_tool", function(job, object, village_id, resident_id, lease)
@@ -765,59 +857,32 @@ end)
 -- Fetch a seed into durable resident carry; reconciliation is required before
 -- a field action can use it, just as for other stockpile transfers.
 function api.queue_wheat_seed_pickup(village_id, resident_id, actor, parent_id)
-	local village, err = load(village_id)
-	if not village then return nil, err end
-	local resident = village.residents[resident_id]
+	local resident = core.native_village_store_resident(village_id, resident_id)
 	if not resident then return nil, "unknown resident" end
 	if type(actor) ~= "string" or #actor > 64 then return nil, "invalid actor" end
 	if resident.transfer or (resident.carried and resident.carried ~= "") then
 		return nil, "resident carrying or reconciling another item"
 	end
-	for _, job in ipairs(village.jobs) do
-		if job.kind == "fetch_wheat_seed" and job.resident == resident_id then
-			return nil, "seed pickup already queued"
-		end
+	if core.native_village_store_has_job_field(village_id, "fetch_wheat_seed",
+			"resident", resident_id) then
+		return nil, "seed pickup already queued"
 	end
-	local parent
-	if parent_id ~= nil then
-		for _, job in ipairs(village.jobs) do
-			if job.id == parent_id and job.kind == "plant_wheat" then
-				parent = job
-				break
-			end
-		end
-		if not parent or (parent.resident and parent.resident ~= resident_id) or
-				(parent.depends_on ~= nil and type(parent.depends_on) ~= "table") or
-				#(parent.depends_on or {}) >= 16 then
-			return nil, "planting job cannot accept seed prerequisite"
-		end
-	end
-	if #village.jobs >= MAX_JOBS or village.next_job > 2147483647 then
-		return nil, "job limit reached"
-	end
-	local standing = stockpile_standing(village, actor)
+	local stockpile = core.native_village_store_field(village_id, "stockpile")
+	if not stockpile then return nil, "stockpile inaccessible" end
+	local standing = stockpile_standing({stockpile = stockpile}, actor)
 	if not standing then return nil, "stockpile inaccessible" end
 	local job = {kind="fetch_wheat_seed", target=copy(standing),
 		stock_target=copy(standing),
 		priority=100, role=resident.role, resident=resident_id, actor=actor, reach=1.9}
-	if parent then
-		local id, append_error = api.append_job(village, job)
-		if not id then return nil, append_error end
-		local previous_resident = parent.resident
-		parent.resident = resident_id
-		parent.depends_on = parent.depends_on or {}
-		parent.depends_on[#parent.depends_on + 1] = id
-		if not save(village) then
-			table.remove(village.jobs, #village.jobs)
-			village.next_job = id
-			parent.resident = previous_resident
-			table.remove(parent.depends_on)
-			if #parent.depends_on == 0 then parent.depends_on = nil end
-			return nil, "could not save planting seed prerequisite"
-		end
+	if parent_id ~= nil then
+		local id, err = core.native_village_store_append_job_dependent(village_id,
+			job, parent_id, resident_id)
+		if not id then return nil, err or "job limit reached" end
 		return id
 	end
-	return api.append_job_saved(village, job)
+	local id, err = core.native_village_store_append_job(village_id, job)
+	if not id then return nil, err or "job limit reached" end
+	return id
 end
 
 api.register_job_handler("fetch_wheat_seed", function(job, object, village_id, resident_id, lease)

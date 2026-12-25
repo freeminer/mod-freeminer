@@ -180,75 +180,16 @@ end
 -- Insert a new child and link it to its parent in one village save. Reuse the
 -- exact matching water-cleanup request when one is already queued.
 function api.add_job_prerequisite(village_id, parent_id, child, parent_resident)
-	local village = api._load(village_id)
-	if not village or type(child) ~= "table" or child.id ~= nil or
-			type(child.kind) ~= "string" or not api._valid_id(child.kind) or
-			not api._position(child.target, true) or type(child.priority) ~= "number" or
-			child.priority % 1 ~= 0 or child.priority < 0 or child.priority > 100 or
-			child.depends_on ~= nil then return nil, "invalid prerequisite" end
-	if parent_resident ~= nil and
-			(type(parent_resident) ~= "string" or not village.residents[parent_resident]) then
-		return nil,"invalid prerequisite resident"
+	if type(core) ~= "table" or
+			type(core.native_village_store_add_job_prerequisite) ~= "function" then
+		return nil, "native village storage unavailable"
 	end
-	if child.kind == "clear_water" then
-		for _, candidate in ipairs(village.jobs) do
-			local expected, other = child.expected, candidate.expected
-			if candidate.kind == child.kind and candidate.id ~= parent_id and
-					candidate.tool_item == child.tool_item and
-					candidate.target and child.target and
-					candidate.target.x == child.target.x and
-					candidate.target.y == child.target.y and
-					candidate.target.z == child.target.z and
-					(candidate.work_pos == nil) == (child.work_pos == nil) and
-					(not child.work_pos or
-					candidate.work_pos.x == child.work_pos.x and
-					candidate.work_pos.y == child.work_pos.y and
-					candidate.work_pos.z == child.work_pos.z) and
-					(expected == nil) == (other == nil) and
-					(not expected or expected.name == other.name and
-					(expected.param2 or 0) == (other.param2 or 0)) then
-				local linked, link_error = api.link_existing_job_prerequisite(
-					village_id, parent_id, candidate.id)
-				if linked then return candidate.id end
-				return nil, link_error or "could not link existing cleanup"
-			end
-		end
-	end
-	local parent
-	for _, job in ipairs(village.jobs) do
-		if job.id == parent_id then parent = job; break end
-	end
-	if not parent or (parent.depends_on ~= nil and type(parent.depends_on) ~= "table") then
-		return nil, "parent job unavailable"
-	end
-	if parent_resident and parent.resident and parent.resident~=parent_resident then
-		return nil,"parent assigned to another resident"
-	end
-	local old_dependencies = api._copy(parent.depends_on)
-	local old_resident = parent.resident
-	local id, err = api.append_job(village, api._copy(child))
-	if not id then return nil, err end
-	if type(core) == "table" and
-			type(core.native_mob_job_dependency_link_allowed) == "function" then
-		local ok, allowed = pcall(core.native_mob_job_dependency_link_allowed,
-			village.jobs, parent_id, id)
-		if not ok or allowed ~= true then
-			table.remove(village.jobs)
-			village.next_job = id
-			return nil, "native dependency graph rejected link"
-		end
-	end
-	parent.depends_on = parent.depends_on or {}
-	parent.depends_on[#parent.depends_on + 1] = id
-	if parent_resident then parent.resident=parent_resident end
-	if not api._save(village) then
-		table.remove(village.jobs)
-		village.next_job = id
-		parent.depends_on = old_dependencies
-		parent.resident = old_resident
-		return nil, "could not save prerequisite"
-	end
-	return id
+	local ok, stored_id, err = pcall(
+		core.native_village_store_add_job_prerequisite,
+		village_id, parent_id, child, parent_resident)
+	if not ok then return nil, "native village storage failed" end
+	if type(stored_id) == "number" then return stored_id end
+	return nil, err or "could not add prerequisite"
 end
 
 -- Only successful completion removes a dependency. A missing or cancelled
@@ -276,99 +217,39 @@ end
 -- Retire a prerequisite whose observed precondition no longer exists. The
 -- caller must first return any carried resources and release its lease.
 function api.retire_job_prerequisite(village_id, job_id, kind)
-	local village=api._load(village_id)
-	if not village then return false end
-	for index, job in ipairs(village.jobs) do
-		if job.id==job_id and job.kind==kind then
-			local changes=api.resolve_completed_prerequisite(village,job_id)
-			table.remove(village.jobs,index)
-			if api._save(village) then return true end
-			table.insert(village.jobs,index,job)
-			api.restore_prerequisite_changes(changes)
-			return false
-		end
+	if type(core) ~= "table" or
+			type(core.native_village_store_retire_job_prerequisite) ~= "function" then
+		return false
 	end
-	return false
+	local ok, retired = pcall(core.native_village_store_retire_job_prerequisite,
+		village_id, job_id, kind)
+	return ok and retired == true
 end
 
 -- Link work that is already queued. This is used by supply planners to expose
 -- the actual critical path instead of duplicating a producer for every parent.
 function api.link_existing_job_prerequisite(village_id, parent_id, child_id)
-	local village = api._load(village_id)
-	if not village or parent_id == child_id then return false, "invalid prerequisite" end
-	local jobs, parent, child = {}, nil, nil
-	for _, job in ipairs(village.jobs or {}) do
-		if type(job.id) ~= "number" or jobs[job.id] then
-			return false, "invalid dependency graph"
-		end
-		jobs[job.id] = job
-		if job.id == parent_id then parent = job end
-		if job.id == child_id then child = job end
+	if type(core) ~= "table" or
+			type(core.native_village_store_link_job_prerequisite) ~= "function" then
+		return false, "native village storage unavailable"
 	end
-	if not parent or not child or
-			(parent.depends_on ~= nil and type(parent.depends_on) ~= "table") or
-			(child.depends_on ~= nil and type(child.depends_on) ~= "table") then
-		return false, "parent or prerequisite unavailable"
-	end
-	local old_dependencies = api._copy(parent.depends_on)
-	local dependencies = parent.depends_on or {}
-	for _, id in ipairs(dependencies) do if id == child_id then return true end end
-	if type(core) == "table" and
-			type(core.native_mob_job_dependency_link_allowed) == "function" then
-		local ok, allowed = pcall(core.native_mob_job_dependency_link_allowed,
-			village.jobs, parent_id, child_id)
-		if not ok or allowed ~= true then
-			return false, "native dependency graph rejected link"
-		end
-	else
-		if #dependencies >= 16 then return false, "prerequisite limit reached" end
-		-- Walk from the child toward its parents. Reaching the new parent would
-		-- create a cycle and leave the whole chain unclaimable.
-		local pending, seen = {child_id}, {}
-		while #pending > 0 do
-			local id = table.remove(pending)
-			if id == parent_id then return false, "prerequisite cycle" end
-			if not seen[id] then
-				seen[id] = true
-				local job = jobs[id]
-				for _, next_id in ipairs(type(job and job.depends_on) == "table" and
-						job.depends_on or {}) do
-					pending[#pending + 1] = next_id
-				end
-			end
-		end
-	end
-	parent.depends_on = dependencies
-	parent.depends_on[#parent.depends_on + 1] = child_id
-	if not api._save(village) then
-		parent.depends_on = old_dependencies
-		return false, "could not save prerequisite"
-	end
-	return true
+	local ok, stored = pcall(core.native_village_store_link_job_prerequisite,
+		village_id, parent_id, child_id)
+	if not ok then return false, "native village storage failed" end
+	if stored then return true end
+	return false, "invalid prerequisite"
 end
 
 function api.unlink_existing_job_prerequisite(village_id, parent_id, child_id)
-	local village = api._load(village_id)
-	if not village then return false, "unknown village" end
-	for _, job in ipairs(village.jobs or {}) do
-		if job.id == parent_id then
-			if job.depends_on == nil then return true end
-			if type(job.depends_on) ~= "table" then return false, "invalid dependency list" end
-			local previous = api._copy(job.depends_on)
-			local changed = false
-			for index = #job.depends_on, 1, -1 do
-				if job.depends_on[index] == child_id then
-					table.remove(job.depends_on, index)
-					changed = true
-				end
-			end
-			if not changed then return true end
-			if api._save(village) then return true end
-			job.depends_on = previous
-			return false, "could not save prerequisite removal"
-		end
+	if type(core) ~= "table" or
+			type(core.native_village_store_unlink_job_prerequisite) ~= "function" then
+		return false, "native village storage unavailable"
 	end
-	return false, "parent job unavailable"
+	local ok, stored = pcall(core.native_village_store_unlink_job_prerequisite,
+		village_id, parent_id, child_id)
+	if not ok then return false, "native village storage failed" end
+	if stored then return true end
+	return false, "invalid prerequisite"
 end
 
 -- Urgency travels from each blocked parent down to the leaves that can run.
