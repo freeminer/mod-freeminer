@@ -26,30 +26,24 @@ end
 
 local function request_road_stock(village, item, needed)
 	if not core.registered_items[item] then return false end
-	-- Several road materials can be requested together; retain earlier updates
-	-- instead of rebuilding the targets from the caller's stale snapshot.
-	village = api._load(village.id) or village
-	local targets = api._copy(village.stock_targets or {})
-	local current = type(targets[item]) == "table" and targets[item] or
-		{base=0,per_resident=0}
-	local base = tonumber(current.base) or 0
-	local per_resident = tonumber(current.per_resident) or 0
-	local population = 0
-	for _ in pairs(village.residents or {}) do population = population + 1 end
-	if base + per_resident * population >= needed then return true end
-	current.base = math.max(base, math.ceil(needed - per_resident * population))
-	current.per_resident = per_resident
-	targets[item] = current
-	return api.set_stock_targets(village.id, targets)
+	if type(core) ~= "table" or
+			type(core.native_village_store_ensure_stock_target) ~= "function" then
+		return false
+	end
+	local ok, stored, err = pcall(core.native_village_store_ensure_stock_target,
+		village.id, item, needed)
+	if not ok then return false end
+	if stored then return true end
+	return false, err
 end
 
 local function release_pending_house_plot(village, reason)
-	local pending = village.pending_house_plot
-	village.pending_house_plot = nil
-	if not api._save(village) then
-		village.pending_house_plot = pending
+	if type(core.native_village_store_clear_fields) ~= "function" or
+			not core.native_village_store_clear_fields(village.id,
+				{"pending_house_plot"}) then
 		return nil, "could not save pending house plot release"
 	end
+	village.pending_house_plot = nil
 	return nil, reason
 end
 

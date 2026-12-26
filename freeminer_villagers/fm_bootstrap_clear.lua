@@ -1,5 +1,13 @@
 -- Residents clear natural obstructions from a surveyed starter plot.
 local api = freeminer_villagers
+local function village_view(id, fields)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, fields)
+		if view then return view end
+	end
+	return api._load(id)
+end
 local AREA_ID = "bootstrap_clearance"
 local flooded_avoid = {}
 
@@ -88,13 +96,15 @@ local function matching_project(village, plan, actor)
 end
 
 local function finish_clearance(id, plan, actor)
-	local village = api._load(id)
+	local village = village_view(id, {
+		"bootstrap_clearance", "boundary", "id", "meeting",
+		"pending_house_plot", "projects", "resource_areas",
+		"sector_approach_bounds", "sectors", "setup_actor", "stockpile"})
 	if not village then return false end
 	if plan.template == "bootstrap_cistern" then
-		local previous = village.bootstrap_clearance
-		village.bootstrap_clearance = nil
-		if not api._save(village) then
-			village.bootstrap_clearance = previous or api._copy(plan)
+		if type(core.native_village_store_set_village_fields) ~= "function" or
+				not core.native_village_store_set_village_fields(id,
+					{bootstrap_clearance=false}) then
 			return false
 		end
 		return true
@@ -107,16 +117,14 @@ local function finish_clearance(id, plan, actor)
 	end
 	if previous_pending and (previous_pending.template~=plan.template or
 			not api.near(previous_pending.origin,plan.origin,0.01)) then return false end
+	local updates={bootstrap_clearance=false}
 	if not matching_project(village, plan, actor) then
-		village.pending_house_plot={template=plan.template,origin=api._copy(plan.origin),
+		updates.pending_house_plot={template=plan.template,origin=api._copy(plan.origin),
 			actor=actor,sector_id=plan.sector_id,road_ready=plan.sector_id and true or nil,
 			clearance_ready=true,for_existing_residents=plan.for_existing_residents==true}
 	end
-	local previous = village.bootstrap_clearance
-	village.bootstrap_clearance = nil
-	if not api._save(village) then
-		village.bootstrap_clearance = previous or api._copy(plan)
-		village.pending_house_plot=previous_pending
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(id, updates) then
 		return false
 	end
 	return true
@@ -124,7 +132,10 @@ end
 
 function api.start_bootstrap_clearance(id, origin, template, bounds, sector_id,
 		for_existing_residents)
-	local village = api._load(id)
+	local village = village_view(id, {
+		"bootstrap_clearance", "boundary", "jobs", "meeting",
+		"pending_house_plot", "resource_areas", "sector_approach_bounds",
+		"sectors", "setup_actor", "stockpile", "stockpile_start"})
 	if not village or not village.stockpile_start or village.bootstrap_clearance or
 			village.pending_house_plot or
 			type(bounds)~="table" or (bounds.max_x-bounds.min_x)>8 or
@@ -164,12 +175,12 @@ function api.start_bootstrap_clearance(id, origin, template, bounds, sector_id,
 		min={x=origin.x+bounds.min_x-2,y=origin.y+bounds.min_y-1,z=origin.z+bounds.min_z-2},
 		max={x=origin.x+bounds.max_x+2,y=origin.y+bounds.max_y+2,z=origin.z+bounds.max_z+2}}
 	if not api.set_resource_areas(id, areas) then return false, "could not reserve plot clearance area" end
-	village = api._load(id)
-	village.bootstrap_clearance = {area_id=AREA_ID,origin=api._copy(origin),template=template,
+	local plan={area_id=AREA_ID,origin=api._copy(origin),template=template,
 		bounds=api._copy(bounds),sector_id=sector_id,
 		for_existing_residents=for_existing_residents==true}
-	if not api._save(village) then
-		village.bootstrap_clearance = nil
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(id,
+				{bootstrap_clearance=plan}) then
 		return false, "could not save plot clearance plan"
 	end
 	return true
@@ -177,14 +188,11 @@ end
 
 function api.refresh_bootstrap_standing(travel, object)
 	if not travel or travel.job.managed_adapter~="bootstrap_flora" then return false end
-	local village=api._load(travel.village)
-	local job
-	for _,candidate in ipairs(village and village.jobs or {}) do
-		if candidate.id==travel.job.id and candidate.managed_adapter=="bootstrap_flora" then
-			job=candidate; break
-		end
-	end
-	if not job or job.harvest_phase or not job.work_pos or not job.expected or
+	local job=core.native_village_store_job_fields(travel.village, travel.job.id,
+		{"managed_adapter", "harvest_phase", "work_pos", "expected", "resident",
+			"target", "actor", "area_id"})
+	if not job or job.managed_adapter~="bootstrap_flora" or job.harvest_phase or
+			not job.work_pos or not job.expected or
 			(job.resident and job.resident~=travel.resident) or
 			not api.has_job_lease(travel.village,travel.resident,job.id,travel.token) then return false end
 	local origin=object:get_pos()
@@ -199,15 +207,19 @@ function api.refresh_bootstrap_standing(travel, object)
 			return site and site.actor==job.actor
 		end,1,1)
 	if not target then return false end
-	job.target=api._copy(target)
-	if not api._save(village) then job.target=old; return false end
+	if not core.native_village_store_set_job_fields(travel.village, job.id,
+			{target=api._copy(target)}) then return false end
 	if api.retarget_work(object,target,travel.village,travel.resident) then return true end
-	job.target=old; api._save(village)
+	core.native_village_store_set_job_fields(travel.village, job.id, {target=old})
 	return false
 end
 
 function api.advance_bootstrap_clearance(id)
-	local village = api._load(id)
+	local village = village_view(id, {
+		"bootstrap_clearance", "boundary", "initial_house_cursor", "jobs",
+		"meeting", "pending_house_plot", "projects", "residents",
+		"resource_areas", "sector_approach_bounds", "sectors", "setup_actor",
+		"stockpile"})
 	local plan = village and village.bootstrap_clearance
 	if not plan then return false end
 	local area = api.area_for(village, plan.area_id)
@@ -222,9 +234,8 @@ function api.advance_bootstrap_clearance(id)
 					type(job.expected.name) == "string" then
 				local drop_name = clearance_drop_name(job.expected.name)
 				if job.drop_name ~= drop_name then
-					local previous = job.drop_name
-					job.drop_name = drop_name
-					if not api._save(village) then job.drop_name = previous end
+					core.native_village_store_set_job_fields(id, job.id,
+						{drop_name=drop_name})
 				end
 			end
 			return true
@@ -255,7 +266,10 @@ function api.advance_bootstrap_clearance(id)
 		if flooded then
 			local now=core.get_us_time()/1000000
 			if not plan.water_blocked_since or now<plan.water_blocked_since then
-				plan.water_blocked_since=now; api._save(village); return true
+				plan.water_blocked_since=now
+				core.native_village_store_set_village_fields(id,
+					{bootstrap_clearance=plan})
+				return true
 			end
 			if now-plan.water_blocked_since<60 then return true end
 			for _,job in ipairs(village.jobs or {}) do
@@ -269,10 +283,11 @@ function api.advance_bootstrap_clearance(id)
 						item=="bucket:bucket_empty" or item=="bucket:bucket_water" then return true end
 			end
 			local previous_cursor=village.initial_house_cursor
-			village.bootstrap_clearance=nil
-			village.initial_house_cursor=(previous_cursor or 0)+2
-			if not api._save(village) then
-				village.bootstrap_clearance=plan; village.initial_house_cursor=previous_cursor; return true
+			if type(core.native_village_store_set_village_fields) ~= "function" or
+					not core.native_village_store_set_village_fields(id, {
+						bootstrap_clearance=false,
+						initial_house_cursor=(previous_cursor or 0)+2}) then
+				return true
 			end
 			flooded_avoid[plot_key(id,plan.origin)]=now+300
 			local areas={}
@@ -283,7 +298,11 @@ function api.advance_bootstrap_clearance(id)
 		end
 		return true
 	end
-	if plan.water_blocked_since then plan.water_blocked_since=nil; api._save(village) end
+	if plan.water_blocked_since then
+		plan.water_blocked_since=nil
+		core.native_village_store_set_village_fields(id,
+			{bootstrap_clearance=plan})
+	end
 	if flora then
 		local standing = api.find_standing(flora.pos, area.actor)
 		if not standing then return true end
@@ -292,11 +311,10 @@ function api.advance_bootstrap_clearance(id)
 		if not site or site.name~=flora.node.name or site.actor~=area.actor then return true end
 		-- Save the adapter and its gather intent together; an interruption
 		-- must not leave an ordinary wood/stone gather job at this site.
-		village = api._load(id)
 		for _, job in ipairs(village.jobs or {}) do
 			if job.work_pos and api.near(job.work_pos, flora.pos, 0.01) then return true end
 		end
-		api.append_job_saved(village, {kind="gather",role="builder",priority=50,
+		core.native_village_store_append_job(id, {kind="gather",role="builder",priority=50,
 			target=api._copy(standing),work_pos=api._copy(flora.pos),area_id=area.id,
 			expected={name=site.name,param2=site.param2},actor=area.actor,reach=1.6,
 			planned=true,drop_name=clearance_drop_name(site.name),

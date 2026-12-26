@@ -1,5 +1,13 @@
 -- The first resident places the settlement's stockpile from its starter cargo.
 local api = freeminer_villagers
+local function village_view(id, fields)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, fields)
+		if view then return view end
+	end
+	return api._load(id)
+end
 local NODE = "freeminer_villagers:stockpile"
 local TEMPLATE = "bootstrap_stockpile"
 local ADAPTER = "bootstrap_stockpile"
@@ -120,7 +128,12 @@ local function ensure_count(inventory, name, wanted)
 end
 
 function api.queue_bootstrap_stockpile(village_id, recovery_resident)
-	local village = api._load(village_id)
+	local village = village_view(village_id, {
+		"bootstrap_home", "bootstrap_stockpile_avoided",
+		"bootstrap_stockpile_pending", "bootstrap_stockpile_recovery",
+		"bootstrap_stockpile_resident", "boundary", "jobs", "meeting",
+		"projects", "residents", "resource_areas", "sector_approach_bounds",
+		"sectors", "setup_actor", "stockpile"})
 	local resident_id = recovery_resident or FIRST_RESIDENT
 	local resident = village and village.residents and village.residents[resident_id]
 	local actor = village and village.setup_actor
@@ -169,13 +182,18 @@ function api.queue_bootstrap_stockpile(village_id, recovery_resident)
 	apply_site(village, nil, nil, site)
 	village.bootstrap_stockpile_pending = true
 	village.bootstrap_stockpile_resident = resident_id
-	village.bootstrap_stockpile_recovery = recovery_resident and true or nil
-	if not api._save(village) then
+	village.bootstrap_stockpile_recovery = recovery_resident and true or false
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(village_id, {
+				stockpile=village.stockpile, bootstrap_home=village.bootstrap_home,
+				bootstrap_stockpile_pending=true,
+				bootstrap_stockpile_resident=resident_id,
+				bootstrap_stockpile_recovery=recovery_resident and true or false}) then
 		village.stockpile, village.bootstrap_home = previous_stockpile, previous_home
 		return nil, "could not save starter stockpile cargo"
 	end
 
-	village = api._load(village_id)
+	village = village_view(village_id, {"jobs", "projects", "stockpile"})
 	local project_id
 	for id, project in pairs(village and village.projects or {}) do
 		if project.managed_adapter == ADAPTER and not project.complete then
@@ -198,21 +216,18 @@ function api.queue_bootstrap_stockpile(village_id, recovery_resident)
 	end
 	if not job_id then return nil, "could not queue starter stockpile placement" end
 
-	village = api._load(village_id)
-	for _, job in ipairs(village and village.jobs or {}) do
-		if job.id == job_id and job.kind == "build" and
-				tostring(job.managed_adapter) == ADAPTER then
-			local previous_resident, previous_priority = job.resident, job.priority
-			job.resident, job.priority = resident_id, 100
-			if not api._save(village) then
-				job.resident, job.priority = previous_resident, previous_priority
-				return nil, "could not assign starter stockpile to first resident"
-			end
-			core.log("action", "[fm_villagers] event=bootstrap_stockpile_queued village=" ..
-				tostring(village_id) .. " resident=" .. resident_id ..
-			" job=" .. tostring(job_id) .. " pos=" .. core.pos_to_string(village.stockpile))
-			return job_id
+	local job = core.native_village_store_job_fields(village_id, job_id,
+		{"kind", "managed_adapter"})
+	if job and job.kind == "build" and
+			tostring(job.managed_adapter) == ADAPTER then
+		if not core.native_village_store_set_job_fields(village_id, job_id,
+					{resident=resident_id, priority=100}) then
+			return nil, "could not assign starter stockpile to first resident"
 		end
+		core.log("action", "[fm_villagers] event=bootstrap_stockpile_queued village=" ..
+			tostring(village_id) .. " resident=" .. resident_id ..
+			" job=" .. tostring(job_id) .. " pos=" .. core.pos_to_string(village.stockpile))
+		return job_id
 	end
 	return nil, "starter stockpile build job disappeared"
 end
@@ -220,7 +235,7 @@ end
 -- Convert a carried trunk using its actual registered hand-crafting recipe.
 -- Both inputs and outputs live in the village record, so one save commits
 -- the conversion without crossing a map or stockpile inventory boundary.
-local function craft_survivor_planks(village, resident)
+local function craft_survivor_planks(village, resident, resident_id)
 	if type(core.get_craft_result) ~= "function" or type(core.get_item_group) ~= "function" then
 		return false
 	end
@@ -271,7 +286,11 @@ local function craft_survivor_planks(village, resident)
 					resident.bootstrap_recovery_wood = recovery_wood:to_string()
 				end
 				if index == 0 then resident.carried = source:to_string() end
-				if not api._save(village) then
+				if type(core.native_village_store_set_resident_fields) ~= "function" or
+						not core.native_village_store_set_resident_fields(village.id,
+							resident_id, {inventory=resident.inventory,
+								carried=resident.carried,
+								bootstrap_recovery_wood=resident.bootstrap_recovery_wood or false}) then
 					resident.inventory, resident.carried = old, old_carry
 					resident.bootstrap_recovery_wood = old_recovery_wood
 					return false
@@ -283,7 +302,7 @@ local function craft_survivor_planks(village, resident)
 	return false
 end
 
-local function craft_survivor_stockpile(village, resident)
+local function craft_survivor_stockpile(village, resident, resident_id)
 	if type(core.get_craft_result) ~= "function" or type(core.get_item_group) ~= "function" then
 		return false
 	end
@@ -338,7 +357,9 @@ local function craft_survivor_stockpile(village, resident)
 	else
 		resident.bootstrap_recovery_wood = recovery_wood:to_string()
 	end
-	if not api._save(village) then
+	if not core.native_village_store_set_resident_fields(village.id, resident_id,
+				{inventory=resident.inventory, carried=resident.carried,
+					bootstrap_recovery_wood=resident.bootstrap_recovery_wood or false}) then
 		resident.inventory, resident.carried = old_inventory, old_carry
 		resident.bootstrap_recovery_wood = old_recovery_wood
 		return false
@@ -346,7 +367,7 @@ local function craft_survivor_stockpile(village, resident)
 	return true
 end
 
-local function stash_carried_recovery_wood(village, resident)
+local function stash_carried_recovery_wood(village, resident, resident_id)
 	if type(core.get_item_group) ~= "function" then return false end
 	local carried = ItemStack(resident.carried or "")
 	if carried:is_empty() or core.get_item_group(carried:get_name(), "wood") <= 0 then
@@ -364,7 +385,8 @@ local function stash_carried_recovery_wood(village, resident)
 	local old_carried, old_stored = resident.carried, resident.bootstrap_recovery_wood
 	resident.carried = ""
 	resident.bootstrap_recovery_wood = stored:to_string()
-	if not api._save(village) then
+	if not core.native_village_store_set_resident_fields(village.id, resident_id,
+				{carried="", bootstrap_recovery_wood=stored:to_string()}) then
 		resident.carried, resident.bootstrap_recovery_wood = old_carried, old_stored
 		return false
 	end
@@ -457,12 +479,14 @@ local function queue_survivor_wood(village, resident_id, object)
 	end
 	local job_id = api.queue_gather(village.id, area.id, work, standing, node.name, true, node.name)
 	if not job_id then return nil, "wood recovery job was rejected" end
-	local updated = api._load(village.id)
-	local index = updated and core.native_mob_job_index(updated.jobs, job_id)
-	if index then
-		local job = updated.jobs[index]
-		job.resident, job.priority, job.stockpile_recovery_wood = resident_id, 100, true
-		if api._save(updated) then return job_id end
+	local job = core.native_village_store_job_fields(village.id, job_id,
+		{"kind", "managed_adapter"})
+	if job then
+		if core.native_village_store_set_job_fields(village.id, job_id, {
+					resident=resident_id, priority=100,
+					stockpile_recovery_wood=true}) then
+			return job_id
+		end
 		return nil, "wood recovery job ownership could not be saved"
 	end
 	return nil, "wood recovery job disappeared after queueing"
@@ -471,7 +495,12 @@ end
 -- Recover a destroyed store when a surviving resident holds or can craft its item.
 -- Preserve the old location, since other jobs and transfer journals refer to it.
 function api.plan_destroyed_stockpile_recovery(village_id)
-	local village = api._load(village_id)
+	local village = core.native_village_store_fields(village_id, {
+		"alarm", "bootstrap_home", "bootstrap_stockpile_avoided",
+		"bootstrap_stockpile_pending", "bootstrap_stockpile_recovery",
+		"bootstrap_stockpile_resident", "boundary", "jobs", "meeting",
+		"projects", "resource_areas", "residents", "sector_approach_bounds",
+		"sectors", "setup_actor", "stockpile"})
 	if not village or not village.stockpile or not village.setup_actor then return end
 	if village.bootstrap_stockpile_pending then
 		if village.bootstrap_stockpile_recovery then
@@ -483,7 +512,7 @@ function api.plan_destroyed_stockpile_recovery(village_id)
 		core.get_node_or_nil(village.stockpile)
 	if not node or node.name == "ignore" then return end
 	if node.name == NODE then
-		for _, resident in pairs(village.residents or {}) do
+		for resident_id, resident in pairs(village.residents or {}) do
 			local recovery_wood = ItemStack(resident.bootstrap_recovery_wood or "")
 			if not recovery_wood:is_empty() and not resident.transfer and
 					(resident.carried or "") == "" then
@@ -491,7 +520,9 @@ function api.plan_destroyed_stockpile_recovery(village_id)
 					resident.bootstrap_recovery_wood
 				resident.carried = recovery_wood:to_string()
 				resident.bootstrap_recovery_wood = nil
-				if not api._save(village) then
+				if not core.native_village_store_set_resident_fields(village_id,
+							resident_id, {carried=resident.carried,
+								bootstrap_recovery_wood=false}) then
 					resident.carried, resident.bootstrap_recovery_wood = old_carried,
 						old_recovery_wood
 					return nil, "could not release recovery wood for delivery"
@@ -511,17 +542,15 @@ function api.plan_destroyed_stockpile_recovery(village_id)
 			local has_item = carry:get_name() == NODE or
 				api.resident_inventory_item_count(resident, NODE) > 0
 			if not has_item and core.get_item_group(carry:get_name(), "wood") > 0 and
-					stash_carried_recovery_wood(village, resident) then
+					stash_carried_recovery_wood(village, resident, resident_id) then
 				-- Move recovery-only wood into its saved buffer so the worker can
 				-- gather another trunk even when every inventory slot is occupied.
-				village = api._load(village_id)
-				resident = village.residents[resident_id]
 				carry = ItemStack(resident.carried or "")
 			end
 			if not has_item and (carry:is_empty() or
 					core.get_item_group(carry:get_name(), "tree") > 0) then
-				has_item = craft_survivor_stockpile(village, resident)
-				if not has_item and craft_survivor_planks(village, resident) then
+				has_item = craft_survivor_stockpile(village, resident, resident_id)
+				if not has_item and craft_survivor_planks(village, resident, resident_id) then
 					-- Reload on the next pass before crafting the stockpile itself.
 					return nil, "survivor crafted planks for stockpile recovery"
 				end

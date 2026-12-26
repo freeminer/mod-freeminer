@@ -28,10 +28,12 @@ local function drop_names(list)
 end
 
 function api.queue_seed_task(id, actor, pos, sapling, area_id, resident_id)
-	local village = api._load(id)
-	if not village or type(sapling) ~= "string" or not api._valid_id(area_id) then return nil end
-	if resident_id and not village.residents[resident_id] then return nil, "resident unavailable" end
-	for _, job in ipairs(village.jobs) do
+	local stockpile=core.native_village_store_field(id,"stockpile")
+	local jobs=core.native_village_store_jobs(id,{"kind","work_pos","id"})
+	local residents=core.native_village_store_field(id,"residents")
+	if not stockpile or type(sapling) ~= "string" or not api._valid_id(area_id) then return nil end
+	if resident_id and not (residents and residents[resident_id]) then return nil, "resident unavailable" end
+	for _, job in ipairs(jobs or {}) do
 		if job.kind == "replant" and api.near(job.work_pos, pos, 0.01) then return nil, "already queued" end
 	end
 	local standing_candidates = api.find_standing_candidates and
@@ -42,7 +44,7 @@ function api.queue_seed_task(id, actor, pos, sapling, area_id, resident_id)
 			clear_candidates[#clear_candidates + 1] = candidate
 		end
 	end
-	local origin = api.find_standing(village.stockpile, actor, 2)
+	local origin = api.find_standing(stockpile, actor, 2)
 	local standing = origin and api.find_reachable_candidate and
 		api.find_reachable_candidate(origin, clear_candidates, 1, 2) or nil
 	if not standing and not api.find_reachable_candidate then standing = clear_candidates[1] end
@@ -52,12 +54,11 @@ function api.queue_seed_task(id, actor, pos, sapling, area_id, resident_id)
 	end
 	local node = core.get_node_or_nil(pos)
 	if not node or node.name == "ignore" then return nil, "replanting site unavailable" end
-	local jid, save_error = api.append_job_saved(village, {kind="replant", target=copy(village.stockpile),field_target=standing,work_pos=pos,
+	return core.native_village_store_append_job(id,
+		{kind="replant", target=copy(stockpile),field_target=standing,work_pos=pos,
 		expected={name=node.name,param2=node.param2 or 0},sapling=sapling,actor=actor,
 		area_id=area_id,role="farmer",resident=resident_id,
 		assigned_resident=resident_id,priority=70})
-	if not jid then return nil, save_error end
-	return jid
 end
 
 function api.reserve_before_harvest(id, actor, seed)
@@ -88,7 +89,8 @@ local function planted_node_matches(seed, node)
 end
 
 function api.is_replant_site_planted(village_id, job)
-	local village = api._load(village_id)
+	local village = {resource_areas=core.native_village_store_field(
+		village_id, "resource_areas")}
 	if not village or type(job) ~= "table" or job.kind ~= "replant" or
 			type(job.work_pos) ~= "table" or type(job.sapling) ~= "string" or
 			type(job.area_id) ~= "string" or

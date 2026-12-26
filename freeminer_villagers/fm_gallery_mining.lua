@@ -2,6 +2,17 @@
 -- a time. The saved plan advances only after the previous target is observed
 -- empty and its tagged gather job has left the village queue.
 local api = freeminer_villagers
+local function gallery_view(id)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, {
+			"auto_gallery_last_started", "boundary", "id", "jobs", "meeting",
+			"next_gallery_plan", "quarry_gallery", "resource_areas",
+			"sector_approach_bounds", "sectors", "stockpile"})
+		if view then return view end
+	end
+	return api._load(id)
+end
 local MAX_LENGTH = 64
 local MAX_AUTO_LENGTH = 16
 local MAX_COORD = 300000
@@ -285,16 +296,14 @@ local function request_gallery_retreat(village_id, village, plan, job, standing,
 			if from then
 				local route_plan = api._copy(plan)
 				local route_standing = api._copy(standing)
-				local saved_village = api._load(village_id)
-				local resident = saved_village and saved_village.residents and
-					saved_village.residents[worker.resident]
+				local resident = core.native_village_store_resident(village_id,
+					worker.resident)
 				if not resident then return false end
-				local previous = resident.gallery_retreat
-				resident.gallery_retreat = {target=api._copy(entry),
-					standing=api._copy(route_standing), plan_id=plan.id,
-					plan=api._copy(route_plan)}
-				if not api._save(saved_village) then
-					resident.gallery_retreat = previous
+				if not core.native_village_store_set_resident_fields(village_id,
+							worker.resident, {gallery_retreat={
+								target=api._copy(entry),
+								standing=api._copy(route_standing), plan_id=plan.id,
+								plan=api._copy(route_plan)}}) then
 					core.log("warning", "[fm_villagers] event=gallery_retreat_save_failed " ..
 						"village=" .. village_id .. " resident=" .. worker.resident ..
 						" plan=" .. plan.id)
@@ -335,7 +344,7 @@ local function set_plan_error(village, plan, reason)
 end
 
 function api.plan_gallery_mining_step(village_id, village)
-	village = village or api.get(village_id)
+	village = village or gallery_view(village_id)
 	local plan = village and village.quarry_gallery
 	if type(plan) ~= "table" then return nil, "no gallery mining plan" end
 	local in_progress
@@ -366,16 +375,14 @@ function api.plan_gallery_mining_step(village_id, village)
 			local retreating = request_gallery_retreat(village_id, village,
 				plan, in_progress, standing)
 			if retreating then
-				local current = api._load(village_id)
-				if not current then
-					return nil, "gallery retreat saved but village state could not be reloaded"
-				end
-				village = current
-				plan = village.quarry_gallery or plan
+				plan = core.native_village_store_field(village_id,
+					"quarry_gallery") or plan
 			end
-			for index, job in ipairs(village.jobs or {}) do
+			local jobs=core.native_village_store_jobs(village_id,
+				{"kind", "gallery_plan_id", "id"})
+			for _, job in ipairs(jobs or {}) do
 				if job.kind == "gather" and job.gallery_plan_id == plan.id then
-					table.remove(village.jobs, index)
+					core.native_village_store_remove_job(village_id, job.id)
 					break
 				end
 			end
@@ -410,16 +417,14 @@ function api.plan_gallery_mining_step(village_id, village)
 			local retreating = request_gallery_retreat(village_id, village,
 				plan, in_progress, standing)
 			if retreating then
-				local current = api._load(village_id)
-				if not current then
-					return nil, "gallery retreat saved but village state could not be reloaded"
-				end
-				village = current
-				plan = village.quarry_gallery or plan
+				plan = core.native_village_store_field(village_id,
+					"quarry_gallery") or plan
 			end
-			for index, job in ipairs(village.jobs or {}) do
+			local jobs=core.native_village_store_jobs(village_id,
+				{"kind", "gallery_plan_id", "id"})
+			for _, job in ipairs(jobs or {}) do
 				if job.kind == "gather" and job.gallery_plan_id == plan.id then
-					table.remove(village.jobs, index)
+					core.native_village_store_remove_job(village_id, job.id)
 					break
 				end
 			end
@@ -622,8 +627,8 @@ local function parse_floor(args)
 end
 
 local function set_plan(village_id, plan)
-	local village, err = api._load(village_id)
-	if not village then return false, err end
+	local village = gallery_view(village_id)
+	if not village then return false, "unknown village" end
 	if village.quarry_gallery then return false, "A gallery mining plan is already active" end
 	local automatic_started_at
 	if plan.automatic then
@@ -635,10 +640,12 @@ local function set_plan(village_id, plan)
 			sequence >= 2147483647 then return false, "Gallery plan ID limit reached" end
 	plan.id = "gallery_" .. sequence
 	plan.column, plan.phase = 1, "lower"
-	village.next_gallery_plan = sequence + 1
-	village.quarry_gallery = plan
-	if automatic_started_at then village.auto_gallery_last_started = automatic_started_at end
-	if not api._save(village) then return false, "Could not save gallery mining plan" end
+	local updates={next_gallery_plan=sequence + 1, quarry_gallery=plan}
+	if automatic_started_at then updates.auto_gallery_last_started=automatic_started_at end
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(village_id, updates) then
+		return false, "Could not save gallery mining plan"
+	end
 	return true, plan.id
 end
 
@@ -731,7 +738,7 @@ function api.try_auto_gallery_mining(village_id, area, matches, wanted)
 			(wanted["default:stone"] or 0) <= 0 then
 		return false
 	end
-	local village = api._load(village_id)
+	local village = gallery_view(village_id)
 	if not village or village.quarry_gallery then return false end
 	local current_area = api.area_for(village, area.id)
 	if not current_area or current_area.kind ~= "stone" or
@@ -817,7 +824,8 @@ core.register_chatcommand("village_gallery_mine", {
 			return false, "Usage: /village_gallery_mine <village> <stone_area> " ..
 				"<floor_x> <floor_y> <floor_z> <east|west|north|south> <length 1-64> [stair_project]"
 		end
-		local village, err = api.get(args[1])
+		local village = gallery_view(args[1])
+		local err = village and nil or "Unknown village"
 		if not village then return false, err or "Unknown village" end
 		if village.quarry_gallery then return false, "A gallery mining plan is already active" end
 		local area = api.area_for(village, args[2])
@@ -849,9 +857,7 @@ core.register_chatcommand("village_gallery_mine_status", {
 	func = function(_, param)
 		local args = parse_args(param)
 		if #args ~= 1 then return false, "Usage: /village_gallery_mine_status <village>" end
-		local village, err = api.get(args[1])
-		if not village then return false, err or "Unknown village" end
-		local plan = village.quarry_gallery
+		local plan = core.native_village_store_field(args[1], "quarry_gallery")
 		if not plan then return true, "No active gallery mining plan" end
 		local work = target_for(plan)
 		if not work then return false, "Gallery plan is malformed and needs administrator review" end
@@ -869,7 +875,8 @@ core.register_chatcommand("village_gallery_mine_cancel", {
 	func = function(_, param)
 		local args = parse_args(param)
 		if #args ~= 1 then return false, "Usage: /village_gallery_mine_cancel <village>" end
-		local village, err = api._load(args[1])
+		local village = gallery_view(args[1])
+		local err = village and nil or "unknown village"
 		if not village then return false, err or "Unknown village" end
 		local plan = village.quarry_gallery
 		if not plan then return true, "No active gallery mining plan" end

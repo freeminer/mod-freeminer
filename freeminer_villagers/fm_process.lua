@@ -109,43 +109,51 @@ function api.find_processing_recipe(inputs, output, count)
 end
 
 function api.queue_processing(id,actor,recipe)
-	local village=api._load(id)
-	if not village or type(actor)~="string" or #actor>64 or type(recipe)~="table" or
+	if type(actor)~="string" or #actor>64 or type(recipe)~="table" or
 			type(recipe.output)~="string" then return nil,"invalid processing job" end
+	local stockpile=core.native_village_store_field(id,"stockpile")
+	local jobs=core.native_village_store_jobs(id,{"kind","output","id"})
+	if not stockpile then return nil,"unknown village" end
 	local inputs=normalize_inputs(recipe.inputs or recipe.input,recipe.count)
 	if not inputs then return nil,"invalid processing job" end
 	local allowed=api.find_processing_recipe(inputs,recipe.output)
 	if not allowed or not ItemStack(allowed.output):equals(ItemStack(recipe.output)) then return nil,"unavailable recipe" end
 	recipe.output=allowed.output
-	for _,job in ipairs(village.jobs) do
+	for _,job in ipairs(jobs or {}) do
 		if job.kind=="process" and job.output==recipe.output then return nil end
 	end
-	local standing=api.find_standing(village.stockpile,actor)
+	local standing=api.find_standing(stockpile,actor)
 	if not standing then return nil,"stockpile inaccessible" end
 	local legacy_input,legacy_count
 	for name,amount in pairs(inputs) do
 		if legacy_input then legacy_input=nil;break end
 		legacy_input,legacy_count=name,amount
 	end
-	local jid, save_error=api.append_job_saved(village,{kind="process",target=standing,actor=actor,
+	return core.native_village_store_append_job(id,
+		{kind="process",target=standing,actor=actor,
 		inputs=inputs,input=legacy_input,input_count=legacy_count,output=recipe.output,
 		role="farmer",priority=65,reach=1})
-	if not jid then return nil,save_error end
-	return jid
 end
 
 local function processing_job(village,id)
 	for _,job in ipairs(village.jobs) do if job.id==id and job.kind=="process" then return job end end
 end
 
+local processing_fields = {"actor", "delivery_complete", "delivery_job_id", "input",
+	"input_count", "inputs", "output", "output_slot", "processed",
+	"processing_phase", "resident", "slots"}
+
 api.register_job_handler("process",function(snapshot,object,village_id,resident_id,lease)
-	local village=api._load(village_id)
-	local job=village and processing_job(village,lease.job_id)
-	local resident=job and village.residents[resident_id]
+	local job=core.native_village_store_job_fields(village_id,lease.job_id,
+		processing_fields)
+	local resident=core.native_village_store_resident(village_id,resident_id)
 	if not job or not resident or not api.has_job_lease(village_id,resident_id,lease.job_id,lease.token) then return "retry" end
 	if api.resolve_transfer(village_id,resident_id,job.actor) then
-		village=api._load(village_id);job=processing_job(village,lease.job_id);resident=village.residents[resident_id]
+		job=core.native_village_store_job_fields(village_id,lease.job_id,
+			processing_fields)
+		resident=core.native_village_store_resident(village_id,resident_id)
 	end
+	local stockpile=core.native_village_store_field(village_id,"stockpile")
 	if resident.transfer then return "wait" end
 	-- Recovery must not inspect or alter a replaced, unloaded, or newly
 	-- protected stockpile. Keep the journal and its locks until it is usable.
@@ -153,7 +161,7 @@ api.register_job_handler("process",function(snapshot,object,village_id,resident_
 		return "wait"
 	end
 	if job.processing_phase=="committed" and not job.processed then
-		local inventory=core.get_meta(village.stockpile):get_inventory()
+		local inventory=core.get_meta(stockpile):get_inventory()
 		local matched=true
 		for index,op in pairs(job.slots or {}) do
 			local expected=job.output_slot.index==index and job.output_slot.after or op.after
@@ -171,11 +179,12 @@ api.register_job_handler("process",function(snapshot,object,village_id,resident_
 			resident.carried=job.output
 			job.processed=job.output
 			job.resident=resident_id
-			if not api._save(village) then
+			if not core.native_village_store_set_job_fields(village_id, job.id,
+						{processed=job.output, resident=resident_id}) or
+					not core.native_village_store_set_resident_fields(village_id,
+						resident_id, {carried=job.output}) then
 				inventory:set_stack("main",job.output_slot.index,
 					ItemStack(job.output_slot.after))
-				resident.carried=""
-				job.processed,job.resident=nil,nil
 				return "wait"
 			end
 		else return "wait" end
@@ -189,22 +198,17 @@ api.register_job_handler("process",function(snapshot,object,village_id,resident_
 		-- the process record survived a failed completion save.
 		local delivery=api.queue_delivery(village_id,resident_id,job.actor,job.id)
 		if delivery then return "retry" end
-		if job.delivery_job_id then
-			for _, queued in ipairs(village.jobs) do
-				if queued.id==job.delivery_job_id and queued.kind=="deliver" and
-						queued.source_job_id==job.id then return "retry" end
-			end
-		end
 		if resident.carried~=job.processed then return "retry" end
-		village=api._load(village_id)
-		for _,queued in ipairs(village.jobs) do
+		local jobs=core.native_village_store_jobs(village_id,
+			{"id", "kind", "resident", "source_job_id"})
+		for _,queued in ipairs(jobs or {}) do
 			if queued.kind=="deliver" and queued.resident==resident_id and
 					queued.source_job_id==job.id then return "retry" end
 		end
 		return "retry"
 	end
 	if job.processing_phase=="prepared" then
-		local inventory=core.get_meta(village.stockpile):get_inventory()
+		local inventory=core.get_meta(stockpile):get_inventory()
 		local unchanged=true
 		for index,op in pairs(job.slots or {}) do
 			if inventory:get_stack("main",index):to_string()~=op.before then unchanged=false end
@@ -216,7 +220,8 @@ api.register_job_handler("process",function(snapshot,object,village_id,resident_
 			local previous_slots,previous_output,previous_phase=
 				job.slots,job.output_slot,job.processing_phase
 			job.slots,job.output_slot,job.processing_phase=nil,nil,nil
-			if not api._save(village) then
+			if not core.native_village_store_clear_job_fields(village_id, job.id,
+						{"slots", "output_slot", "processing_phase"}) then
 				job.slots,job.output_slot,job.processing_phase=
 					previous_slots,previous_output,previous_phase
 				return "wait"
@@ -232,7 +237,8 @@ api.register_job_handler("process",function(snapshot,object,village_id,resident_
 			if inventory:get_stack("main",job.output_slot.index):to_string()~=job.output_slot.after then after=false end
 			if not after or resident.carried~="" then return "wait" end
 			job.processing_phase="committed"
-			if not api._save(village) then
+			if not core.native_village_store_set_job_fields(village_id, job.id,
+						{processing_phase="committed"}) then
 				job.processing_phase="prepared"
 				return "wait"
 			end
@@ -269,11 +275,13 @@ api.register_job_handler("process",function(snapshot,object,village_id,resident_
 	result:add_item(output)
 	job.slots,job.processing_phase=operations,"prepared"
 	job.output_slot={index=destination,before=projected[destination],after=result:to_string()}
-	if not api._save(village) then
+	if not core.native_village_store_set_job_fields(village_id, job.id,
+				{slots=operations, output_slot=job.output_slot,
+					processing_phase="prepared"}) then
 		job.slots,job.output_slot,job.processing_phase=nil,nil,nil
 		return "retry"
 	end
-	local inventory=core.get_meta(village.stockpile):get_inventory()
+	local inventory=core.get_meta(stockpile):get_inventory()
 	for index,op in pairs(job.slots) do
 		if inventory:get_stack("main",index):to_string()~=op.before then return "wait" end
 	end
@@ -290,7 +298,11 @@ api.register_job_handler("process",function(snapshot,object,village_id,resident_
 	job.processed=job.output
 	job.resident=resident_id
 	resident.carried=job.output
-	if not api._save(village) then
+	if not core.native_village_store_set_job_fields(village_id, job.id,
+				{output_slot=job.output_slot, processing_phase="committed",
+					processed=job.output, resident=resident_id}) or
+			not core.native_village_store_set_resident_fields(village_id,
+				resident_id, {carried=job.output}) then
 		-- The durable prepare record expects the output in the stockpile. Restore
 		-- that exact post-input state so the next pass can promote it safely.
 		inventory:set_stack("main",destination,result)

@@ -1,5 +1,13 @@
 -- House access road project lifecycle, separated from route discovery.
 return function(api, helpers)
+local function village_view(id, fields)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, fields)
+		if view then return view end
+	end
+	return api._load(id)
+end
 local same_area = helpers.same_area
 local request_road_stock = helpers.request_road_stock
 local release_pending_house_plot = helpers.release_pending_house_plot
@@ -18,7 +26,11 @@ end
 
 function api.start_house_road_link(village_id, house_template, house_origin, actor,
 		sector_id, house_rotation)
-	local village = api._load(village_id)
+	local village = village_view(village_id, {
+		"boundary", "entrance", "id", "meeting", "next_project",
+		"pending_house_plot", "projects", "resource_areas",
+		"sector_approach_bounds", "sectors", "service_paths", "setup_actor",
+		"stockpile", "stock_targets"})
 	local pending = village and village.pending_house_plot
 	local replace_clearance = pending and pending.clearance_ready and
 		pending.template == house_template and pending.actor == actor and
@@ -112,14 +124,18 @@ function api.start_house_road_link(village_id, house_template, house_origin, act
 end
 
 function api.advance_house_road_link(village_id)
-	local village = api._load(village_id)
+	local village = core.native_village_store_fields(village_id, {
+		"id", "jobs", "pending_house_plot", "projects", "resource_areas",
+		"sectors"})
 	local pending = village and village.pending_house_plot
 	if not pending then return nil, "no pending house road link" end
 	local project = village.projects and village.projects[pending.project_id]
 	if not project then return nil, "house access road project is missing" end
 	if not project.complete then
 		local queued = false
-		for _, job in ipairs(village.jobs or {}) do
+		local jobs = core.native_village_store_jobs(village_id,
+			{"kind", "project"})
+		for _, job in ipairs(jobs or {}) do
 			if job.kind == "build" and job.project == pending.project_id then
 				queued = true
 				break
@@ -167,7 +183,9 @@ function api.advance_house_road_link(village_id)
 			return nil, "completed road could not be registered for maintenance"
 		end
 	end
-	village = api._load(village_id)
+	village = core.native_village_store_fields(village_id, {
+		"id", "jobs", "pending_house_plot", "projects", "resource_areas",
+		"sectors"})
 	local current = village and village.pending_house_plot
 	local current_project = village and village.projects and
 			village.projects[pending.project_id]
@@ -198,26 +216,11 @@ function api.advance_house_road_link(village_id)
 		sector.road_entrance = api._copy(pending.entrance)
 		sector.actor = api._copy(pending.actor)
 	end
-	if not api._save(village) then
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(village_id, {
+				pending_house_plot=village.pending_house_plot,
+				sectors=village.sectors}) then
 		return nil, "completed road readiness could not be saved"
-	end
-	local committed = api._load(village_id)
-	local committed_pending = committed and committed.pending_house_plot
-	local committed_project = committed and committed.projects and
-			committed.projects[pending.project_id]
-	local committed_sector = current.sector_id and committed and committed.sectors and
-		committed.sectors[current.sector_id]
-	local committed_area
-	for _, area in ipairs(committed and committed.resource_areas or {}) do
-		if area.id == pending.area.id then committed_area = area; break end
-	end
-	if not committed_pending or committed_pending.project_id ~= pending.project_id or
-			committed_pending.road_ready ~= true or not committed_project or
-			not committed_project.complete or not same_area(committed_area, pending.area) or
-			current.sector_id and (not committed_sector or
-				committed_sector.road_ready ~= true or
-				committed_sector.road_project_id ~= pending.project_id) then
-		return nil, "completed road readiness could not be verified"
 	end
 	return true
 end

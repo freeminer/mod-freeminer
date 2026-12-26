@@ -66,10 +66,13 @@ core.register_chatcommand("village_goal",{
 	func=function(actor,param)
 		local args={} for part in param:gmatch("%S+") do args[#args+1]=part end
 		if #args < 1 or #args > 3 then return false,"Usage: /village_goal <village> [sector-id|goal-key|-|<page>] [page]" end
-		local village = api._load(args[1])
+		local function goal_view(id)
+			return core.native_village_store_fields(id, {"goals", "id"})
+		end
+		local village = goal_view(args[1])
 		if not village then return false,"Unknown village" end
 		if api._sector_goal_data then api._sector_goal_data.ensure_all(village.id) end
-		village = api._load(village.id)
+		village = goal_view(village.id)
 		if not village then return false,"Village storage unavailable" end
 		local key,page = args[2],1
 		if not key then

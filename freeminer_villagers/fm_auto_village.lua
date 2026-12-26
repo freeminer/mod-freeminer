@@ -46,8 +46,8 @@ if storage.to_table then
 	local data = storage:to_table()
 	for key, value in pairs(data and data.fields or {}) do
 		local id = key:match("^village:(.+)$")
-		local village = id and api.get(id)
-		if village and village.meeting then centers[id] = village.meeting end
+		local meeting = id and core.native_village_store_field(id, "meeting")
+		if meeting then centers[id] = meeting end
 		local auto_id = key:match("^auto_site:(.+)$")
 		local site = auto_id and decode_site(value)
 		if site then centers[auto_id] = site end

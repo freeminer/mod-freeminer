@@ -29,14 +29,15 @@ return function(api, helpers)
 	end
 
 	local function prefetch_build_materials(village_id, resident_id, job, object, lease)
-		local village = api._load(village_id)
-		local resident = village and village.residents[resident_id]
-		local project = village and village.projects and village.projects[job.project]
+		local stockpile = core.native_village_store_field(village_id, "stockpile")
+		local resident = core.native_village_store_resident(village_id, resident_id)
+		local projects = core.native_village_store_field(village_id, "projects")
+		local project = projects and projects[job.project]
 		local template = project and project_template(project)
-		if not village or not resident or not project or not template or project.repair or
+		if not stockpile or not resident or not project or not template or project.repair or
 				not (api.stockpile_target_in_range and
-				api.stockpile_target_in_range(village.stockpile, object:get_pos()) or
-				api.near(object:get_pos(), village.stockpile, 2)) or
+				api.stockpile_target_in_range(stockpile, object:get_pos()) or
+				api.near(object:get_pos(), stockpile, 2)) or
 				not api.stow_resident_carry or not api.take_resident_inventory_item then
 			return false
 		end
@@ -54,14 +55,12 @@ return function(api, helpers)
 		-- The prefetched items may otherwise be returned with unrelated dug
 		-- cargo before this project can use them. Keep this hint bounded so a
 		-- blocked or abandoned project cannot hold shared supplies indefinitely.
-		village = api._load(village_id)
-		resident = village and village.residents[resident_id]
+		resident = core.native_village_store_resident(village_id, resident_id)
 		if resident and type(core.get_gametime) == "function" then
 			local now = core.get_gametime()
 			if type(now) == "number" and now >= 0 then
-				local previous = resident.build_batch
-				resident.build_batch = {project=tostring(job.project), until_time=now+120}
-				if not api._save(village) then resident.build_batch = previous end
+				core.native_village_store_set_resident_fields(village_id, resident_id,
+					{build_batch={project=tostring(job.project), until_time=now+120}})
 			end
 		end
 		local order, seen = {}, {}
@@ -74,8 +73,7 @@ return function(api, helpers)
 		local fetched = 0
 		for _, item in ipairs(order) do
 			if fetched >= BUILD_PREFETCH_MAX then break end
-			village = api._load(village_id)
-			resident = village and village.residents[resident_id]
+			resident = core.native_village_store_resident(village_id, resident_id)
 			seen[item] = (seen[item] or 0) + 1
 			local have = api.resident_inventory_item_count(resident, item)
 			if item == job.item then have = math.max(0, have - 1) end
@@ -95,8 +93,7 @@ return function(api, helpers)
 				end
 				if picked then
 					api.resolve_transfer(village_id, resident_id, job.actor)
-					village = api._load(village_id)
-					resident = village and village.residents[resident_id]
+					resident = core.native_village_store_resident(village_id, resident_id)
 					if resident and not resident.transfer and (resident.carried or "") ~= "" and
 							api.stow_resident_carry(village_id, resident_id, lease) then
 						fetched = fetched + 1
@@ -105,8 +102,7 @@ return function(api, helpers)
 				api.release_stockpile(village_id, resident_id, lease.job_id, lease.token)
 			end
 		end
-		village = api._load(village_id)
-		resident = village and village.residents[resident_id]
+		resident = core.native_village_store_resident(village_id, resident_id)
 		if resident and (resident.carried or "") == "" then
 			return api.take_resident_inventory_item(village_id, resident_id, lease,
 				job.item, 1)
@@ -115,22 +111,19 @@ return function(api, helpers)
 	end
 
 	local function prepare_build_cargo(village_id, resident_id, job, object, lease)
-		local village = api._load(village_id)
-		local resident = village and village.residents[resident_id]
+		local resident = core.native_village_store_resident(village_id, resident_id)
 		if not resident then return false end
 		local carried = ItemStack(resident.carried or "")
 		if not carried:is_empty() and carried:get_name() ~= job.item then
 			if not api.stow_resident_carry(village_id, resident_id, lease) then return false end
-			village = api._load(village_id)
-			resident = village and village.residents[resident_id]
+			resident = core.native_village_store_resident(village_id, resident_id)
 			carried = ItemStack(resident and resident.carried or "")
 		end
 		if carried:get_name() == job.item and prefetch_build_materials(
 				village_id, resident_id, job, object, lease) then
 			return true
 		end
-		village = api._load(village_id)
-		resident = village and village.residents[resident_id]
+		resident = core.native_village_store_resident(village_id, resident_id)
 		if not resident then return false end
 		carried = ItemStack(resident.carried or "")
 		if carried:get_name() == job.item then return true end

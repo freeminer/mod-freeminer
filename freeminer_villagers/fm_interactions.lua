@@ -84,7 +84,7 @@ local function player_delivery_pending(village)
 end
 
 function api.set_village_request(id,actor,item,quantity,reward)
-	local village=api._load(id)
+	local village=village_view(id,{"next_request","operations","request"})
 	if not village or type(actor)~="string" or #actor==0 or #actor>64 or type(item)~="string" or
 			not core.registered_items[item] then return false,"invalid village request" end
 	if type(item)~="string" or not item:match("^[%w_-]+:[%w_-]+$") or type(quantity)~="number" or quantity%1~=0 or
@@ -107,7 +107,9 @@ function api.set_village_request(id,actor,item,quantity,reward)
 	village.request={version=sequence,actor=actor,item=item,quantity=quantity,contributed=0,
 		reward=reward_stack:to_string()}
 	village.next_request=sequence+1
-	if not api._save(village) then
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(id, {
+				request=village.request, next_request=sequence + 1}) then
 		village.request = previous_request
 		village.next_request = previous_next_request
 		return false, "could not save village request"
@@ -116,15 +118,15 @@ function api.set_village_request(id,actor,item,quantity,reward)
 end
 
 function api.clear_village_request(id)
-	local village, err = api._load(id)
-	if not village then return false, err end
+	local village=village_view(id,{"operations","request"})
+	if not village then return false, "unknown village" end
 	if player_delivery_pending(village) then
 		return false, "a player delivery is still pending recovery"
 	end
 	if village.request == nil then return false, "no active village request" end
 	local previous = village.request
-	village.request = nil
-	if not api._save(village) then
+	if type(core.native_village_store_clear_fields) ~= "function" or
+			not core.native_village_store_clear_fields(id, {"request"}) then
 		village.request = previous
 		return false, "could not save request removal"
 	end

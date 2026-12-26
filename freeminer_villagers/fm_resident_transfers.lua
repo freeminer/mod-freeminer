@@ -295,8 +295,10 @@ local function mark_perimeter_salvage(village, receipt)
 end
 
 function api.deposit_carried(village_id, resident_id, job_id, token, actor)
-	local village, err = load(village_id)
-	if not village then return false, err end
+	local village = core.native_village_store_fields and
+		core.native_village_store_fields(village_id,
+			{"jobs", "next_transfer", "perimeter_loops", "residents", "stockpile"})
+	if not village then return false, "unknown village" end
 	local resident = village.residents[resident_id]
 	if not resident then return false, "unknown resident" end
 	local retirement_receipt
@@ -341,7 +343,9 @@ function api.deposit_carried(village_id, resident_id, job_id, token, actor)
 		phase = "prepared", index = index,
 		before = stacks[index], after = after, carried_before = carried, carried_after = "",
 		perimeter_retirement_receipt = copy(retirement_receipt)}
-	if not save(village) then
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(village_id, {
+				next_transfer=sequence + 1, residents=village.residents}) then
 		resident.transfer = nil
 		village.next_transfer = sequence
 		return false, "could not save stockpile deposit intent"
@@ -355,11 +359,17 @@ function api.deposit_carried(village_id, resident_id, job_id, token, actor)
 	core.get_meta(chest):get_inventory():set_stack("main", index, ItemStack(after))
 	resident.carried = ""
 	resident.transfer.phase = "committed"
-	clear_returned_planting(village, resident_id, carried, job_id)
-	if not mark_perimeter_salvage(village, retirement_receipt) then
+	if not core.native_village_store_clear_returned_planting(village_id,
+			resident_id, carried, job_id) then
+		return false, "deposit applied but returned planting could not be cleared"
+	end
+	if retirement_receipt and
+			not core.native_village_store_mark_perimeter_salvage(village_id,
+				retirement_receipt) then
 		return false, "deposit applied but perimeter salvage receipt is invalid"
 	end
-	if not save(village) then
+	if not core.native_village_store_set_resident_fields(village_id,
+			resident_id, {carried="", transfer=resident.transfer}) then
 		return false, "deposit applied but committed transfer could not be saved"
 	end
 	return true, sequence
@@ -368,9 +378,7 @@ end
 -- Never overwrite a changed slot. A committed result is acknowledged only
 -- explicitly after the caller has arranged whatever persistence it requires.
 function api.reconcile_carry_transfer(village_id, resident_id, actor, acknowledge)
-	local village, err = load(village_id)
-	if not village then return nil, err end
-	local resident = village.residents[resident_id]
+	local resident = core.native_village_store_resident(village_id, resident_id)
 	if not resident or not resident.transfer then return nil, "no transfer" end
 	if resident.transfer.kind == "dropped" then return nil, "dropped-item transfer needs its source" end
 	if resident.transfer.kind == "wield" then return nil, "wield transfer needs its resident" end
@@ -381,29 +389,40 @@ function api.reconcile_carry_transfer(village_id, resident_id, actor, acknowledg
 	local carried = resident.carried or ""
 	if transfer.phase == "prepared" and source == transfer.before and
 			carried == transfer.carried_before then
-		resident.transfer = nil
-		if not save(village) then return nil, "could not save aborted transfer" end
+		if not core.native_village_store_clear_resident_fields(village_id,
+				resident_id, {"transfer"}) then
+			return nil, "could not save aborted transfer"
+		end
 		return "aborted"
 	end
 	if source == transfer.after and
 			((transfer.phase == "prepared" and carried == transfer.carried_before) or
 					(transfer.phase == "committed" and carried == transfer.carried_after)) then
-		resident.carried = transfer.carried_after
 		transfer.phase = "committed"
-		if transfer.perimeter_retirement_receipt and not
-				mark_perimeter_salvage(village, transfer.perimeter_retirement_receipt) then
+		if transfer.perimeter_retirement_receipt and
+				not core.native_village_store_mark_perimeter_salvage(village_id,
+					transfer.perimeter_retirement_receipt) then
 			return nil, "perimeter salvage receipt conflict"
 		end
-		if transfer.carried_after == "" then
-			clear_returned_planting(village, resident_id, transfer.carried_before,
-					transfer.job_id)
+		if transfer.carried_after == "" and
+				not core.native_village_store_clear_returned_planting(village_id,
+					resident_id, transfer.carried_before, transfer.job_id) then
+			return nil, "could not clear returned planting"
 		end
-		if acknowledge then resident.transfer = nil end
-		if not save(village) then return nil, "could not save reconciled transfer" end
+		if not core.native_village_store_set_resident_fields(village_id,
+				resident_id, {carried=transfer.carried_after, transfer=transfer}) then
+			return nil, "could not save reconciled transfer"
+		end
+		if acknowledge and not core.native_village_store_clear_resident_fields(
+				village_id, resident_id, {"transfer"}) then
+			return nil, "could not acknowledge transfer"
+		end
 		return "committed"
 	end
 	return nil, "transfer conflict"
 end
+
+
 
 -- Queue an explicitly assigned delivery. The stockpile actor is supplied by
 -- trusted setup code and is checked again when the resident arrives.
@@ -467,17 +486,23 @@ function api.queue_delivery(village_id, resident_id, actor, source_job_id, inven
 		if not id then return nil, err or "job limit reached" end
 		return id
 	end
-	local village, err = load(village_id)
-	if not village then return nil, err end
-	local resident = village.residents[resident_id]
+	local resident = core.native_village_store_resident(village_id, resident_id)
 	if not resident then return nil, "unknown resident" end
 	if type(actor) ~= "string" or #actor > 64 then return nil, "invalid actor" end
+	local perimeter_loops = core.native_village_store_field(
+		village_id, "perimeter_loops")
+	local stockpile = core.native_village_store_field(village_id, "stockpile")
+	local jobs = core.native_village_store_jobs(village_id, {
+		"id", "kind", "resident", "actor", "source_job_id", "inventory_delivery",
+		"priority", "perimeter_retirement_receipt", "perimeter_retire_loop",
+		"perimeter_retire_index", "processed", "phase", "output",
+		"delivery_job_id", "depends_on"})
 	if perimeter_retirement_receipt then
 		local receipt = perimeter_retirement_receipt
 		local stack = ItemStack(resident.carried or "")
-		local loop = type(receipt) == "table" and village.perimeter_loops and
-			village.perimeter_loops[receipt.loop]
-		retirement = loop and loop.retirement
+		local loop = type(receipt) == "table" and perimeter_loops and
+			perimeter_loops[receipt.loop]
+		local retirement = loop and loop.retirement
 		if type(receipt.loop) ~= "string" or type(receipt.index) ~= "number" or
 				receipt.index % 1 ~= 0 or stack:get_name() ~= "default:fence_wood" or
 				not retirement or (retirement.phase ~= "removing" and
@@ -492,7 +517,7 @@ function api.queue_delivery(village_id, resident_id, actor, source_job_id, inven
 		if type(source_job_id) ~= "number" or source_job_id % 1 ~= 0 then
 			return nil, "invalid delivery source"
 		end
-		for _, candidate in ipairs(village.jobs) do
+		for _, candidate in ipairs(jobs or {}) do
 			local output = candidate.kind == "process" and candidate.processed or
 				candidate.kind == "cook" and candidate.phase == "to_stock" and
 				candidate.output
@@ -516,18 +541,14 @@ function api.queue_delivery(village_id, resident_id, actor, source_job_id, inven
 			resident.carried ~= source_output then
 		return nil, "resident carries a different item"
 	end
-	for _, job in ipairs(village.jobs) do
+	for _, job in ipairs(jobs or {}) do
 		if job.kind == "deliver" and job.resident == resident_id then
 			if not source_job then
 				if inventory_delivery and not job.source_job_id and
 						not job.perimeter_retirement_receipt and job.actor == actor then
-					local previous_inventory_delivery = job.inventory_delivery
-					local previous_priority = job.priority
-					job.inventory_delivery = true
-					job.priority = math.max(job.priority or 0, 90)
-					if not save(village) then
-						job.inventory_delivery = previous_inventory_delivery
-						job.priority = previous_priority
+					if not core.native_village_store_set_job_fields(village_id,
+								job.id, {inventory_delivery=true,
+									priority=math.max(job.priority or 0, 90)}) then
 						return nil, "could not upgrade inventory delivery"
 					end
 					return job.id
@@ -535,13 +556,11 @@ function api.queue_delivery(village_id, resident_id, actor, source_job_id, inven
 				if perimeter_retirement_receipt and not job.source_job_id and
 						job.actor == actor and
 						not job.perimeter_retirement_receipt then
-					job.perimeter_retirement_receipt = copy(perimeter_retirement_receipt)
-					job.perimeter_retire_loop = perimeter_retirement_receipt.loop
-					job.perimeter_retire_index = perimeter_retirement_receipt.index
-					if not save(village) then
-						job.perimeter_retirement_receipt = nil
-						job.perimeter_retire_loop = nil
-						job.perimeter_retire_index = nil
+					if not core.native_village_store_set_job_fields(village_id,
+								job.id, {
+									perimeter_retirement_receipt=copy(perimeter_retirement_receipt),
+									perimeter_retire_loop=perimeter_retirement_receipt.loop,
+									perimeter_retire_index=perimeter_retirement_receipt.index}) then
 						return nil, "could not tag salvage delivery"
 					end
 					return job.id
@@ -559,19 +578,14 @@ function api.queue_delivery(village_id, resident_id, actor, source_job_id, inven
 			if not has_dependency and #dependencies >= 16 then
 				return nil, "production prerequisite limit reached"
 			end
-			local previous_source_id = job.source_job_id
-			local previous_delivery_id = source_job.delivery_job_id
-			local previous_dependencies = source_job.depends_on
-			job.source_job_id = source_job_id
-			source_job.delivery_job_id = job.id
 			if not has_dependency then
 				dependencies[#dependencies + 1] = job.id
-				source_job.depends_on = dependencies
 			end
-			if not save(village) then
-				job.source_job_id = previous_source_id
-				source_job.delivery_job_id = previous_delivery_id
-				source_job.depends_on = previous_dependencies
+			if not core.native_village_store_set_job_fields(village_id, job.id,
+						{source_job_id=source_job_id}) or
+					not core.native_village_store_set_job_fields(village_id,
+						source_job_id, {delivery_job_id=job.id,
+							depends_on=dependencies}) then
 				return nil, "could not link production delivery"
 			end
 			return job.id
@@ -579,12 +593,10 @@ function api.queue_delivery(village_id, resident_id, actor, source_job_id, inven
 	end
 	if source_job and (not resident.carried or resident.carried == "") and
 			not resident.transfer then
-			return nil, "production output is no longer carried"
+		return nil, "production output is no longer carried"
 	end
-	if #village.jobs >= MAX_JOBS or village.next_job > 2147483647 then
-		return nil, "job limit reached"
-	end
-	local standing = stockpile_standing(village, actor)
+	local standing = stockpile and
+		stockpile_standing({stockpile = stockpile}, actor)
 	if not standing then return nil, "stockpile inaccessible" end
 	local job = {kind = "deliver", target = copy(standing),
 		priority = inventory_delivery and 90 or 60, role = resident.role,
@@ -596,44 +608,35 @@ function api.queue_delivery(village_id, resident_id, actor, source_job_id, inven
 	end
 	if source_job then
 		job.source_job_id = source_job_id
-		local id, append_error = api.append_job(village, job)
-		if not id then return nil, append_error end
-		local old_delivery_id, old_dependencies = source_job.delivery_job_id,
-			source_job.depends_on
-		source_job.delivery_job_id = id
-		local dependencies = copy(old_dependencies or {})
+		local id = core.native_village_store_append_job(village_id, job)
+		if not id then return nil, "job limit reached" end
+		local dependencies = copy(source_job.depends_on or {})
 		if #dependencies >= 16 then
-			table.remove(village.jobs)
-			village.next_job = id
-			source_job.delivery_job_id = old_delivery_id
 			return nil, "production prerequisite limit reached"
 		end
 		dependencies[#dependencies + 1] = id
-		source_job.depends_on = dependencies
-		if not save(village) then
-			table.remove(village.jobs)
-			village.next_job = id
-			source_job.delivery_job_id = old_delivery_id
-			source_job.depends_on = old_dependencies
+		if not core.native_village_store_set_job_fields(village_id,
+					source_job_id, {delivery_job_id=id, depends_on=dependencies}) then
 			return nil, "could not save production delivery"
 		end
 		return id
 	end
-	return api.append_job_saved(village, job)
+	return core.native_village_store_append_job(village_id, job)
 end
 
 -- Safely return an unplanted seed after its route or work attempt fails. The
 -- job remains resident-owned until the stockpile deposit is durable.
 function api.return_unplanted_seed(village_id, resident_id, job_id, actor, token)
-	local village = load(village_id)
-	local resident = village and village.residents[resident_id]
+	local resident = core.native_village_store_resident(village_id, resident_id)
 	if not resident or resident.transfer or type(resident.carried) ~= "string" or
 			resident.carried == "" or type(actor) ~= "string" or
 			not api.has_job_lease(village_id, resident_id, job_id, token) then
 		return false
 	end
-	local index = core.native_mob_job_index(village.jobs, job_id)
-	local job = index and village.jobs[index]
+	local job = core.native_village_store_job_fields(village_id, job_id, {
+		"kind", "actor", "resident", "plant_phase", "returning_seed",
+		"seed_before", "sapling", "seed_name", "expected", "work_pos",
+		"return_delivery_id"})
 	if not job or (job.kind ~= "replant" and job.kind ~= "plant_crop" and
 			job.kind ~= "plant_wheat") or job.actor ~= actor or
 			(job.resident and job.resident ~= resident_id) or
@@ -663,8 +666,10 @@ function api.return_unplanted_seed(village_id, resident_id, job_id, actor, token
 	local crop = {x=job.work_pos.x, y=job.work_pos.y + y_offset, z=job.work_pos.z}
 	local crop_node = api.is_safe_node_position(crop) and core.get_node_or_nil(crop)
 	if not crop_node or crop_node.name ~= "air" then return false end
+	local jobs = core.native_village_store_jobs(village_id,
+		{"kind", "resident", "actor", "returning_seed_job", "target", "id"})
 	local delivery
-	for _, candidate in ipairs(village.jobs) do
+	for _, candidate in ipairs(jobs or {}) do
 		if candidate.kind == "deliver" and candidate.resident == resident_id and
 				candidate.actor == actor and (not candidate.returning_seed_job or
 					candidate.returning_seed_job == job_id) then
@@ -672,36 +677,25 @@ function api.return_unplanted_seed(village_id, resident_id, job_id, actor, token
 			break
 		end
 	end
-	local next_id = village.next_job
 	if not delivery then
-		if #village.jobs >= MAX_JOBS or next_id > 2147483647 then return false end
-		local standing = stockpile_standing(village, actor)
+		local stockpile = core.native_village_store_field(village_id, "stockpile")
+		local standing = stockpile and stockpile_standing({stockpile=stockpile}, actor)
 		if not standing then return false end
-		delivery = {id=next_id, kind="deliver", target=copy(standing), priority=60,
+		local delivery_job = {kind="deliver", target=copy(standing), priority=60,
 			role=resident.role, resident=resident_id, actor=actor, reach=1}
-		village.jobs[#village.jobs+1] = delivery
-		village.next_job = next_id + 1
+		local delivery_id = core.native_village_store_append_job(village_id,
+			delivery_job)
+		if not delivery_id then return false end
+		delivery = {id=delivery_id, target=delivery_job.target}
 	end
-	local previous_resident = job.resident
-	local previous_return_delivery_id = job.return_delivery_id
-	local previous_delivery_returning_job = delivery.returning_seed_job
-	job.resident = resident_id
-	job.returning_seed = true
-	job.return_item = resident.carried
-	job.return_delivery_id = delivery.id
-	delivery.returning_seed_job = job.id
-	job.return_target = copy(delivery.target)
-	if not save(village) then
-		job.resident = previous_resident
-		job.returning_seed, job.return_item, job.return_target = nil, nil, nil
-		job.return_delivery_id = previous_return_delivery_id
-		delivery.returning_seed_job = previous_delivery_returning_job
-		if delivery.id == next_id then
-			village.jobs[#village.jobs] = nil
-			village.next_job = next_id
-		end
+	if not core.native_village_store_set_job_fields(village_id, job_id, {
+				resident=resident_id, returning_seed=true,
+				return_item=resident.carried, return_delivery_id=delivery.id,
+				return_target=copy(delivery.target)}) then
 		return false
 	end
+	core.native_village_store_set_job_fields(village_id, delivery.id,
+		{returning_seed_job=job_id})
 	return true
 end
 
@@ -790,23 +784,22 @@ api.register_job_handler("fetch_tool", function(job, object, village_id, residen
 	if carry.transfer then return "wait" end
 	local wield = object:get_wielded_item()
 	if job.bootstrap then
-		local village = api._load(village_id)
-		local resident = village and village.residents[resident_id]
-		if job.tool ~= "default:axe_wood" or not village or
-				not village.stockpile_start or not village.lumber_tool_bootstrap or
-				job.actor ~= village.setup_actor or not resident then
+		local resident = core.native_village_store_resident(village_id, resident_id)
+		if job.tool ~= "default:axe_wood" or not resident or
+				not core.native_village_store_field(village_id, "stockpile_start") or
+				not core.native_village_store_field(village_id, "lumber_tool_bootstrap") or
+				job.actor ~= core.native_village_store_field(village_id, "setup_actor") then
 			return "retry"
 		end
 		if carry.stack == "" then
 			if not wield:is_empty() then return "retry" end
-			resident.carried = job.tool
-			return api._save(village) and "wait" or "retry"
+			return core.native_village_store_set_resident_fields(village_id,
+				resident_id, {carried=job.tool}) and "wait" or "retry"
 		end
 	end
 	if not wield:is_empty() then
 		if wield:get_name() == job.tool and carry.stack == "" then return "done" end
-		local current = api._load(village_id)
-		local resident = current and current.residents[resident_id]
+		local resident = core.native_village_store_resident(village_id, resident_id)
 		if not resident then return "retry" end
 		local inventory = resident.inventory or {}
 		for index, value in ipairs(inventory) do
@@ -830,8 +823,7 @@ api.register_job_handler("fetch_tool", function(job, object, village_id, residen
 		return api.equip_carried_tool(village_id, resident_id, job.actor, lease.job_id) and
 				"wait" or "retry"
 	end
-	local current = api._load(village_id)
-	local resident = current and current.residents[resident_id]
+	local resident = core.native_village_store_resident(village_id, resident_id)
 	for index, value in ipairs(resident and resident.inventory or {}) do
 		if ItemStack(value):get_name() == job.tool then
 			local swapped = api.swap_wield_inventory_slot(village_id,resident_id,

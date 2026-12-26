@@ -1,5 +1,16 @@
 -- Versioned templates turn construction into bounded, individually checked jobs.
 local api = freeminer_villagers
+local function build_inspect_view(id)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, {
+			"boundary", "jobs", "meeting", "projects", "quarry_gallery",
+			"resource_areas", "road_surfaces", "sector_approach_bounds",
+			"sectors", "stockpile"})
+		if view then return view end
+	end
+	return api._load(id)
+end
 local copy = api._copy
 local templates = {}
 local repair_cursors = {}
@@ -223,10 +234,9 @@ end
 
 
 function api.get_build_bill(id)
-	local village=api._load(id)
-	if not village then return nil,"unknown village" end
+	local projects=core.native_village_store_field(id,"projects")
 	local bills={}
-	for _,project in pairs(village.projects or {}) do
+	for _,project in pairs(projects or {}) do
 		local template=project_template(project)
 		if template and not project.complete and project.next_step then
 			local step=template.steps[project.next_step]
@@ -241,10 +251,10 @@ end
 -- exact next block. This leaves workers free to gather or process that block.
 function api.build_material_available(job, village_id, resident_id)
 	if type(job) ~= "table" or type(job.item) ~= "string" then return false end
-	local village = api._load(village_id)
-	local resident = village and village.residents and village.residents[resident_id]
+	local resident=core.native_village_store_resident(village_id,resident_id)
+	local projects=core.native_village_store_field(village_id,"projects")
 	if not resident or resident.transfer then return false end
-	local project = village.projects and village.projects[job.project]
+	local project = projects and projects[job.project]
 	local current_step = project and (project.next_step or project.repair_scan)
 	if not project or project.complete or type(current_step) ~= "number" or
 			job.step ~= current_step then
@@ -426,7 +436,7 @@ function api.queue_build(village_id, id, actor, managed_adapter)
 end
 
 function api.inspect_build(village_id, resident_id, lease)
-	local village = api._load(village_id)
+	local village = build_inspect_view(village_id)
 	if not village or not resident_id or type(lease) ~= "table" or
 			not api.has_job_lease(village_id, resident_id, lease.job_id, lease.token) then
 		return nil, "invalid lease"
@@ -576,8 +586,12 @@ local function approved_opening(project, pos)
 	return project.openings and project.openings[pos.x..":"..pos.y..":"..pos.z] == true
 end
 
+local function build_repair_view(id)
+	return build_inspect_view(id)
+end
+
 function api.repair_build(village_id, id)
-	local village = api._load(village_id)
+	local village = build_repair_view(village_id)
 	local project = village and village.projects and village.projects[id]
 	if project and project.road_surface_key then
 		return false, "explicit road surface uses its expected-surface repair plan"
@@ -594,7 +608,9 @@ function api.repair_build(village_id, id)
 		if not node or node.name == "ignore" then return false, "construction site unloaded" end
 		if not approved_opening(project, pos) and not api._build_cell_matches(step,node,pos) then
 			project.complete, project.next_step, project.repair_scan, project.repair = nil, index, nil, true
-			if not api._save(village) then
+			if not core.native_village_store_set_project_fields(village_id, id, {
+						complete=false, next_step=index, repair_scan=false,
+						repair=true}) then
 				project.complete, project.next_step, project.repair_scan, project.repair = true, nil, nil, nil
 				return false, "village storage unavailable"
 			end
@@ -608,7 +624,8 @@ function api.repair_build(village_id, id)
 			api.validate_gallery_stairway_project(village, project,
 				project.gallery_route_steps + 1) then
 		project.gallery_route_closed = nil
-		if not api._save(village) then
+		if not core.native_village_store_clear_project_fields(village_id, id,
+					{"gallery_route_closed"}) then
 			project.gallery_route_closed = true
 			return false, "village storage unavailable"
 		end

@@ -23,12 +23,16 @@ local function owned(guid)
 	return false
 end
 
+local function load_jobs(id)
+	return core.native_village_store_fields(id, {"jobs"})
+end
+
 if storage.to_table then
 	local data = storage:to_table()
 	assert(type(core.native_village_collect_harvest_drops) == "function",
 		"native harvest-drop scan API is unavailable")
 	for _, entry in ipairs(core.native_village_collect_harvest_drops(
-			data and data.fields or {}, api._load) or {}) do
+			data and data.fields or {}, load_jobs) or {}) do
 		api._track_harvest_drop(entry.village, entry.job, entry.guid)
 	end
 end

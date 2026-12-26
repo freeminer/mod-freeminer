@@ -1,5 +1,13 @@
 -- Configured, exact-stack player purchases from a village stockpile.
 local api = freeminer_villagers
+local function village_view(id, fields)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, fields)
+		if view then return view end
+	end
+	return api._load(id)
+end
 local MAX_OFFERS = 8
 local MAX_SHOP_RECEIPTS = 128
 local DAY_TICKS = 24000
@@ -200,8 +208,9 @@ end
 -- Finish an interrupted shop transaction only when every touched slot still
 -- contains one of the exact before/after stacks recorded by its durable intent.
 function api.reconcile_shop_purchases(village_id, player)
-	local village, err = api._load(village_id)
-	if not village then return false, err end
+	local village = core.native_village_store_fields(village_id,
+		{"id", "operations", "stockpile"})
+	if not village then return false, "unknown village" end
 	local player_ok, is_player = pcall(function()
 		return player and player:is_player()
 	end)
@@ -272,7 +281,9 @@ function api.reconcile_shop_purchases(village_id, player)
 			end
 			operation.phase = "committed"
 			prune_shop_receipts(village)
-			if not api._save(village) then
+			if type(core.native_village_store_set_village_fields) ~= "function" or
+					not core.native_village_store_set_village_fields(village_id,
+						{operations=village.operations}) then
 				return false, "shop transaction was applied but its recovery record could not be saved"
 			end
 		end
@@ -281,7 +292,8 @@ function api.reconcile_shop_purchases(village_id, player)
 end
 
 function api.set_village_shop_offers(village_id, resident_id, actor, offers)
-	local village = api._load(village_id)
+	local village = village_view(village_id,
+		{"residents", "shop_offer", "shop_offer_version", "shop_offers"})
 	local resident = village and village.residents[resident_id]
 	if not village or not resident or resident.role ~= "shopkeeper" or
 			type(actor) ~= "string" or #actor == 0 or #actor > 64 then
@@ -353,20 +365,25 @@ function api.set_village_shop_offers(village_id, resident_id, actor, offers)
 	local previous_version = village.shop_offer_version
 	local previous_offers = api._copy(village.shop_offers)
 	local previous_offer = api._copy(village.shop_offer)
-	village.shop_offer_version = version + 1
-	village.shop_offers = #prepared > 0 and prepared or nil
-	village.shop_offer = nil
-	if not api._save(village) then
-		village.shop_offer_version = previous_version
-		village.shop_offers = previous_offers
-		village.shop_offer = previous_offer
+	local updates={shop_offer_version=version + 1}
+	if #prepared > 0 then updates.shop_offers=prepared end
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(village_id, updates) then
 		return false, "could not save shop offers"
 	end
-	return true, village.shop_offer_version
+	if #prepared == 0 and
+			not core.native_village_store_clear_fields(village_id, {"shop_offers"}) then
+		return false, "could not clear shop offers"
+	end
+	if not core.native_village_store_clear_fields(village_id, {"shop_offer"}) then
+		return false, "could not clear legacy shop offer"
+	end
+	return true, version + 1
 end
 
 function api.set_village_shop_schedule(village_id, resident_id, actor, schedule)
-	local village = api._load(village_id)
+	local village = village_view(village_id,
+		{"residents", "shop_offer_version", "shop_schedules"})
 	local resident = village and village.residents[resident_id]
 	if not village or not resident or
 			(resident.role ~= "shopkeeper" and resident.role ~= "innkeeper") or
@@ -397,14 +414,17 @@ function api.set_village_shop_schedule(village_id, resident_id, actor, schedule)
 	local previous_version = village.shop_offer_version
 	schedules = api._copy(schedules)
 	if prepared then schedules[resident_id] = prepared else schedules[resident_id] = nil end
-	village.shop_schedules = next(schedules) and schedules or nil
-	village.shop_offer_version = version + 1
-	if not api._save(village) then
-		village.shop_schedules = previous_schedules
-		village.shop_offer_version = previous_version
+	local updates={shop_offer_version=version + 1}
+	if next(schedules) then updates.shop_schedules=schedules end
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(village_id, updates) then
 		return false, "could not save service schedule"
 	end
-	return true, village.shop_offer_version
+	if not next(schedules) and
+			not core.native_village_store_clear_fields(village_id, {"shop_schedules"}) then
+		return false, "could not clear service schedule"
+	end
+	return true, version + 1
 end
 
 api.set_village_service_schedule = api.set_village_shop_schedule
@@ -469,7 +489,9 @@ function api.complete_shop_purchase(session, player, offer_id)
 	if recovery_error == "recovered" then
 		return true, "Your previous shop transaction was recovered; open a new offer"
 	end
-	local village = api._load(session.village)
+	local village = core.native_village_store_fields(session.village, {
+		"id", "operations", "residents", "shop_offer_version", "shop_offers",
+		"shop_schedule", "shop_schedules", "stockpile"})
 	local offers, version
 	if village then offers, version = current_offers(village) end
 	local resident = village and village.residents[session.resident]
@@ -590,7 +612,9 @@ function api.complete_shop_purchase(session, player, offer_id)
 		price = price:to_string(),
 	}
 	village.operations[nonce] = operation
-	if not api._save(village) then
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(session.village,
+				{operations=village.operations}) then
 		local verified, verify_error = api._verify_operation(
 				village.id, nonce, operation)
 		if verified == false then
@@ -609,7 +633,9 @@ function api.complete_shop_purchase(session, player, offer_id)
 	end
 	village.operations[nonce].phase = "committed"
 	prune_shop_receipts(village)
-	if not api._save(village) then
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(session.village,
+				{operations=village.operations}) then
 		local verified = api._verify_operation(village.id, nonce,
 			village.operations[nonce])
 		if verified ~= true then
@@ -644,7 +670,9 @@ function api.complete_shop_sale(session, player, offer_id)
 	if recovery_error == "recovered" then
 		return true, "Your previous shop transaction was recovered; open a new offer"
 	end
-	local village = api._load(session.village)
+	local village = core.native_village_store_fields(session.village, {
+		"id", "operations", "residents", "shop_offer_version", "shop_offers",
+		"shop_schedule", "shop_schedules", "stockpile"})
 	local offers, version
 	if village then offers, version = current_offers(village) end
 	local resident = village and village.residents[session.resident]
@@ -778,7 +806,7 @@ function api.complete_shop_sale(session, player, offer_id)
 		stock_changes=stock_changes, player_changes=player_changes,
 		buy=incoming:to_string(), buy_price=payout:to_string()}
 	village.operations[nonce] = operation
-	if not api._save(village) then
+	if type(core.native_village_store_set_village_fields) ~= "function" or not core.native_village_store_set_village_fields(session.village, {operations=village.operations}) then
 		local verified = api._verify_operation(village.id, nonce, operation)
 		if verified == false then
 			village.operations[nonce] = nil
@@ -795,7 +823,7 @@ function api.complete_shop_sale(session, player, offer_id)
 	end
 	village.operations[nonce].phase = "committed"
 	prune_shop_receipts(village)
-	if not api._save(village) then
+	if type(core.native_village_store_set_village_fields) ~= "function" or not core.native_village_store_set_village_fields(session.village, {operations=village.operations}) then
 		local verified = api._verify_operation(village.id, nonce,
 			village.operations[nonce])
 		if verified ~= true then

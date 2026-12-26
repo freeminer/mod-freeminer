@@ -1,46 +1,57 @@
 -- Population, household food budgets and reserve-gated expansion.
 local api = freeminer_villagers
 local function time() return core.get_gametime and core.get_gametime() or os.time() end
+local function village_view(id, fields)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, fields)
+		if view then return view end
+	end
+	return api._load(id)
+end
 local MEALS=api._meal_values
+local function growth_village(id)
+	return village_view(id, {
+		"alarm", "beds", "boundary", "entrance", "food", "food_checked_at",
+		"guest_bed_reservations", "jobs", "last_recruit", "meeting",
+		"next_resident", "perimeter_expansion_blocked", "population_cap",
+		"residents", "resource_areas", "sector_approach_bounds", "sectors",
+		"setup_actor", "stockpile"})
+end
 
 function api.configure_village(id, actor, boundary, population_cap)
-	local village=api._load(id)
+	local village=village_view(id, {
+		"boundary", "food", "meeting", "population_cap", "population_cap_base",
+		"sectors", "setup_actor"})
 	if not village or type(actor)~="string" or #actor==0 or #actor>64 or
 			type(population_cap)~="number" or population_cap%1~=0 or population_cap<1 or population_cap>128 then
 		return false,"invalid village policy"
 	end
-	village.setup_actor,village.population_cap=actor,population_cap
-	if type(village.population_cap_base)~="number" then
+	local base=village.population_cap_base
+	if type(base)~="number" then
 		local sector_count=0
 		for _ in pairs(village.sectors or {}) do sector_count=sector_count+1 end
-		village.population_cap_base=math.max(1,population_cap-
-			sector_count*4)
+		base=math.max(1,population_cap-sector_count*4)
+	end
+	local updates={setup_actor=actor,population_cap=population_cap,
+		food=village.food or {healthy_checks=0,meals=0}}
+	if type(village.population_cap_base)~="number" then
+		updates.population_cap_base=base
 	end
 	if boundary then
 		local a,b=api._position(boundary.min),api._position(boundary.max)
 		if not a or not b then return false end
 		for _,axis in ipairs({"x","y","z"}) do
-			if a[axis]>b[axis] or b[axis]-a[axis]>128 or math.abs(a[axis]-village.meeting[axis])>128 or
-					b[axis]-a[axis]>128 then return false end
+			if a[axis]>b[axis] or b[axis]-a[axis]>128 or math.abs(a[axis]-village.meeting[axis])>128 then return false end
 		end
 		for _,axis in ipairs({"x","z"}) do
 			if village.meeting[axis]<a[axis] or village.meeting[axis]>b[axis] then return false end
 		end
-		village.boundary={min=a,max=b}
+		updates.boundary={min=a,max=b}
 	end
-	village.food=village.food or {healthy_checks=0,meals=0}
-	if not api._save(village) then return false,"village storage unavailable" end
-	local committed=api._load(id)
-	if not committed or committed.setup_actor~=actor or committed.population_cap~=population_cap or
-			type(committed.population_cap_base)~="number" or
-			boundary and (not committed.boundary or
-				committed.boundary.min.x~=village.boundary.min.x or
-				committed.boundary.min.y~=village.boundary.min.y or
-				committed.boundary.min.z~=village.boundary.min.z or
-				committed.boundary.max.x~=village.boundary.max.x or
-				committed.boundary.max.y~=village.boundary.max.y or
-				committed.boundary.max.z~=village.boundary.max.z) then
-		return false,"village configuration commit could not be verified"
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(id, updates) then
+		return false,"village storage unavailable"
 	end
 	return true
 end
@@ -103,12 +114,18 @@ end
 -- House existing residents before recruiting newcomers. Keep assignment in
 -- the village record so an unloaded worker retains its claim after restart.
 function api.assign_homeless_beds(id)
-	local village = api._load(id)
+	local village = village_view(id, {
+		"beds", "boundary", "guest_bed_reservations", "meeting", "projects",
+		"residents", "resource_areas", "sector_approach_bounds", "sectors",
+		"setup_actor", "stockpile"})
 	if not village then return false end
 	if release_destroyed_orphan_beds(village) then
-		if not api._save(village) then return 0 end
-		village = api._load(id)
-		if not village then return 0 end
+		if type(core.native_village_store_set_village_fields) ~= "function" or
+				not core.native_village_store_set_village_fields(id, {
+					beds=village.beds, residents=village.residents,
+					guest_bed_reservations=village.guest_bed_reservations}) then
+			return 0
+		end
 	end
 	local residents, beds = {}, {}
 	for resident_id, resident in pairs(village.residents) do
@@ -123,7 +140,6 @@ function api.assign_homeless_beds(id)
 	table.sort(residents)
 	table.sort(beds)
 	local assigned = 0
-	local assignments = {}
 	for _, bed_id in ipairs(beds) do
 		local bed = village.beds[bed_id]
 		local claimed = false
@@ -136,39 +152,34 @@ function api.assign_homeless_beds(id)
 			bed.resident = resident_id
 			village.residents[resident_id].bed = api._copy(bed.pos)
 			assigned = assigned + 1
-			assignments[assigned] = {resident = resident_id, bed = bed_id, pos = bed.pos}
 		end
 	end
-	if assigned > 0 then
-		if not api._save(village) then return 0 end
-		local committed = api._load(id)
-		if not committed then return 0 end
-		for index = 1, assigned do
-			local assignment = assignments[index]
-			local resident_id = assignment.resident
-			local resident = committed.residents and committed.residents[resident_id]
-			local bed = committed.beds and committed.beds[assignment.bed]
-			if not resident or not bed or bed.resident ~= resident_id or
-					not api.near(resident.bed, assignment.pos, 0.01) then
-				return 0
-			end
-		end
+	if assigned > 0 and
+			(type(core.native_village_store_set_village_fields) ~= "function" or
+				not core.native_village_store_set_village_fields(id, {
+					beds=village.beds, residents=village.residents,
+					guest_bed_reservations=village.guest_bed_reservations})) then
+		return 0
 	end
 	return assigned
 end
 
 function api.set_village_entrance(id, entrance, actor)
-	local village=api._load(id)
+	local village=village_view(id, {
+		"boundary", "meeting", "resource_areas", "sector_approach_bounds",
+		"sectors", "setup_actor", "stockpile"})
 	local pos=api._position(entrance)
 	if not village or not pos or type(actor)~="string" or
 			actor~=village.setup_actor or
 			(api.inside_village and not api.inside_village(village,pos)) then
 		return false,"invalid village entrance"
 	end
-	village.entrance=pos
-	if not api._save(village) then return false,"village storage unavailable" end
-	local committed=api._load(id)
-	if not committed or not api.near(committed.entrance,pos,0.01) then
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(id, {entrance=pos}) then
+		return false,"village storage unavailable"
+	end
+	local committed=core.native_village_store_field(id, "entrance")
+	if not committed or not api.near(committed,pos,0.01) then
 		return false,"village entrance commit could not be verified"
 	end
 	return true
@@ -202,7 +213,7 @@ local function is_food_processing_job(job)
 end
 
 function api.plan_default_food(id)
-	local village=api._load(id)
+	local village=village_view(id, {"alarm", "jobs", "residents", "setup_actor"})
 	if not village or village.alarm then return end
 	local reserve=api.get_food_reserve(id,village.setup_actor or "",MEALS,3)
 	if not reserve or not reserve.reliable or reserve.meals<=0 then
@@ -243,7 +254,7 @@ function api.plan_default_food(id)
 end
 
 function api.tick_village_growth(id)
-	local village=api._load(id)
+	local village=growth_village(id)
 	if not village then return false,"unknown village" end
 	local actor=village.setup_actor or ""
 	local now=time()
@@ -269,17 +280,18 @@ function api.tick_village_growth(id)
 		end
 	end
 	for rid,resident in pairs(village.residents) do api.consume_household_food(id,rid) end
-	village=api._load(id)
+	village=growth_village(id)
 	local food=api.get_food_reserve(id,actor,MEALS,3)
 	if food and (village.food_checked_at or 0)+60<=now then
 		village.food=village.food or {}
 		village.food.healthy_checks=food.reliable and food.meals>(count(village)+1)*3 and
 			(village.food.healthy_checks or 0)+1 or 0
 		village.food_checked_at=now
-		api._save(village)
+		core.native_village_store_set_village_fields(id,
+			{food=village.food, food_checked_at=now})
 		if api.observe_food_reserve then api.observe_food_reserve(id,food,now) end
 	end
-	village=api._load(id)
+	village=growth_village(id)
 	local residents = count(village)
 	local population_cap = village.population_cap or 4
 	if residents >= population_cap then
@@ -311,7 +323,12 @@ function api.tick_village_growth(id)
 end
 
 function api.recruit_resident(id,bedid)
-	local village=api._load(id)
+	local village=village_view(id, {
+		"alarm", "beds", "boundary", "entrance", "food", "food_checked_at",
+		"guest_bed_reservations", "jobs", "last_recruit", "meeting",
+		"next_resident", "perimeter_expansion_blocked", "population_cap",
+		"residents", "resource_areas", "sector_approach_bounds", "sectors",
+		"setup_actor", "stockpile"})
 	if village and village.perimeter_expansion_blocked then
 		return nil,"perimeter handoff blocks village recruitment"
 	end
@@ -341,20 +358,14 @@ function api.recruit_resident(id,bedid)
 	-- Commit the new resident, bed claim, and recruitment cooldown together.
 	-- A failed write must not leave the bed reserved for an unregistered ID.
 	local recruited_at=time()
-	village.next_resident=sequence+1
-	village.last_recruit=recruited_at
+	local resident={bed=api._copy(bed.pos),role=role}
+	village.residents[rid]=resident
 	bed.resident=rid
-	village.residents[rid]={bed=api._copy(bed.pos),role=role}
-	if not api._save(village) then
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(id, {
+				next_resident=sequence+1, last_recruit=recruited_at,
+				beds=village.beds, residents=village.residents}) then
 		return nil,"village storage unavailable"
-	end
-	local committed=api._load(id)
-	local committed_bed=committed and committed.beds and committed.beds[bedid]
-	local committed_resident=committed and committed.residents and committed.residents[rid]
-	if not committed or not committed_bed or committed_bed.resident~=rid or
-			not committed_resident or not api.near(committed_resident.bed,bed.pos,0.01) or
-			committed.next_resident~=sequence+1 or committed.last_recruit~=recruited_at then
-		return nil,"resident recruitment commit could not be verified"
 	end
 	local object=api.spawn_resident(id,rid,spawn)
 	if not object then return nil,"resident registered; spawn deferred" end
@@ -526,7 +537,11 @@ end) end
 -- Starter homes are for residents already present, so they cannot depend on
 -- the food, spare capacity, and road checks used for recruiting expansions.
 function api.plan_initial_housing(village_id)
-	local village = api._load(village_id)
+	local village = village_view(village_id, {
+		"alarm", "beds", "bootstrap_clearance", "building_wood",
+		"guest_bed_reservations", "initial_house_cursor", "meeting",
+		"pending_house_plot", "projects", "residents", "resource_areas",
+		"setup_actor"})
 	if not village or village.alarm or type(village.setup_actor) ~= "string" then return nil end
 	local homeless = false
 	for _, resident in pairs(village.residents) do
@@ -636,7 +651,7 @@ function api.plan_initial_housing(village_id)
 			for id in pairs(village.projects or {}) do existing_projects[id]=true end
 			if free then job = api.add_build_project(village_id, candidate, origin,
 				village.setup_actor, layout.rotation, nil, nil, nil, true) end
-			local updated = api._load(village_id)
+			local updated = village_view(village_id, {"projects"})
 			-- Admission may save a project even when its first job cannot yet be
 			-- queued; plan_build will retry it, so do not create a second one.
 			for id, project in pairs(updated.projects or {}) do
@@ -649,15 +664,18 @@ function api.plan_initial_housing(village_id)
 						clearance_bounds, nil, true) then return nil, "clearing starter plot" end
 		end
 	end
-	village = api._load(village_id)
-	village.initial_house_cursor = (cursor + 2) % #offsets
-	api._save(village)
+	core.native_village_store_set_village_fields(village_id,
+		{initial_house_cursor=(cursor + 2) % #offsets})
 	if api.plan_plot then return api.plan_plot(village_id, level_template or template, true) end
 	return nil, "no starter house plot found in this survey"
 end
 
 function api.plan_default_housing(village_id)
-	local village = api._load(village_id)
+	local village = village_view(village_id, {
+		"alarm", "bootstrap_clearance", "building_wood", "grade_plan", "meeting",
+		"pending_house_plot", "perimeter_expansion_blocked", "plot_cursor",
+		"population_cap", "projects", "residents", "room_extension",
+		"sector_plot_order_version", "sectors"})
 	if not village then return nil, "unknown village" end
 	if village.perimeter_expansion_blocked then
 		return false, "perimeter handoff blocks village housing expansion"
@@ -692,7 +710,9 @@ function api.plan_default_housing(village_id)
 			population < capacity and api.plan_plot then
 		local project, origin, reason = api.plan_plot(village_id, template)
 		if project then return project, origin end
-		village = api._load(village_id)
+		village = village_view(village_id, {
+			"bootstrap_clearance", "grade_plan", "pending_house_plot",
+			"plot_cursor", "sector_plot_order_version"})
 		if not village then return nil, "village unavailable after sector plot survey" end
 		if village.pending_house_plot or village.bootstrap_clearance or village.grade_plan then
 			return nil, reason or "preparing an admitted sector house plot"
@@ -710,7 +730,8 @@ function api.plan_default_housing(village_id)
 end
 
 function api.consume_household_food(id,resident_id)
-	local village=api._load(id)
+	local village=village_view(id,
+		{"alarm", "next_transfer", "residents", "setup_actor", "stockpile"})
 	local resident=village and village.residents[resident_id]
 	if not resident or village.alarm then return false end
 	if resident.transfer then
@@ -726,8 +747,8 @@ function api.consume_household_food(id,resident_id)
 	local now=time()
 	if (resident.next_meal or 0)>now then return false end
 	if info.hunger>70 then
-		resident.next_meal=now+60
-		api._save(village)
+		core.native_village_store_set_resident_fields(id, resident_id,
+			{next_meal=now+60})
 		return false
 	end
 	local actor=village.setup_actor or ""
@@ -757,7 +778,8 @@ function api.consume_household_food(id,resident_id)
 				resident.transfer={id=transfer_id,kind="meal",phase="prepared",index=index,
 					before=value,after=after_stack:to_string(),guid=info.guid,
 					hunger_before=info.hunger,hunger_after=expected_hunger,meal_time=now}
-				if not api._save(village) then
+				if not core.native_village_store_set_village_fields(id, {
+						next_transfer=transfer_id+1, residents=village.residents}) then
 					resident.transfer=nil
 					village.next_transfer=transfer_id
 					return false
@@ -767,24 +789,26 @@ function api.consume_household_food(id,resident_id)
 						not core.can_feed_native_mob(object,meal) then return false end
 				inventory:set_stack("main",index,after_stack)
 				resident.transfer.phase="stockpile_committed"
-				if not api._save(village) then return false end
+				if not core.native_village_store_set_resident_fields(id,
+						resident_id, {transfer=resident.transfer}) then return false end
 				if not core.feed_native_mob(object,meal) then return false end
 				resident.transfer.phase="mob_committed"
-				if not api._save(village) then return false end
+				if not core.native_village_store_set_resident_fields(id,
+						resident_id, {transfer=resident.transfer}) then return false end
 				return api.reconcile_household_meal(id,resident_id,actor)=="committed"
 			end
 		end
 	end
-	resident.next_meal=now+60
-	api._save(village)
+	core.native_village_store_set_resident_fields(id, resident_id,
+		{next_meal=now+60})
 	return false
 end
 
 -- Finish a meal only when its saved stock and mob effects agree with the
 -- durable intent. Any split outcome remains journaled and keeps its slot locked.
 function api.reconcile_household_meal(id,resident_id,actor)
-	local village,err=api._load(id)
-	if not village then return nil,err end
+	local village=village_view(id, {"food", "residents", "stockpile"})
+	if not village then return nil,"unknown village" end
 	local resident=village.residents[resident_id]
 	local transfer=resident and resident.transfer
 	if not transfer or transfer.kind~="meal" then return nil,"no meal transfer" end
@@ -802,8 +826,8 @@ function api.reconcile_household_meal(id,resident_id,actor)
 		return nil,"invalid meal transfer"
 	end
 	if source==transfer.before and info.hunger==transfer.hunger_before then
-		resident.transfer=nil
-		if not api._save(village) then resident.transfer=transfer;return nil,"could not save meal abort" end
+		if not core.native_village_store_clear_resident_fields(id,
+				resident_id, {"transfer"}) then return nil,"could not save meal abort" end
 		return "aborted"
 	end
 	if source==transfer.after and info.hunger==transfer.hunger_before and
@@ -829,7 +853,8 @@ function api.reconcile_household_meal(id,resident_id,actor)
 			return nil,"could not finish the prepared meal"
 		end
 		transfer.phase="mob_committed"
-		if not api._save(village) then return nil,"could not save recovered meal phase" end
+		if not core.native_village_store_set_resident_fields(id,resident_id,
+				{transfer=transfer}) then return nil,"could not save recovered meal phase" end
 		return api.reconcile_household_meal(id,resident_id,actor)
 	end
 	if source==transfer.after and (transfer.phase=="mob_committed" or
@@ -840,17 +865,12 @@ function api.reconcile_household_meal(id,resident_id,actor)
 		-- saved, hunger can change again before this receipt is recovered.
 		resident.next_meal=(transfer.meal_time or time())+1200
 		village.food=village.food or {meals=0,healthy_checks=0}
-		if transfer.meal_counted then
-			resident.transfer=nil
-			if not api._save(village) then resident.transfer=transfer;return nil,"could not save meal acknowledgement" end
-			return "committed"
+		if not transfer.meal_counted then
+			village.food.meals=(village.food.meals or 0)+1
 		end
-		transfer.meal_counted=true
-		village.food.meals=(village.food.meals or 0)+1
-		if not api._save(village) then return nil,"could not save meal count" end
 		resident.transfer=nil
-		if not api._save(village) then
-			resident.transfer=transfer
+		if not core.native_village_store_set_village_fields(id, {
+				 residents=village.residents, food=village.food}) then
 			return nil,"could not save meal completion"
 		end
 		return "committed"

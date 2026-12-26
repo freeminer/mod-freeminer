@@ -1,5 +1,13 @@
 -- Bounded, nighttime lighting maintenance for approved village roads.
 local api = freeminer_villagers
+local function village_view(id, fields)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, fields)
+		if view then return view end
+	end
+	return api._load(id)
+end
 if not core.get_modpath("default") or not core.get_node_light or
 		not core.registered_nodes["default:torch"] then return end
 
@@ -116,7 +124,9 @@ function api.queue_gallery_torch(village_id, plan, sample)
 	if type(api.gallery_plan_return_position) ~= "function" then
 		return nil, "gallery lighting unavailable"
 	end
-	local village = api._load(village_id)
+	local village = village_view(village_id, {
+		"boundary", "jobs", "meeting", "projects", "resource_areas",
+		"sector_approach_bounds", "sectors", "stockpile"})
 	if not village or not api.gallery_plan_return_position(village, plan) then
 		return nil, "gallery plan unavailable"
 	end
@@ -129,19 +139,14 @@ function api.queue_gallery_torch(village_id, plan, sample)
 	-- target here so the ordinary material planner can produce a torch from
 	-- registered recipes before the build project retries.
 	if core.registered_items["default:torch"] then
-		local targets = api._copy(village.stock_targets or {})
-		local residents = 0
-		for _ in pairs(village.residents or {}) do residents = residents + 1 end
-		local target = type(targets["default:torch"]) == "table" and
-			targets["default:torch"] or {base=0,per_resident=0}
-		local base = tonumber(target.base) or 0
-		local per_resident = tonumber(target.per_resident) or 0
-		if base + per_resident * residents < 1 then
-			target.base = math.max(base, math.ceil(1 - per_resident * residents))
-			target.per_resident = per_resident
-			targets["default:torch"] = target
-			local saved, save_error = api.set_stock_targets(village_id, targets)
-			if not saved then return nil, save_error or "torch stock target could not be saved" end
+		if type(core.native_village_store_ensure_stock_target) ~= "function" then
+			return nil, "native village storage unavailable"
+		end
+		local ok, saved, save_error = pcall(
+			core.native_village_store_ensure_stock_target,
+			village_id, "default:torch", 1)
+		if not ok or not saved then
+			return nil, save_error or "torch stock target could not be saved"
 		end
 	end
 	local dark = api._position(sample)

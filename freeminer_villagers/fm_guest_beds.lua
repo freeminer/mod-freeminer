@@ -1,5 +1,13 @@
 -- Short-lived, saved guest bed bookings that coexist with resident assignment.
 local api = freeminer_villagers
+local function village_view(id, fields)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, fields)
+		if view then return view end
+	end
+	return api._load(id)
+end
 local RESERVATION_SECONDS = 300
 local MAX_RESERVATION_SECONDS = 900
 local booking_index = core.get_mod_storage()
@@ -107,14 +115,12 @@ function api.guest_bed_reservation_at(position)
 		clear_index_key(key)
 		return nil
 	end
-	local load_ok, village, load_error = pcall(api._load, entry.village)
+	local load_ok, village, load_error = pcall(village_view, entry.village,
+		{"beds", "guest_bed_reservations"})
 	if not load_ok then return nil, "village_record_unavailable" end
-	if not village and load_error == "unknown village" then
+	if not village then
 		clear_index_key(key)
 		return nil
-	end
-	if not village then
-		return nil, "village_record_unavailable"
 	end
 	local bed = village and village.beds and village.beds[entry.bed]
 	local reservation = village and village.guest_bed_reservations and
@@ -206,7 +212,11 @@ function api.book_guest_bed(village_id, resident_id, bed_id, player_name,
 			#player_name > 64 then
 		return nil, "invalid bed booking"
 	end
-	local village = api._load(village_id)
+	local village = village_view(village_id, {
+		"beds", "boundary", "guest_bed_reservations", "meeting",
+		"next_guest_bed_reservation", "residents", "resource_areas",
+		"sector_approach_bounds", "sectors", "setup_actor",
+		"shop_offer_version", "shop_schedules", "stockpile"})
 	local current_time = game_time()
 	if not village or not current_time then return nil, "village service unavailable" end
 	local resident = village.residents and village.residents[resident_id]
@@ -255,38 +265,19 @@ function api.book_guest_bed(village_id, resident_id, bed_id, player_name,
 			position=api._copy(bed.pos),
 			expires=current_time + RESERVATION_SECONDS}
 	reservations[bed_id] = reservation
-	village.next_guest_bed_reservation = sequence + 1
 	if not write_index(village_id, bed_id, reservation, bed.pos) then
 		return nil, "bed booking index could not be saved"
 	end
-	if not api._save(village) then
-		local committed = api._load(village_id)
-		local saved = committed and committed.guest_bed_reservations and
-				committed.guest_bed_reservations[bed_id]
-		if committed and (not reservation_is_active(saved, current_time) or saved.id ~= sequence or
-				saved.player ~= player_name or saved.created ~= current_time or
-				not saved.position or not api.near(saved.position, bed.pos, 0.01)) then
-			clear_index(bed.pos)
-			return nil, "bed booking could not be saved"
-		end
-		if not committed then return nil, "bed booking save could not be verified" end
-		village = committed
-		bed = village.beds and village.beds[bed_id]
-		standing = checked_standing(village, bed)
-		if not standing then return nil, "booked bed is no longer usable" end
-		reservation = saved
-	end
-	local committed = api._load(village_id)
-	local saved = committed and committed.guest_bed_reservations and
-			committed.guest_bed_reservations[bed_id]
-	if not reservation_is_active(saved, current_time) or saved.id ~= sequence or
-			saved.player ~= player_name or saved.created ~= current_time or
-			not saved.position or not api.near(saved.position, bed.pos, 0.01) then
-		if committed then clear_index(bed.pos) end
-		return nil, "bed booking could not be verified"
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(village_id, {
+				guest_bed_reservations=reservations,
+				next_guest_bed_reservation=sequence + 1}) then
+		clear_index(bed.pos)
+		return nil, "bed booking could not be saved"
 	end
 	for _, position in ipairs(superseded_positions) do clear_index(position) end
-	return {id=saved.id,bed_id=bed_id,expires=saved.expires,standing=standing}
+	return {id=reservation.id,bed_id=bed_id,expires=reservation.expires,
+			standing=standing}
 end
 
 function api.renew_guest_bed(village_id, resident_id, bed_id, player_name,
@@ -296,7 +287,10 @@ function api.renew_guest_bed(village_id, resident_id, bed_id, player_name,
 			type(player_name) ~= "string" or #player_name == 0 or #player_name > 64 then
 		return nil, "invalid bed renewal"
 	end
-	local village = api._load(village_id)
+	local village = village_view(village_id, {
+		"beds", "boundary", "guest_bed_reservations", "meeting",
+		"residents", "resource_areas", "sector_approach_bounds", "sectors",
+		"setup_actor", "shop_offer_version", "shop_schedules", "stockpile"})
 	local current_time = game_time()
 	if not village or not current_time then return nil, "village service unavailable" end
 	local resident = village.residents and village.residents[resident_id]
@@ -334,32 +328,13 @@ function api.renew_guest_bed(village_id, resident_id, bed_id, player_name,
 	if not write_index(village_id, bed_id, reservation, bed.pos) then
 		return nil, "bed renewal index could not be saved"
 	end
-	if not api._save(village) then
-		local committed = api._load(village_id)
-		local saved = committed and committed.guest_bed_reservations and
-				committed.guest_bed_reservations[bed_id]
-		if not reservation_is_active(saved, current_time) or
-				saved.id ~= reservation.id or saved.player ~= player_name or
-				saved.expires ~= expires or saved.created ~= created or
-				not saved.position or not api.near(saved.position, bed.pos, 0.01) then
-			return nil, "bed renewal could not be saved"
-		end
-		village = committed
-		bed = village.beds and village.beds[bed_id]
-		standing = checked_standing(village, bed)
-		if not standing then return nil, "booked bed is no longer usable" end
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(village_id,
+				{guest_bed_reservations=reservations}) then
+		return nil, "bed renewal could not be saved"
 	end
-	local committed = api._load(village_id)
-	local saved = committed and committed.guest_bed_reservations and
-			committed.guest_bed_reservations[bed_id]
-	if not reservation_is_active(saved, current_time) or saved.id ~= reservation.id or
-			saved.player ~= player_name or saved.expires ~= expires or
-			saved.created ~= created or not saved.position or
-				not api.near(saved.position, bed.pos, 0.01) then
-		return nil, "bed renewal could not be verified"
-	end
-	return {id=saved.id,bed_id=bed_id,created=saved.created,
-			expires=saved.expires,standing=standing,renewed=true}
+	return {id=reservation.id,bed_id=bed_id,created=created,
+			expires=expires,standing=standing,renewed=true}
 end
 
 if core.register_on_mods_loaded then

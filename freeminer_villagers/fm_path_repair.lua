@@ -1,5 +1,13 @@
 -- Fill a verified one-node pit after a resident is rescued from it.
 local api = freeminer_villagers
+local function village_view(id, fields)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, fields)
+		if view then return view end
+	end
+	return api._load(id)
+end
 local MATERIALS = {"default:dirt", "default:cobble"}
 local SIDES = {{1,0},{-1,0},{0,1},{0,-1}}
 local MAX_STUCK_PATH_CUT_DEPTH = 4
@@ -369,7 +377,10 @@ function api.stuck_path_cut_valid(id, job)
 		return false
 	end
 	if type(job)~="table" then return reject("invalid_job") end
-	local village=api._load(id)
+	local village=village_view(id, {
+		"boundary", "id", "jobs", "meeting", "projects", "quarry_descent",
+		"residents", "resource_areas", "sector_approach_bounds", "sectors",
+		"setup_actor", "stockpile"})
 	local repair_area
 	for _,area in ipairs(village and village.resource_areas or {}) do
 		if area.id==job.area_id and area.kind=="path_repair" and
@@ -414,7 +425,10 @@ function api.stuck_path_cut_valid(id, job)
 end
 
 function api.plan_stuck_path_cut(worker, feet)
-	local village = api._load(worker.village)
+	local village = village_view(worker.village, {
+		"boundary", "id", "jobs", "meeting", "projects", "quarry_descent",
+		"residents", "resource_areas", "sector_approach_bounds", "sectors",
+		"setup_actor", "stockpile"})
 	local travel = worker.travel
 	local target = travel and travel.job and travel.job.target
 	local resident = village and village.residents and village.residents[worker.resident]
@@ -531,7 +545,11 @@ function api.plan_stuck_path_cut(worker, feet)
 							cargo_ready = false
 							note_rejection("carrying_item")
 						else
-							village = api._load(worker.village)
+							village = village_view(worker.village, {
+								"boundary", "id", "jobs", "meeting", "projects",
+								"quarry_descent", "residents", "resource_areas",
+								"sector_approach_bounds", "sectors", "setup_actor",
+								"stockpile"})
 							resident = village and village.residents and
 								village.residents[worker.resident]
 							if not resident or resident.transfer or
@@ -559,31 +577,24 @@ function api.plan_stuck_path_cut(worker, feet)
 								stuck_detour=candidate.detour or nil,
 								stuck_depth=clearance_depth}})
 						if id then
-							local updated = api._load(worker.village)
-							for _, job in ipairs(updated and updated.jobs or {}) do
-								if job.id == id then
-									local previous_resident = job.resident
-									job.resident = worker.resident
-									job.stuck_from = api._copy(feet)
-									if api._save(updated) then
-										core.log("action", "[fm_villagers] event=stuck_path_cut_queued village=" ..
-												tostring(worker.village) .. " resident=" ..
-												tostring(worker.resident) .. " job=" .. tostring(id) ..
-											" work=" .. core.pos_to_string(work) ..
-											" standing=" .. core.pos_to_string(standing) ..
-											" expected=" .. tostring(node.name) ..
-											" stuck_from=" .. core.pos_to_string(feet) ..
-											" stuck_target=" .. core.pos_to_string(target) ..
-											" detour=" .. tostring(candidate.detour) ..
-										" depth=" .. tostring(clearance_depth) ..
-											" horizontal=" .. tostring(candidate.horizontal) ..
-											" step_down=" .. tostring(candidate.step_down))
-										return id
-									end
-									job.resident = previous_resident
-									api._save(updated)
-								end
+							if core.native_village_store_set_job_fields(worker.village,
+									id, {resident=worker.resident,
+										stuck_from=api._copy(feet)}) then
+								core.log("action", "[fm_villagers] event=stuck_path_cut_queued village=" ..
+										tostring(worker.village) .. " resident=" ..
+										tostring(worker.resident) .. " job=" .. tostring(id) ..
+									" work=" .. core.pos_to_string(work) ..
+									" standing=" .. core.pos_to_string(standing) ..
+									" expected=" .. tostring(node.name) ..
+									" stuck_from=" .. core.pos_to_string(feet) ..
+									" stuck_target=" .. core.pos_to_string(target) ..
+									" detour=" .. tostring(candidate.detour) ..
+									" depth=" .. tostring(clearance_depth) ..
+									" horizontal=" .. tostring(candidate.horizontal) ..
+									" step_down=" .. tostring(candidate.step_down))
+								return id
 							end
+							note_rejection("clearance_job_assignment_failed")
 						else
 							note_rejection(err or "clearance_job_rejected")
 						end
@@ -664,7 +675,9 @@ local function queue_cut(village, resident_id, resident, hole, origin, actor)
 end
 
 function api.path_repair_cut_valid(village_id, job)
-	local village=api._load(village_id)
+	local village=village_view(village_id, {
+		"boundary", "meeting", "resource_areas", "sector_approach_bounds",
+		"sectors", "setup_actor", "stockpile"})
 	local hole=job and job.path_repair_hole
 	local work=job and job.work_pos
 	local area=village and job and api.area_for(village,job.area_id)
@@ -699,7 +712,10 @@ function api.path_repair_cut_successors(job)
 end
 
 function api.queue_path_hole_repair(village_id, resident_id, hole, origin, local_only)
-	local village=api._load(village_id)
+	local village=village_view(village_id, {
+		"boundary", "id", "jobs", "meeting", "projects", "quarry_descent",
+		"residents", "resource_areas", "sector_approach_bounds", "sectors",
+		"setup_actor", "stockpile"})
 	local resident=village and village.residents and village.residents[resident_id]
 	local actor=village and village.setup_actor
 	if not village or not resident or not actor or type(hole)~="table" or
@@ -742,7 +758,8 @@ function api.queue_path_hole_repair(village_id, resident_id, hole, origin, local
 	end,1,2)
 	if standing then
 		local use_local=fill_item~=nil
-		return api.append_job_saved(village,{kind="path_repair_fill",role=resident.role or "builder",
+		return core.native_village_store_append_job(village_id,
+			{kind="path_repair_fill",role=resident.role or "builder",
 			priority=96,actor=actor,target=api._copy(use_local and standing or village.stockpile),
 			stock_target=api._copy(village.stockpile),work_pos=work,
 			standing=api._copy(standing),expected={name="air",param2=0},
@@ -754,7 +771,10 @@ function api.queue_path_hole_repair(village_id, resident_id, hole, origin, local
 end
 
 function api.plan_stockpile_access_repair(village_id,resident_id,object)
-	local village=api._load(village_id)
+	local village=village_view(village_id, {
+		"boundary", "id", "jobs", "meeting", "projects", "quarry_descent",
+		"residents", "resource_areas", "sector_approach_bounds", "sectors",
+		"setup_actor", "stockpile"})
 	local resident=village and village.residents and village.residents[resident_id]
 	local stock=village and village.stockpile
 	local actor=village and village.setup_actor
@@ -803,20 +823,28 @@ local function get_job(village, id)
 	end
 end
 
+local repair_job_fields = {"id", "kind", "actor", "fill_phase", "fill_before",
+	"fill_item", "work_pos", "expected", "standing", "target", "resident",
+	"path_repair_step", "path_repair_hole", "path_repair_rim"}
+
 api.register_job_handler("path_repair_fill",function(_, object, village_id, resident_id, lease)
-	local village=api._load(village_id)
-	local job=village and get_job(village,lease.job_id)
-	local resident=village and village.residents[resident_id]
-	if not job then return "done" end
-	if not resident or not api.has_job_lease(village_id,resident_id,
+	local job=core.native_village_store_job_fields(village_id, lease.job_id,
+		repair_job_fields)
+	local resident=core.native_village_store_resident(village_id, resident_id)
+	local village=village_view(village_id, {
+		"boundary", "meeting", "projects", "resource_areas",
+		"sector_approach_bounds", "sectors", "stockpile"})
+	if not job or job.kind~="path_repair_fill" then return "done" end
+	if not resident or not village or not api.has_job_lease(village_id,resident_id,
 			job.id,lease.token) then return "retry" end
 	local carried=ItemStack(resident.carried or "")
 	if job.fill_phase=="placed" then
 		local placed=node_at(job.work_pos)
 		if not placed then return "wait" end
 		if placed.name=="air" then
+			if not core.native_village_store_clear_job_fields(village_id,
+						job.id, {"fill_phase", "fill_before"}) then return "wait" end
 			job.fill_phase,job.fill_before=nil,nil
-			if not api._save(village) then return "wait" end
 		else
 			return "done"
 		end
@@ -824,14 +852,11 @@ api.register_job_handler("path_repair_fill",function(_, object, village_id, resi
 	if job.fill_phase=="prepared" then
 		local placed=node_at(job.work_pos)
 		if placed and placed.name==job.fill_item then
-			local previous_carried,previous_phase=resident.carried,job.fill_phase
-			if resident.carried==job.fill_before then resident.carried="" end
-			job.fill_phase="placed"
-			if not api._save(village) then
-				resident.carried=previous_carried
-				job.fill_phase=previous_phase
-				return "wait"
-			end
+			if resident.carried==job.fill_before and
+					not core.native_village_store_set_resident_fields(village_id,
+						resident_id, {carried=""}) then return "wait" end
+			if not core.native_village_store_set_job_fields(village_id, job.id,
+						{fill_phase="placed"}) then return "wait" end
 			return "done"
 		end
 	end
@@ -845,26 +870,23 @@ api.register_job_handler("path_repair_fill",function(_, object, village_id, resi
 				api.take_resident_inventory_item and
 				api.take_resident_inventory_item(village_id,resident_id,lease,
 					job.fill_item,1) then
-		village=api._load(village_id)
-		job=village and get_job(village,lease.job_id)
-		resident=village and village.residents[resident_id]
-		if not village or not job or not resident then return "retry" end
-			local previous_resident,previous_target=job.resident,job.target
-		job.resident,job.target=resident_id,api._copy(job.standing)
-		if not api._save(village) then
-			job.resident,job.target=previous_resident,previous_target
+			job=core.native_village_store_job_fields(village_id,
+				lease.job_id, repair_job_fields)
+			resident=core.native_village_store_resident(village_id, resident_id)
+			if not job or not resident then return "retry" end
+			if not core.native_village_store_set_job_fields(village_id, job.id,
+						{resident=resident_id, target=api._copy(job.standing)}) then
+				return "wait"
+			end
+			api.retarget_work(object,job.standing,village_id,resident_id)
 			return "wait"
-		end
-		api.retarget_work(object,job.target,village_id,resident_id)
-		return "wait"
 		end
 		if not (api.stockpile_target_in_range and
 				api.stockpile_target_in_range(village.stockpile, object:get_pos()) or
 				api.near(object:get_pos(),village.stockpile,2)) then
-			local previous_target=job.target
-			job.target=api._copy(village.stockpile)
-			if not api._save(village) then job.target=previous_target;return "wait" end
-			api.retarget_work(object,job.target,village_id,resident_id)
+			if not core.native_village_store_set_job_fields(village_id, job.id,
+						{target=api._copy(village.stockpile)}) then return "wait" end
+			api.retarget_work(object,village.stockpile,village_id,resident_id)
 			return "wait"
 		end
 		local selected=job.fill_item
@@ -883,30 +905,22 @@ api.register_job_handler("path_repair_fill",function(_, object, village_id, resi
 			if not api.reserve_stockpile(village_id,resident_id,job.id,lease.token,
 				job.actor,{[selected]=1}) then return "retry" end
 		end
-		local previous_item,previous_resident=job.fill_item,job.resident
-		job.fill_item,job.resident=selected,resident_id
-		if not api._save(village) then
-			job.fill_item,job.resident=previous_item,previous_resident
-			return "wait"
-		end
+		if not core.native_village_store_set_job_fields(village_id, job.id,
+					{fill_item=selected, resident=resident_id}) then return "wait" end
 		local reservation=api.get_stockpile_reservation(village_id,resident_id,
 			job.id,lease.token,job.actor)
-			local index
+		local index
 		for slot in pairs(reservation or {}) do index=slot;break end
 		if not index or not api.pickup_reserved_slot(village_id,resident_id,
 				job.id,lease.token,job.actor,index) then return "wait" end
 		if not api.resolve_transfer(village_id,resident_id,job.actor) then return "wait" end
-		village=api._load(village_id)
-		job=get_job(village,lease.job_id)
-		resident=village and village.residents[resident_id]
+		job=core.native_village_store_job_fields(village_id, lease.job_id,
+			repair_job_fields)
+		resident=core.native_village_store_resident(village_id, resident_id)
 		if not job or not resident then return "retry" end
-		local previous_target=job.target
-		job.target=api._copy(job.standing)
-		if not api._save(village) then
-			job.target=previous_target
-			return "wait"
-		end
-		api.retarget_work(object,job.target,village_id,resident_id)
+		if not core.native_village_store_set_job_fields(village_id, job.id,
+					{target=api._copy(job.standing)}) then return "wait" end
+		api.retarget_work(object,job.standing,village_id,resident_id)
 		return "wait"
 	end
 	if not api.near(object:get_pos(),job.standing,1.5) or carried:get_name()~=job.fill_item or
@@ -915,17 +929,19 @@ api.register_job_handler("path_repair_fill",function(_, object, village_id, resi
 	end
 	local support=job.path_repair_step and offset(job.path_repair_hole,0,-1,0) or
 		offset(job.work_pos,0,-1,0)
-	job.fill_phase="prepared"
-	job.fill_before=carried:to_string()
-	if not api._save(village) then job.fill_phase,job.fill_before=nil,nil;return "wait" end
+	if not core.native_village_store_set_job_fields(village_id, job.id,
+				{fill_phase="prepared", fill_before=carried:to_string()}) then
+		return "wait"
+	end
 	local remainder=api.place_village_node(carried,object,
 		{type="node",under=support,above=job.work_pos},0,job.actor)
 	local placed=node_at(job.work_pos)
 	if not placed or placed.name~=job.fill_item or not remainder or
 			not remainder:is_empty() then return "retry" end
-	job.fill_phase="placed"
-	resident.carried=""
-	if not api._save(village) then resident.carried=carried:to_string();return "wait" end
+	if not core.native_village_store_set_resident_fields(village_id,
+				resident_id, {carried=""}) then return "wait" end
+	core.native_village_store_set_job_fields(village_id, job.id,
+		{fill_phase="placed"})
 	core.log("action","[fm_villagers] event=path_repair_filled village=" ..
 		tostring(village_id) .. " resident=" .. tostring(resident_id) ..
 		" job=" .. tostring(job.id) .. " item=" .. tostring(job.fill_item) ..

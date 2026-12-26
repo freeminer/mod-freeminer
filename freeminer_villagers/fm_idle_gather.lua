@@ -1,5 +1,16 @@
 -- Give an otherwise idle resident a nearby, low-priority forage task.
 local api = freeminer_villagers
+local function idle_view(id)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, {
+			"alarm", "boundary", "jobs", "meeting", "residents",
+			"resource_areas", "sector_approach_bounds", "sectors",
+			"setup_actor", "stockpile"})
+		if view then return view end
+	end
+	return api._load(id)
+end
 local retry_after = {}
 local log_after = {}
 local AREA_ID = "idle_gather"
@@ -110,13 +121,12 @@ local function plan_dropped_food(village_id, resident_id, village, origin, actor
 						return site ~= nil and site.actor == actor
 					end, 1, 1, 4)
 				if standing then
-					village = api._load(village_id)
 					local job = {kind="gather",role="farmer",priority=6,
 						target=standing,work_pos=work,area_id=AREA_ID,
 						expected={name=node.name,param2=node.param2 or 0},actor=actor,
 						reach=1,planned=false,drop_name=name,harvest_phase="harvested",
 						source_guid=guid,loose_drop=true}
-					local id = village and api.append_job_saved(village, job)
+					local id = core.native_village_store_append_job(village_id, job)
 					if id then
 						core.log("action", "[fm_villagers] event=idle_food_drop_queued village=" ..
 							tostring(village_id) .. " resident=" .. tostring(resident_id) ..
@@ -140,7 +150,7 @@ function api.plan_idle_gather(village_id, resident_id, object)
 	local key = village_id .. ":" .. resident_id
 	if now < (retry_after[key] or 0) then return nil end
 	retry_after[key] = now + 20
-	local village = api._load(village_id)
+	local village = idle_view(village_id)
 	local origin = object and object.get_pos and object:get_pos()
 	local actor = village and village.setup_actor or ""
 	if not village or not origin or actor == "" or village.alarm or
@@ -194,7 +204,6 @@ function api.plan_idle_gather(village_id, resident_id, object)
 			if area_error then return nil end
 			local area, register_error = reserve_idle_area(village_id,village,match)
 			if not area then return nil,register_error end
-			village = api._load(village_id)
 			local standing = api.find_reachable_standing(origin,match,actor,1,nil,
 				function(candidate)
 					local site = api.inspect_resource_site(village_id,AREA_ID,match,
@@ -206,18 +215,13 @@ function api.plan_idle_gather(village_id, resident_id, object)
 					name,true,drop)
 				if id then
 					cursors[key] = (cursor + offset) % #matches + 1
-					local updated=api._load(village_id)
-					for _, job in ipairs(updated and updated.jobs or {}) do
-						if job.id==id then
-							job.priority=5
-							if not api._save(updated) then return nil end
-							core.log("action","[fm_villagers] event=idle_gather_queued village="..
-								tostring(village_id).." resident="..tostring(resident_id)..
-								" job="..tostring(id).." item="..tostring(drop)..
-								" pos="..core.pos_to_string(match))
-							return id
-						end
-					end
+					if not core.native_village_store_set_job_fields(village_id, id,
+								{priority=5}) then return nil end
+					core.log("action","[fm_villagers] event=idle_gather_queued village="..
+						tostring(village_id).." resident="..tostring(resident_id)..
+						" job="..tostring(id).." item="..tostring(drop)..
+						" pos="..core.pos_to_string(match))
+					return id
 				end
 			end
 		end

@@ -1,5 +1,13 @@
 -- Bounded village defense using ordinary object callbacks and native movement.
 local api = freeminer_villagers
+local function village_view(id, fields)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, fields)
+		if view then return view end
+	end
+	return api._load(id)
+end
 local sighted, attacks = {}, setmetatable({}, {__mode="k"})
 local alarm_save_warnings = {}
 local MAX_DEFENSE_CANDIDATES = 64
@@ -172,8 +180,8 @@ local function guard_intercept_target(village, guard_pos, threat_pos)
 end
 
 function api.configure_defense(id, species, lua_groups)
-	local village=api._load(id)
-	if not village or type(species)~="table" or type(lua_groups)~="table" then return false end
+	if not core.native_village_store_field(id, "id") or
+			type(species)~="table" or type(lua_groups)~="table" then return false end
 	local accepted={species={},lua_groups={}}
 	for kind,table_ in pairs({species=species,lua_groups=lua_groups}) do
 		local count=0
@@ -220,7 +228,7 @@ function api.is_defense_threat(village,object)
 end
 
 function api.raise_village_alarm(id,object,position)
-	local village=api._load(id)
+	local village=village_view(id, {"alarm", "defense", "meeting"})
 	if not village or not api.is_defense_threat(village,object) then return false end
 	local guid=object:get_guid()
 	local current_pos=object:get_pos()
@@ -232,7 +240,9 @@ function api.raise_village_alarm(id,object,position)
 	village.alarm=village.alarm or {since=now(),reports=0}
 	village.alarm.last_seen=now();village.alarm.last_pos=api._copy(p)
 	village.alarm.reports=(village.alarm.reports or 0)+1
-	if not api._save(village) then
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(id,
+				{alarm=village.alarm}) then
 		if not alarm_save_warnings[id] then
 			core.log("error","[freeminer_villagers] could not persist village alarm for " .. id)
 			alarm_save_warnings[id]=true
@@ -244,7 +254,7 @@ function api.raise_village_alarm(id,object,position)
 end
 
 local function scan(worker)
-	local village=api._load(worker.village)
+	local village=village_view(worker.village, {"alarm", "defense", "meeting"})
 	if not village then return end
 	local p=worker.object:get_pos()
 	if not p then return end
@@ -295,13 +305,15 @@ local function scan(worker)
 		end
 		end
 	end
-	village=api._load(worker.village)
+	village=village_view(worker.village, {"alarm", "defense", "meeting"})
 	local latest=0
 	for guid,entry in pairs(entries) do if guid~="scan_at" then latest=math.max(latest,entry.last_seen) end end
 	if village.alarm and latest==0 and now()-village.alarm.last_seen>10 then
 		local alarm=village.alarm
 		village.alarm=nil
-		if not api._save(village) then
+		if type(core.native_village_store_clear_fields) ~= "function" or
+				not core.native_village_store_clear_fields(worker.village,
+					{"alarm"}) then
 			village.alarm=alarm
 			if not alarm_save_warnings[worker.village] then
 				core.log("error","[freeminer_villagers] could not clear village alarm for " ..
@@ -323,13 +335,19 @@ end
 
 function api.step_defense(worker)
 	if type(worker.object.get_pos) ~= "function" or type(worker.object.get_guid) ~= "function" then return false end
-	local village=api._load(worker.village)
+	local village=village_view(worker.village, {
+		"alarm", "beds", "boundary", "defense", "id", "jobs", "meeting",
+		"projects", "residents", "resource_areas", "sector_approach_bounds",
+		"sectors", "setup_actor", "stockpile"})
 	if not village then
 		worker.defense_target=nil;worker.defense_shelter=nil
 		return true
 	end
 	scan(worker)
-	village=api._load(worker.village)
+	village=village_view(worker.village, {
+		"alarm", "beds", "boundary", "defense", "id", "jobs", "meeting",
+		"projects", "residents", "resource_areas", "sector_approach_bounds",
+		"sectors", "setup_actor", "stockpile"})
 	if not village or not village.alarm then
 		worker.defense_target=nil;worker.defense_shelter=nil
 		return false
@@ -445,8 +463,11 @@ function api.step_defense(worker)
 end
 
 function api.on_villager_punch(self,puncher)
-	local village=self.village_id and api._load(self.village_id)
-	if village and puncher and api.is_defense_threat(village,puncher) then
+	local exists=self.village_id and
+		core.native_village_store_field(self.village_id, "id")
+	local defense=exists and
+		core.native_village_store_field(self.village_id, "defense")
+	if exists and puncher and api.is_defense_threat({defense=defense},puncher) then
 		return api.raise_village_alarm(self.village_id,puncher)
 	end
 	return false

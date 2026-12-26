@@ -1,5 +1,23 @@
 -- Native tool and lumber prerequisite planning for Default Game jobs.
 return function(api, trunks, trees_for_planks, copy)
+local function village_jobs(id, fields)
+	if type(core) == "table" and
+			type(core.native_village_store_jobs) == "function" then
+		local jobs = core.native_village_store_jobs(id, fields)
+		if jobs then return jobs end
+	end
+	local village = api._load(id)
+	return village and village.jobs or nil
+end
+
+local function village_view(id, fields)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, fields)
+		if view then return view end
+	end
+	return api._load(id)
+end
 	local restock_recipes = {
 		["wool:white"]={{["farming:cotton"]=4}},
 		["default:axe_wood"]={{["default:wood"]=3,["default:stick"]=2}},
@@ -123,7 +141,8 @@ return function(api, trunks, trees_for_planks, copy)
 	-- supply graph. This includes items that need another normal craft step (such
 	-- as bronze ingots), furnace outputs, and ores that the gallery miner knows.
 	function api.can_source_tool_ingredient(name,village_id,village)
-		village=village or village_id and api._load(village_id) or {}
+		village=village or village_id and
+			village_view(village_id, {"building_wood"}) or {}
 		if type(name)~="string" then return false end
 		if name=="default:wood" or name=="default:junglewood" or
 				name=="default:pine_wood" or name=="default:acacia_wood" or
@@ -177,7 +196,8 @@ return function(api, trunks, trees_for_planks, copy)
 	end
 
 	function api.next_hoe_upgrade(village_id)
-		local village = api._load(village_id)
+		local village = village_view(village_id,
+			{"setup_actor", "residents", "building_wood"})
 		if not village or not api.tool_recipe_options then return nil end
 		local best_tier = 0
 		local function observe(value)
@@ -224,7 +244,8 @@ return function(api, trunks, trees_for_planks, copy)
 	api.sword_rank=sword_rank
 
 	function api.next_sword_upgrade(village_id)
-		local village=api._load(village_id)
+		local village=village_view(village_id,
+			{"setup_actor", "residents", "building_wood"})
 		if not village or not api.tool_recipe_options then return nil end
 		local guards=0
 		local best_damage,best_interval=0,math.huge
@@ -309,7 +330,7 @@ return function(api, trunks, trees_for_planks, copy)
 	end
 
 	function api.plan_guard_weapon(village_id)
-		local village=api._load(village_id)
+		local village=village_view(village_id, {"setup_actor", "residents"})
 		if not village then return nil end
 		local stock_sword,stock_damage,stock_interval=api.best_stockpile_sword(village_id,
 			village.setup_actor or "")
@@ -353,12 +374,9 @@ return function(api, trunks, trees_for_planks, copy)
 					object:get_wielded_item():to_string())
 				if sword and (not held_damage or damage>held_damage or
 						(damage==held_damage and interval<held_interval)) then
-					local queued=false
-					for _,job in ipairs(village.jobs or {}) do
-						if job.kind=="fetch_tool" and job.resident==resident_id then
-							queued=true;break
-						end
-					end
+					local queued = type(core.native_village_store_has_job_field) ==
+						"function" and core.native_village_store_has_job_field(
+							village_id, "fetch_tool", "resident", resident_id)
 					if not queued then
 						return api.queue_tool_pickup(village_id,resident_id,
 							village.setup_actor or "",sword)
@@ -369,10 +387,12 @@ return function(api, trunks, trees_for_planks, copy)
 	end
 
 	local function connect_lumber_chain(village_id, actor, tree, plank, gather_id)
-		local village = api._load(village_id)
-		if not village then return false end
+		local fields = {"kind", "actor", "output", "inputs", "input", "input_count",
+			"item", "id"}
+		local jobs = village_jobs(village_id, fields)
+		if not jobs then return false end
 		local process_id
-		for _, job in ipairs(village.jobs or {}) do
+		for _, job in ipairs(jobs) do
 			local input_count = processing_input_count(job, tree)
 			if job.kind == "process" and job.actor == actor and
 					ItemStack(job.output or ""):get_name() == plank and input_count > 0 then
@@ -383,8 +403,8 @@ return function(api, trunks, trees_for_planks, copy)
 		if not process_id then
 			local recipe = api.find_processing_recipe(tree, plank, 1)
 			if recipe then process_id = api.queue_processing(village_id, actor, recipe) end
-			village = api._load(village_id)
-			for _, job in ipairs(village and village.jobs or {}) do
+			jobs = village_jobs(village_id, fields)
+			for _, job in ipairs(jobs or {}) do
 				local input_count = processing_input_count(job, tree)
 				if job.kind == "process" and job.actor == actor and
 						ItemStack(job.output or ""):get_name() == plank and input_count > 0 then
@@ -395,9 +415,9 @@ return function(api, trunks, trees_for_planks, copy)
 		end
 		if not process_id then return false end
 		if gather_id then
-			local current = api._load(village_id)
+			local current = village_jobs(village_id, fields)
 			local process
-			for _, job in ipairs(current and current.jobs or {}) do
+			for _, job in ipairs(current or {}) do
 				if job.id == process_id then process = job; break end
 			end
 			local stocks = api.get_stockpile(village_id, actor)
@@ -418,8 +438,8 @@ return function(api, trunks, trees_for_planks, copy)
 				api.link_existing_job_prerequisite(village_id, process_id, gather_id)
 			end
 		end
-		village = api._load(village_id)
-		for _, job in ipairs(village and village.jobs or {}) do
+		jobs = village_jobs(village_id, fields)
+		for _, job in ipairs(jobs or {}) do
 			if job.kind == "build" and job.actor == actor and job.item == plank and
 					api.link_existing_job_prerequisite then
 				api.link_existing_job_prerequisite(village_id, job.id, process_id)
@@ -549,29 +569,30 @@ return function(api, trunks, trees_for_planks, copy)
 						end
 						return
 					end
-					local current = api._load(village_id)
-					if not current then return end
-					current.lumber_tool_bootstrap = true
-					local id = api.append_job_saved(current, {kind="fetch_tool",
-						target=copy(village.stockpile), priority=70,
-						role=current.residents[resident_id].role,
+					if type(core.native_village_store_append_job) ~= "function" then
+						return
+					end
+					local id = core.native_village_store_append_job(village_id, {
+						kind="fetch_tool", target=copy(village.stockpile), priority=70,
+						role=village.residents[resident_id].role,
 						resident=resident_id, actor=actor, tool="default:axe_wood",
 						bootstrap=true, reach=1.9})
 					if not id then return end
+					if type(core.native_village_store_set_village_fields) == "function" then
+						core.native_village_store_set_village_fields(village_id,
+							{lumber_tool_bootstrap=true})
+					end
 					fetch_id, fetch_resident = id, resident_id
 					core.log("action", "[fm_villagers] event=lumber_tool_bootstrap village=" ..
 						village_id .. " source=starter_job")
 				end
 			end
-			if axe_count > 0 then
-				local current = api._load(village_id)
-				if current then
-					current.lumber_tool_bootstrap = true
-					if api._save(current) then
-						core.log("action", "[fm_villagers] event=lumber_tool_bootstrap village=" ..
-							village_id .. " source=" .. (provisioned and "migration" or "stockpile"))
-					end
-				end
+			if axe_count > 0 and
+					type(core.native_village_store_set_village_fields) == "function" and
+					core.native_village_store_set_village_fields(village_id,
+						{lumber_tool_bootstrap=true}) then
+				core.log("action", "[fm_villagers] event=lumber_tool_bootstrap village=" ..
+					village_id .. " source=" .. (provisioned and "migration" or "stockpile"))
 			end
 		end
 		if not fetch_id and stock_axe and free[1] and
@@ -624,14 +645,12 @@ return function(api, trunks, trees_for_planks, copy)
 			local resident_id = fetch_resident
 			if not resident_id and #free > 0 then resident_id = free[1] end
 			if resident_id then
-				local current = api._load(village_id)
-				for _, job in ipairs(current and current.jobs or {}) do
-					if job.id == gather.id and not job.harvest_phase then
-						job.resident = resident_id
-						api._save(current)
-						break
+				local current = core.native_village_store_job_fields(
+						village_id, gather.id, {"harvest_phase"})
+					if current and not current.harvest_phase then
+						core.native_village_store_set_job_fields(village_id,
+							gather.id, {resident=resident_id})
 					end
-				end
 				if process_id and desired_axe and fetch_tool == desired_axe then
 					api.link_existing_job_prerequisite(village_id, fetch_id, process_id)
 				end
@@ -645,14 +664,12 @@ return function(api, trunks, trees_for_planks, copy)
 			fetch_id = api.queue_tool_pickup(village_id, free[1], actor,
 				desired_axe or "default:axe_wood")
 			if fetch_id then
-				local current = api._load(village_id)
-				for _, job in ipairs(current and current.jobs or {}) do
-					if job.id == gather.id and not job.harvest_phase then
-						job.resident = free[1]
-						api._save(current)
-						break
+				local current = core.native_village_store_job_fields(
+						village_id, gather.id, {"harvest_phase"})
+					if current and not current.harvest_phase then
+						core.native_village_store_set_job_fields(village_id,
+							gather.id, {resident=free[1]})
 					end
-				end
 				if process_id then api.link_existing_job_prerequisite(village_id, fetch_id, process_id) end
 				api.link_existing_job_prerequisite(village_id, gather.id, fetch_id)
 			end

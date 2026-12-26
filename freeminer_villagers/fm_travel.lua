@@ -51,7 +51,8 @@ function api.start_travel(id, resident_id, object, duration, reach, eligible,
 	end
 	-- Refresh unleased seed-pickup approaches as terrain around the stockpile
 	-- changes, preserving the separate planting destination.
-	local village = load(id)
+	local village = core.native_village_store_fields(id,
+		{"jobs", "residents", "resource_areas", "setup_actor", "stockpile"})
 	if village and api.find_standing then
 		local active = expire(id)
 		for _, queued in ipairs(village.jobs) do
@@ -63,20 +64,17 @@ function api.start_travel(id, resident_id, object, duration, reach, eligible,
 						not queued.plant_phase and node and node.name ~= "ignore" and queued.expected and
 						(node.name ~= queued.expected.name or
 								(node.param2 or 0) ~= (queued.expected.param2 or 0)) then
-					local previous_resident = queued.resident
-					queued.resident = nil
-					if not save(village) then
-						queued.resident = previous_resident
+					if not core.native_village_store_set_job_fields(id, queued.id,
+								{resident=false}) then
 						return nil, "village storage unavailable", queued
 					end
 				end
 				local standing = api.find_stockpile_standing(village.stockpile, queued.actor,
 				object.get_pos and object:get_pos() or nil)
 				if standing and not same_position(standing, queued.target) then
-					local previous_target = queued.target
 					queued.target = position(standing)
-					if not save(village) then
-						queued.target = previous_target
+					if not core.native_village_store_set_job_fields(id, queued.id,
+								{target=position(standing)}) then
 						return nil, "village storage unavailable", queued
 					end
 				end
@@ -102,44 +100,24 @@ function api.start_travel(id, resident_id, object, duration, reach, eligible,
 			return nil, "stockpile inaccessible", job
 		end
 		job.target, job.reach, job.stock_target = position(standing), 1, copy(standing)
-		local _, queued = queued_job(village, job.id)
-		if queued then
-			local previous_target, previous_reach, previous_stock_target =
-				queued.target, queued.reach, queued.stock_target
-			queued.target, queued.reach = copy(job.target), 1
-			queued.stock_target = copy(standing)
-			if not save(village) then
-				queued.target, queued.reach, queued.stock_target =
-					previous_target, previous_reach, previous_stock_target
-				api.release(id, resident_id, job.id, token)
-				return nil, "village storage unavailable", job
-			end
+		if not core.native_village_store_set_job_fields(id, job.id, {
+					target=copy(job.target), reach=1, stock_target=copy(standing)}) then
+			api.release(id, resident_id, job.id, token)
+			return nil, "village storage unavailable", job
 		end
 		local lease = expire(id)[job.id]
 		if lease then lease.target = copy(job.target) end
 	end
 	if village and job.kind == "build" and not job.build_item and job.standing and
 			api.resident_inventory_item_count then
-		village = load(id)
-		local resident = village and village.residents and village.residents[resident_id]
+		local resident = core.native_village_store_resident(id, resident_id)
 		if api.resident_inventory_item_count(resident, job.item) > 0 and
 				not same_position(job.target, job.standing) then
 			job.target, job.reach = position(job.standing), 1
-			local updated = false
-			local _, queued = queued_job(village, job.id)
-			if queued then
-				local previous_target, previous_reach = queued.target, queued.reach
-				queued.target, queued.reach = copy(job.target), 1
-				if not save(village) then
-					queued.target, queued.reach = previous_target, previous_reach
-					api.release(id, resident_id, job.id, token)
-					return nil, "village storage unavailable", job
-				end
-				updated = true
-			end
-			if not updated then
+			if not core.native_village_store_set_job_fields(id, job.id, {
+						target=copy(job.target), reach=1}) then
 				api.release(id, resident_id, job.id, token)
-				return nil, "build job disappeared", job
+				return nil, "village storage unavailable", job
 			end
 			local lease = expire(id)[job.id]
 			if lease then lease.target = copy(job.target) end

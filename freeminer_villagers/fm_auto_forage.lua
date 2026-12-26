@@ -1,33 +1,37 @@
 -- Discover a small, accessible wild-food area when the village needs meals.
 local api = freeminer_villagers
+local function forage_view(id)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, {
+			"alarm", "boundary", "forage_scan_cursor", "jobs", "meeting",
+			"resource_areas", "setup_actor", "stockpile", "stock_targets"})
+		if view then return view end
+	end
+	return api._load(id)
+end
 local next_scan = {}
 local last_diagnostic = {}
 function api.note_auto_forage_failure(village_id, job_id, failures)
 	if type(village_id) ~= "string" or type(job_id) ~= "number" or
 			type(failures) ~= "number" then return false end
-	local village=api._load(village_id)
-	for _,job in ipairs(village and village.jobs or {}) do
-		if job.id==job_id and job.area_id=="auto_forage" and
-				job.kind=="gather" and not job.harvest_phase then
-			local lease = job.resident and api.get_resident_job and
-				api.get_resident_job(village_id, job.resident)
-			if lease and lease.id == job.id then return false end
-			job.route_failures=math.max(job.route_failures or 0,math.min(3,failures))
-			return api._save(village)
-		end
-	end
-	return true
+	local job=core.native_village_store_job_fields(village_id, job_id,
+		{"area_id", "kind", "harvest_phase", "resident", "route_failures"})
+	if not job or job.area_id~="auto_forage" or job.kind~="gather" or
+			job.harvest_phase then return true end
+	local lease = job.resident and api.get_resident_job and
+		api.get_resident_job(village_id, job.resident)
+	if lease and lease.id == job_id then return false end
+	return core.native_village_store_set_job_fields(village_id, job_id,
+		{route_failures=math.max(job.route_failures or 0,math.min(3,failures))})
 end
 
 local function mark_auto_forage_job(village_id, job_id)
-	local village=api._load(village_id)
-	for _,job in ipairs(village and village.jobs or {}) do
-		if job.id==job_id and job.area_id=="auto_forage" then
-			job.route_failures=0
-			return api._save(village)
-		end
-	end
-	return false
+	local job=core.native_village_store_job_fields(village_id, job_id,
+		{"area_id", "route_failures"})
+	if not job or job.area_id~="auto_forage" then return false end
+	return core.native_village_store_set_job_fields(village_id, job_id,
+		{route_failures=0})
 end
 -- Search the plots nearest the meeting point first, then work outward.
 local scan_offsets = {-12,12,-36,36}
@@ -52,7 +56,7 @@ local function forage_reachable(village, pos)
 end
 
 function api.plan_auto_forage(id)
-	local village = api._load(id)
+	local village = forage_view(id)
 	if not village or village.alarm or
 			type(core.find_nodes_in_area) ~= "function" then return end
 	local actor = village.setup_actor or ""
@@ -138,12 +142,7 @@ function api.plan_auto_forage(id)
 					return
 				end
 				if job.kind=="gather" then
-					local jobs={}
-					for _,candidate in ipairs(village.jobs or {}) do
-						if candidate.id~=job.id then jobs[#jobs+1]=candidate end
-					end
-					village.jobs=jobs
-					if api._save(village) then
+					if core.native_village_store_remove_job(id, job.id) then
 						local areas={}
 						for _,area in ipairs(village.resource_areas or {}) do
 							if area.id~=previous.id then areas[#areas+1]=area end
@@ -177,8 +176,9 @@ function api.plan_auto_forage(id)
 	local x_index=(cursor-1)%#scan_offsets+1
 	local z_index=math.floor((cursor-1)/#scan_offsets)+1
 	local center_x,center_z=p.x+scan_offsets[x_index],p.z+scan_offsets[z_index]
-	village.forage_scan_cursor=cursor%(#scan_offsets*#scan_offsets)+1
-	if not api._save(village) then return end
+	local next_cursor=cursor%(#scan_offsets*#scan_offsets)+1
+	if not core.native_village_store_set_village_fields(id,
+				{forage_scan_cursor=next_cursor}) then return end
 	local matches = core.find_nodes_in_area({x=center_x-12,y=p.y-8,z=center_z-12},
 			{x=center_x+12,y=p.y+8,z=center_z+12},names) or {}
 	table.sort(matches,function(a,b)
@@ -254,7 +254,8 @@ function api.plan_auto_forage(id)
 			if not api.set_stock_targets(id,targets) then return true,false end
 		end
 		if api.set_resource_areas(id,areas) then
-			for _,job in ipairs(village.jobs or {}) do
+			local jobs=core.native_village_store_jobs(id,{"area_id"})
+			for _,job in ipairs(jobs or {}) do
 				if job.area_id=="auto_forage" then
 					mark_auto_forage_job(id,job.id)
 				end

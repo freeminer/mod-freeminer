@@ -1,7 +1,15 @@
 -- Crop-field surveys and managed crop job admission.
 return function(api, is_farming_replant, area_cursor, unmet_stock)
+local function crop_view(id, fields)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, fields)
+		if view then return view end
+	end
+	return api._load(id)
+end
 function api.plan_default_wheat_harvest(id)
-	local village=api._load(id)
+	local village=crop_view(id,{"jobs", "residents", "resource_areas"})
 	if not village then return end
 	local managed_count=0
 	for _,job in ipairs(village.jobs) do
@@ -113,7 +121,8 @@ end
 -- Remove harmless grass or flowers from approved, irrigated field cells so
 -- a suitable expansion does not fail solely because its crop space is covered.
 function api.plan_field_clearance(id)
-	local village=api._load(id)
+	local village=crop_view(id,
+		{"alarm", "jobs", "resource_areas", "setup_actor"})
 	if not village or village.alarm or not api.is_bootstrap_clearable or
 			not api.default_wheat_irrigation_near or
 			not api.is_default_crop_climate_suitable then return end

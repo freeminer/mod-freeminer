@@ -1,5 +1,13 @@
 -- Exactly-once meals from unowned resident cargo or ordinary inventory stacks.
 local api = freeminer_villagers
+local function village_view(id, fields)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, fields)
+		if view then return view end
+	end
+	return api._load(id)
+end
 
 local function now()
 	return core.get_gametime and core.get_gametime() or os.time()
@@ -74,18 +82,19 @@ local function finish_meal(village, resident, journal)
 		journal.meal_counted = true
 		village.food.meals = (village.food.meals or 0) + 1
 		resident.next_meal = (journal.meal_time or now()) + 1200
-		if not api._save(village) then return nil, "could not save resident meal count" end
 	end
 	resident.survival_meal = nil
-	if not api._save(village) then
-		resident.survival_meal = journal
-		return nil, "could not acknowledge resident meal"
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(village.id, {
+				food=village.food, residents=village.residents}) then
+		return nil, "could not save resident meal count"
 	end
 	return "committed"
 end
 
+
 function api.recover_survival_meal(village_id, resident_id)
-	local village = api._load(village_id)
+	local village = village_view(village_id, {"food", "id", "residents"})
 	local resident = village and village.residents and village.residents[resident_id]
 	local journal = resident and resident.survival_meal
 	if not journal then return "none" end
@@ -110,8 +119,10 @@ function api.recover_survival_meal(village_id, resident_id)
 	meal:set_count(1)
 	if current == journal.before and journal.phase == "prepared" and
 			close(info.hunger, journal.hunger_before) then
-		resident.survival_meal = nil
-		if not api._save(village) then resident.survival_meal = journal end
+		if not core.native_village_store_clear_resident_fields(village_id,
+				resident_id, {"survival_meal"}) then
+			return nil, "could not abort resident meal"
+		end
 		return "aborted"
 	end
 	if current ~= journal.before and current ~= journal.after then
@@ -123,7 +134,10 @@ function api.recover_survival_meal(village_id, resident_id)
 		end
 		set_stack(resident, journal, journal.after)
 		journal.phase = "inventory_committed"
-		if not api._save(village) then return nil, "could not recover resident meal stack" end
+		if not core.native_village_store_set_resident_fields(village_id,
+				resident_id, {survival_meal=journal}) then
+			return nil, "could not recover resident meal stack"
+		end
 	end
 	if type(core.feed_native_mob_once) ~= "function" then
 		return nil, "native one-shot meal API is unavailable"
@@ -136,12 +150,16 @@ function api.recover_survival_meal(village_id, resident_id)
 		return nil, "could not commit resident meal"
 	end
 	journal.phase = "mob_committed"
-	if not api._save(village) then return nil, "could not save resident meal phase" end
+	if not core.native_village_store_set_resident_fields(village_id,
+			resident_id, {survival_meal=journal}) then
+		return nil, "could not save resident meal phase"
+	end
 	return finish_meal(village, resident, journal)
 end
 
 function api.consume_survival_carried_meal(village_id, resident_id)
-	local village = api._load(village_id)
+	local village = village_view(village_id,
+		{"food", "id", "jobs", "next_transfer", "residents"})
 	local resident = village and village.residents and village.residents[resident_id]
 	if not resident or resident.transfer then return false end
 	if resident.survival_meal then
@@ -176,9 +194,12 @@ function api.consume_survival_carried_meal(village_id, resident_id)
 	journal.receipt = receipt
 	village.next_transfer = id + 1
 	resident.survival_meal = journal
-	if not api._save(village) then return false end
-	village = api._load(village_id)
-	resident = village and village.residents and village.residents[resident_id]
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(village_id, {
+				next_transfer=id + 1, residents=village.residents}) then
+		return false
+	end
+	resident = core.native_village_store_resident(village_id, resident_id)
 	journal = resident and resident.survival_meal
 	if not journal or journal.id ~= id or stack_at(resident, journal) ~= journal.before or
 			api.get_active_resident(village_id, resident_id) ~= object or
@@ -187,9 +208,16 @@ function api.consume_survival_carried_meal(village_id, resident_id)
 	end
 	set_stack(resident, journal, journal.after)
 	journal.phase = "inventory_committed"
-	if not api._save(village) then return false end
+	if not core.native_village_store_set_resident_fields(village_id,
+			resident_id, {survival_meal=journal, inventory=resident.inventory}) then
+		return false
+	end
 	if not core.feed_native_mob_once(object, meal, receipt) then return false end
 	journal.phase = "mob_committed"
-	if not api._save(village) then return false end
+	if not core.native_village_store_set_resident_fields(village_id,
+			resident_id, {survival_meal=journal}) then return false end
+	village = village_view(village_id, {"food", "id", "residents"})
+	resident = village and village.residents and village.residents[resident_id]
+	if not resident then return false end
 	return finish_meal(village, resident, journal) == "committed"
 end

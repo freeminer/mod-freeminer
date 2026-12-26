@@ -1,6 +1,14 @@
 -- Additional natural-soil wheat strips after reliable, repeated food shortages.
 -- Farming itself owns tilling, moisture, planting and growth after admission.
 local api = freeminer_villagers
+local function village_view(id, fields)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, fields)
+		if view then return view end
+	end
+	return api._load(id)
+end
 local copy = api._copy
 local MAX_EXPANSIONS = 2
 local LOW_RESERVE_CHECKS = 3
@@ -142,7 +150,10 @@ end
 
 
 function api.designate_food_field(village_id, source_id, observed_at)
-	local village = api._load(village_id)
+	local village = village_view(village_id, {
+		"boundary", "field_expansion_cursor", "field_expansions", "meeting",
+		"next_field_expansion", "projects", "resource_areas",
+		"sector_approach_bounds", "sectors", "setup_actor", "stockpile"})
 	local source = village and api.area_for(village,source_id)
 	if not source or source.kind ~= "field" or source.actor ~= village.setup_actor or
 			source.id ~= source_id or #(village.resource_areas or {}) >= (api.MAX_RESOURCE_AREAS or 32) or
@@ -181,13 +192,17 @@ function api.designate_food_field(village_id, source_id, observed_at)
 			return id,area
 		end
 	end
-	village.field_expansion_cursor = cursor
-	if not api._save(village) then return nil,"could not save field expansion search progress" end
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(village_id,
+				{field_expansion_cursor=cursor}) then
+		return nil,"could not save field expansion search progress"
+	end
 	return nil,"no reachable irrigated soil for an additional field"
 end
 
 function api.observe_food_reserve(village_id, food, observed_at)
-	local village = api._load(village_id)
+	local village = village_view(village_id,
+		{"alarm", "food", "resource_areas", "setup_actor"})
 	if not village or type(observed_at) ~= "number" or village.alarm or
 			observed_at ~= observed_at or observed_at < 0 or math.abs(observed_at) == math.huge then return end
 	if not food or type(food.residents) ~= "number" or type(food.daily_budget) ~= "number" or
@@ -204,7 +219,11 @@ function api.observe_food_reserve(village_id, food, observed_at)
 		state.field_last_check = observed_at
 		state.field_low_checks = food.meals < food.daily_budget and previous_checks+1 or 0
 	end
-	if not api._save(village) then return nil,"could not save food reserve observation" end
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(village_id,
+				{food=state}) then
+		return nil,"could not save food reserve observation"
+	end
 	if state.field_low_checks < LOW_RESERVE_CHECKS or
 			(state.last_field_expansion or -2147483648) + EXPANSION_COOLDOWN > observed_at then
 		return nil,"food reserve remains healthy or expansion is cooling down"

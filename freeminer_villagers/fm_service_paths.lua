@@ -2,6 +2,14 @@
 -- Paths use the same durable build projects and inventory reservations as
 -- houses, then become ordinary registered road maintenance areas.
 local api = freeminer_villagers
+local function village_view(id, fields)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, fields)
+		if view then return view end
+	end
+	return api._load(id)
+end
 local copy = api._copy
 local ROAD_ITEM = "default:gravel"
 local STAIR_ITEM = "stairs:stair_cobble"
@@ -132,14 +140,16 @@ local function same_area(a, b)
 end
 
 local function block_service_path(village_id, field_id, path, reason)
-	local village = api._load(village_id)
+	local village = village_view(village_id, {"service_paths"})
 	local saved = village and village.service_paths and village.service_paths[field_id]
 	if not saved or saved.project_id ~= path.project_id then return nil, reason end
 	if saved.blocked and saved.block_reason == reason then return nil, reason end
 	saved.ready = false
 	saved.blocked = true
 	saved.block_reason = reason
-	if not api._save(village) then
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(village_id,
+				{service_paths=village.service_paths}) then
 		return nil, reason .. "; blocked state could not be saved"
 	end
 	return nil, reason
@@ -163,7 +173,8 @@ local function verify_rim_standing(path)
 end
 
 local function verify_path(village_id, field_id, path)
-	local village = api._load(village_id)
+	local village = village_view(village_id,
+		{"projects", "resource_areas", "service_paths"})
 	local label = path_label(path.kind or "field")
 	local project = village and village.projects and village.projects[path.project_id]
 	if not project then
@@ -207,7 +218,8 @@ local function verify_path(village_id, field_id, path)
 			return nil, label .. " maintenance area could not be registered"
 		end
 	end
-	village = api._load(village_id)
+	village = village_view(village_id,
+		{"projects", "resource_areas", "service_paths"})
 	local current = village and village.service_paths and village.service_paths[field_id]
 	local current_project = village and village.projects and village.projects[path.project_id]
 	local registered_area
@@ -222,10 +234,13 @@ local function verify_path(village_id, field_id, path)
 	current.ready = true
 	current.blocked = nil
 	current.block_reason = nil
-	if not api._save(village) then
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(village_id,
+				{service_paths=village.service_paths}) then
 		return nil, label .. " readiness could not be saved"
 	end
-	local committed = api._load(village_id)
+	local committed = village_view(village_id,
+		{"projects", "resource_areas", "service_paths"})
 	local committed_path = committed and committed.service_paths and
 			committed.service_paths[field_id]
 	local committed_project = committed and committed.projects and
@@ -245,7 +260,10 @@ end
 
 
 local function start_resource_road_link(village_id, resource_id, kind)
-	local village = api._load(village_id)
+	local village = village_view(village_id, {
+		"boundary", "meeting", "projects", "resource_areas",
+		"sector_approach_bounds", "sectors", "service_paths", "setup_actor",
+		"stockpile"})
 	if not village or type(village.setup_actor) ~= "string" or village.setup_actor == "" then
 		return nil, "incomplete village policy"
 	end
@@ -337,7 +355,7 @@ local function start_resource_road_link(village_id, resource_id, kind)
 	local job_id, project_error = api.add_build_project(village_id, template,
 		link.origin, village.setup_actor, rotation, attach_service_path, nil,
 		link.template_definition)
-	village = api._load(village_id)
+	village = village_view(village_id, {"projects", "service_paths"})
 	if not project_id or not village or not village.projects or
 			not village.projects[project_id] or
 			not village.service_paths or
@@ -360,7 +378,8 @@ function api.start_square_road_link(village_id, square_id)
 end
 
 function api.advance_service_paths(village_id)
-	local village = api._load(village_id)
+	local village = village_view(village_id,
+		{"alarm", "resource_areas", "service_paths"})
 	if not village or village.alarm then return nil, "village unavailable" end
 	local pending_id, pending = path_pending(village)
 	if pending then return verify_path(village_id, pending_id, pending) end
@@ -369,7 +388,8 @@ function api.advance_service_paths(village_id)
 		if path.blocked or path.ready then
 			local valid = verify_path(village_id, path_id, path)
 			if path.blocked and valid then return valid end
-			village = api._load(village_id)
+			village = village_view(village_id,
+				{"resource_areas", "service_paths"})
 			local current = village and village.service_paths and village.service_paths[path_id]
 			if not current then return nil, "service path changed during verification" end
 			if path.blocked and not current.blocked then

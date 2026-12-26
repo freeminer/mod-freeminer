@@ -1,8 +1,30 @@
 -- Lumber expansion and material processing planners for Default Game jobs.
 return function(api, copy, trunks, trees_for_planks, production_tools,
 		next_woodlot_search, area_cursor, unmet_stock)
+	local function village_jobs(id, fields)
+		if type(core) == "table" and
+				type(core.native_village_store_jobs) == "function" then
+			local jobs = core.native_village_store_jobs(id, fields)
+			if jobs then return jobs end
+		end
+		local village = api._load(id)
+		return village and village.jobs or nil
+	end
+
+	local function village_view(id, fields)
+		if type(core) == "table" and
+				type(core.native_village_store_fields) == "function" then
+			local view = core.native_village_store_fields(id, fields)
+			if view then return view end
+		end
+		return api._load(id)
+	end
 	function api.plan_lumber(id)
-		local village=api._load(id)
+		local village=village_view(id, {
+			"alarm", "boundary", "building_wood", "id", "jobs",
+			"lumber_tool_bootstrap", "meeting", "projects", "residents",
+			"resource_areas", "sector_approach_bounds", "sectors",
+			"setup_actor", "stockpile", "stockpile_start", "stock_targets"})
 		if not village then return end
 		for _,job in ipairs(village.jobs) do
 			if job.managed_adapter=="lumber" then
@@ -13,7 +35,10 @@ return function(api, copy, trunks, trees_for_planks, production_tools,
 				end
 				if tree and plank then production_tools.connect_lumber_chain(id, job.actor or village.setup_actor or "",
 					tree, plank, job.id) end
-				production_tools.ensure_lumber_tool(api._load(id) or village, job)
+				production_tools.ensure_lumber_tool(village_view(id, {
+					"id", "setup_actor", "residents", "jobs", "stockpile",
+					"stockpile_start", "lumber_tool_bootstrap",
+					"stock_targets"}) or village, job)
 				return job.id
 			end
 		end
@@ -228,7 +253,8 @@ return function(api, copy, trunks, trees_for_planks, production_tools,
 		if type(job)~="table" or job.kind~="process" or type(job.inputs)~="table" then
 			return false
 		end
-		local village=api._load(id)
+		local village=village_view(id,
+			{"residents", "setup_actor", "building_wood"})
 		if not village then return false end
 		local stock=api.get_stockpile(id,village.setup_actor or "") or {}
 		local locks=api.get_stockpile_slot_locks(id,village.setup_actor or "") or {}
@@ -275,7 +301,9 @@ return function(api, copy, trunks, trees_for_planks, production_tools,
 	end
 
 	function api.plan_material_processing(id)
-		local village=api._load(id)
+		local village=village_view(id, {
+			"alarm", "building_wood", "job_stock_targets", "jobs", "residents",
+			"resource_areas", "setup_actor", "stock_targets"})
 		if not village or village.alarm then return end
 		local build_bills=api.get_build_bill(id) or {}
 		local job_targets={}
@@ -495,21 +523,18 @@ return function(api, copy, trunks, trees_for_planks, production_tools,
 			end
 		end
 		if changed then
-			local previous=village.job_stock_targets
-			village.job_stock_targets=job_targets
-			if not api._save(village) then
-				village.job_stock_targets=previous
+			if type(core.native_village_store_set_village_fields) ~= "function" or
+					not core.native_village_store_set_village_fields(id,
+						{job_stock_targets=job_targets}) then
 				return nil,"could not save construction supply targets"
 			end
-			village=api._load(id)
-			if not village then return nil,"village unavailable" end
+			village.job_stock_targets=job_targets
 		end
 		-- Keep material producers under the construction step that consumes their
 		-- output. This lets a nearly completed house pass its urgency down into the
 		-- processing and harvesting work that is actually blocking it.
 		if api.link_existing_job_prerequisite then
-			village=api._load(id)
-			for _,bill in ipairs(village and build_bills or {}) do
+			for _,bill in ipairs(build_bills or {}) do
 				if bill.actor==village.setup_actor then
 					for output in pairs(bill) do
 						if output~="actor" and output~="project" then
@@ -605,8 +630,9 @@ return function(api, copy, trunks, trees_for_planks, production_tools,
 								local recipe=api.find_processing_recipe(inputs,output)
 								local process_id=recipe and api.queue_processing(id,bill.actor,recipe)
 								if process_id then
-									local current=api._load(id)
-									for _,job in ipairs(current and current.jobs or {}) do
+									local jobs=village_jobs(id,
+										{"kind", "actor", "item", "build_item", "id"})
+									for _,job in ipairs(jobs or {}) do
 										if job.kind=="build" and job.actor==bill.actor and
 											job.item==output and not job.build_item then
 											api.link_existing_job_prerequisite(id,job.id,process_id)
@@ -708,10 +734,13 @@ return function(api, copy, trunks, trees_for_planks, production_tools,
 						if recipe then
 							local process_id=api.queue_processing(id,village.setup_actor or "",recipe)
 							if process_id then
-								local current=api._load(id)
-								for _,job in ipairs(current and current.jobs or {}) do
+								local jobs=village_jobs(id,
+									{"kind", "actor", "item", "id"})
+								local residents=village_view(id, {"residents"})
+								for _,job in ipairs(jobs or {}) do
 									if job.kind=="build" and job.actor==(village.setup_actor or "") and
-										job.item==shortage.name and not builder_has_material(current,id,job) then
+										job.item==shortage.name and
+										not builder_has_material(residents,id,job) then
 										api.link_existing_job_prerequisite(id,job.id,process_id)
 									end
 								end

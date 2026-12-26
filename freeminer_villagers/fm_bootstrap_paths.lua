@@ -1,5 +1,13 @@
 -- A small public approach and its lights are ordinary worker-built projects.
 local api = freeminer_villagers
+local function village_view(id, fields)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, fields)
+		if view then return view end
+	end
+	return api._load(id)
+end
 
 local function overlaps_area(village, template, origin)
 	local bounds = api.get_template_bounds(template, 0)
@@ -52,15 +60,18 @@ local function try_project(village, template, candidates)
 	for _, origin in ipairs(candidates) do
 		if not overlaps_area(village, template, origin) then
 			api.add_build_project(village.id, template, origin, village.setup_actor, 0)
-			local current = api._load(village.id)
+			local projects = core.native_village_store_field(village.id, "projects")
 			-- Admission persists before the first job is queued.
-			if project_for(current, template) then return end
+			if project_for({projects=projects}, template) then return end
 		end
 	end
 end
 
 function api.plan_bootstrap_paths(id)
-	local village = api._load(id)
+	local village = village_view(id, {
+		"alarm", "bootstrap_clearance", "entrance", "grade_plan", "id",
+		"meeting", "pending_house_plot", "projects", "resource_areas",
+		"room_extension", "service_paths", "setup_actor"})
 	if not village or village.alarm or
 			type(village.setup_actor) ~= "string" then return end
 	local path = project_for(village, "starter_path")
@@ -70,7 +81,10 @@ function api.plan_bootstrap_paths(id)
 	if path and path.complete then
 		local registered, register_error = register_road(village, path)
 		if not registered then return nil, register_error or "starter road registration failed" end
-		village = api._load(id)
+		village = village_view(id, {
+			"alarm", "bootstrap_clearance", "entrance", "grade_plan", "id",
+			"meeting", "pending_house_plot", "projects", "resource_areas",
+			"room_extension", "service_paths", "setup_actor"})
 		if not village then return nil, "village disappeared after road registration" end
 		path = project_for(village, "starter_path")
 	end
@@ -95,7 +109,7 @@ function api.plan_bootstrap_paths(id)
 		})
 	end
 	if not path.complete then return end
-	village = api._load(id)
+	village = village_view(id, {"id", "projects", "resource_areas", "setup_actor"})
 	if project_for(village, "starter_lighting") then return end
 	local p = path.origin
 	try_project(village, "starter_lighting", {

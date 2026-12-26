@@ -14,6 +14,14 @@ if core.register_craftitem and core.register_craft then
 	core.register_craft({type="cooking",output=PAD,recipe=WET_PAD,cooktime=3})
 end
 local directions = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}}
+local function village_view(id, fields)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, fields)
+		if view then return view end
+	end
+	return api._load(id)
+end
 local function key(p) return p.x .. ":" .. p.y .. ":" .. p.z end
 local function water(node)
 	return node and (node.name == "default:water_source" or node.name == "default:water_flowing" or
@@ -135,12 +143,15 @@ end
 
 function api.refresh_water_standing(travel, object)
 	if not travel or travel.job.kind~="clear_water" then return false end
-	local village=api._load(travel.village)
-	local job
-	for _,candidate in ipairs(village and village.jobs or {}) do
-		if candidate.id==travel.job.id and candidate.kind=="clear_water" then job=candidate; break end
-	end
-	if not job or job.cleanup_phase or not job.bucket_before or job.resident~=travel.resident or
+	local village=village_view(travel.village, {
+		"boundary", "meeting", "projects", "resource_areas",
+		"sector_approach_bounds", "sectors", "stockpile"})
+	local job = core.native_village_store_job_fields(travel.village,
+		travel.job.id, {"kind", "cleanup_phase", "bucket_before", "resident",
+			"work_pos", "expected", "tool_item", "actor", "field_target",
+			"target"})
+	if not job or job.kind~="clear_water" or job.cleanup_phase or not job.bucket_before or
+			job.resident~=travel.resident or
 			not api.has_job_lease(travel.village,travel.resident,job.id,travel.token) then return false end
 	local node=core.get_node_or_nil(job.work_pos)
 	local origin=object:get_pos()
@@ -160,11 +171,12 @@ function api.refresh_water_standing(travel, object)
 	end
 	if not target then return false end
 	local old_target,old_field=job.target,job.field_target
-	job.target,job.field_target=copy(target),copy(target)
-	if not api._save(village) then job.target,job.field_target=old_target,old_field; return false end
+	local target_copy=copy(target)
+	if not core.native_village_store_set_job_fields(travel.village, job.id,
+			{target=target_copy, field_target=copy(target_copy)}) then return false end
 	if api.retarget_work(object,target,travel.village,travel.resident) then return true end
-	job.target,job.field_target=old_target,old_field
-	api._save(village)
+	core.native_village_store_set_job_fields(travel.village, job.id,
+		{target=old_target, field_target=old_field})
 	return false
 end
 isolated_source = function(village, p, node, actor)
@@ -209,7 +221,8 @@ local function find_source(village, start, actor, accept, allow_flowing)
 end
 
 function api.plan_water_cleanup(id)
-	local village=api._load(id)
+	local village=village_view(id,
+		{"alarm", "jobs", "projects", "residents", "setup_actor"})
 	if not village or village.alarm or
 			(not core.registered_items["bucket:bucket_empty"] and not core.registered_items[PAD]) then return end
 	local actor=village.setup_actor or ""
@@ -225,11 +238,8 @@ function api.plan_water_cleanup(id)
 				if resident and (resident.carried or "")~="" then
 					local delivery=api.queue_delivery(id,job.resident,job.actor)
 					if not delivery then
-						for _,pending in ipairs((api._load(id) or {}).jobs or {}) do
-							if pending.kind=="deliver" and pending.resident==job.resident then
-								delivery=true; break
-							end
-						end
+						delivery=core.native_village_store_has_job_field(id,
+							"deliver", "resident", job.resident)
 					end
 					if not delivery then return end
 				end
@@ -248,12 +258,10 @@ function api.plan_water_cleanup(id)
 				if resident and (resident.carried or "")~="" then
 					local delivery=api.queue_delivery(id,job.resident,job.actor)
 					if not delivery then
-						for _, pending in ipairs((api._load(id) or {}).jobs or {}) do
-							if pending.kind=="deliver" and pending.resident==job.resident then delivery=true; break end
-						end
-					end
-					if not delivery then return end
+						delivery=core.native_village_store_has_job_field(id,
+							"deliver", "resident", job.resident)
 				end
+					end
 				for _, worker in ipairs(api._active_workers or {}) do
 					if worker.village==id and worker.travel and worker.travel.job.id==job.id then
 						if not api.end_travel(worker.travel,false) then return end
@@ -347,9 +355,9 @@ function api.plan_water_cleanup(id)
 					local function add(child)
 						local child_id,err
 						if parent.kind=="bootstrap_water" then
-							local current=api._load(id)
-							if not current or not current.bootstrap_clearance then return nil end
-							child_id,err=api.append_job_saved(current,child)
+							if not core.native_village_store_field(id,
+									"bootstrap_clearance") then return nil end
+							child_id,err=core.native_village_store_append_job(id,child)
 						else
 							child_id,err=api.add_job_prerequisite(id,parent.id,child)
 						end
@@ -447,36 +455,27 @@ function api.plan_water_cleanup(id)
 end
 
 api.register_job_handler("clear_water",function(_, object, village_id, resident_id, lease)
-	local village=api._load(village_id)
-	local job
-	for _, candidate in ipairs(village and village.jobs or {}) do
-		if candidate.id==lease.job_id and candidate.kind=="clear_water" then job=candidate; break end
-	end
-	local resident=village and village.residents[resident_id]
-	if not job or not resident or not api.has_job_lease(village_id,resident_id,job.id,lease.token) or
+	local job=core.native_village_store_job_fields(village_id, lease.job_id, {
+		"kind", "tool_item", "actor", "work_pos", "expected", "cleanup_phase",
+		"bucket_before", "bucket_after", "resident", "target", "field_target"})
+	local resident=core.native_village_store_resident(village_id, resident_id)
+	local village=village_view(village_id, {
+		"boundary", "meeting", "projects", "resource_areas",
+		"sector_approach_bounds", "sectors", "stockpile"})
+	if not job or job.kind~="clear_water" or not resident or not village or
+			not api.has_job_lease(village_id,resident_id,job.id,lease.token) or
 			(job.resident and job.resident~=resident_id) then return "retry" end
 	local tool_item=job.tool_item or "bucket:bucket_empty"
 	if resident.transfer then api.resolve_transfer(village_id,resident_id,job.actor); return "wait" end
-	-- A crash, recovery, or interrupted inventory transfer can leave a cleanup
-	-- job pinned to a resident whose saved hand no longer contains its tool.
-	-- Before the water is touched it is safe to release that stale reservation
-	-- and return the task to the shared queue for a replacement attempt.
 	if not job.cleanup_phase and job.bucket_before and
 			resident.carried~=job.bucket_before then
 		local current=core.get_node_or_nil(job.work_pos)
 		if current and current.name==job.expected.name and
 				(current.param2 or 0)==(job.expected.param2 or 0) then
-			local old_target,old_bucket_before,old_bucket_after,old_resident=
-				job.target,job.bucket_before,job.bucket_after,job.resident
-			job.bucket_before=nil
-			job.bucket_after=nil
-			job.resident=nil
-			job.target=copy(village.stockpile)
-			if not api._save(village) then
-				job.target,job.bucket_before,job.bucket_after,job.resident=
-					old_target,old_bucket_before,old_bucket_after,old_resident
-				return "wait"
-			end
+			if not core.native_village_store_clear_job_fields(village_id, job.id,
+						{"bucket_before", "bucket_after", "resident"}) then return "wait" end
+			if not core.native_village_store_set_job_fields(village_id, job.id,
+						{target=copy(village.stockpile)}) then return "wait" end
 			if api._release_stock_reservation then
 				api._release_stock_reservation(village_id,resident_id,job.id,lease.token)
 			end
@@ -488,25 +487,24 @@ api.register_job_handler("clear_water",function(_, object, village_id, resident_
 		end
 	end
 	if job.cleanup_phase=="prepared" then
-		if tool_item~=PAD then return "wait" end -- bucket callbacks may have additional effects
+		if tool_item~=PAD then return "wait" end
 		local current=core.get_node_or_nil(job.work_pos)
 		if current and current.name==job.expected.name and (current.param2 or 0)==job.expected.param2 and
 				resident.carried==job.bucket_before then
-			job.cleanup_phase=nil
-			api._save(village)
+			core.native_village_store_clear_job_fields(village_id, job.id, {"cleanup_phase"})
 		elseif current and current.name=="air" and resident.carried==job.bucket_before then
-			resident.carried,job.bucket_after,job.cleanup_phase=WET_PAD,WET_PAD,"committed"
-			api._save(village)
+			if not core.native_village_store_set_resident_fields(village_id,
+						resident_id, {carried=WET_PAD}) then return "wait" end
+			core.native_village_store_set_job_fields(village_id, job.id,
+				{bucket_after=WET_PAD, cleanup_phase="committed"})
 		end
 		return "wait"
 	end
 	if job.cleanup_phase=="committed" then
 		if resident.carried~=job.bucket_after then return "retry" end
 		if api.queue_delivery(village_id,resident_id,job.actor) then return "done" end
-		local current=api._load(village_id)
-		for _, pending in ipairs(current and current.jobs or {}) do
-			if pending.kind=="deliver" and pending.resident==resident_id then return "done" end
-		end
+		if core.native_village_store_has_job_field(village_id, "deliver",
+				"resident", resident_id) then return "done" end
 		return "wait"
 	end
 	local observed=core.get_node_or_nil(job.work_pos)
@@ -525,14 +523,15 @@ api.register_job_handler("clear_water",function(_, object, village_id, resident_
 				api.near(object:get_pos(),village.stockpile,2)) then return "retry" end
 		local held=ItemStack(resident.carried or "")
 		if held:get_name()==tool_item and held:get_count()==1 then
-			job.resident,job.bucket_before,job.target=resident_id,held:to_string(),copy(job.field_target)
-			if not api._save(village) then return "wait" end
-			api.retarget_work(object,job.target,village_id,resident_id)
+			if not core.native_village_store_set_job_fields(village_id, job.id, {
+						resident=resident_id, bucket_before=held:to_string(),
+						target=copy(job.field_target)}) then return "wait" end
+			api.retarget_work(object,job.field_target,village_id,resident_id)
 			return "wait"
 		end
 		if not held:is_empty() then return "retry" end
-		job.resident=resident_id
-		if not api._save(village) then return "wait" end
+		if not core.native_village_store_set_job_fields(village_id, job.id,
+					{resident=resident_id}) then return "wait" end
 		local reservation=api.get_stockpile_reservation(village_id,resident_id,job.id,lease.token,job.actor)
 		if not reservation and not api.reserve_stockpile(village_id,resident_id,job.id,lease.token,
 				job.actor,{[tool_item]=1}) then return "retry" end
@@ -555,30 +554,31 @@ api.register_job_handler("clear_water",function(_, object, village_id, resident_
 			(tool_item~="freeminer_villagers:absorbent_pad" and
 				not isolated_source(village,job.work_pos,node,job.actor)) then return "retry" end
 	if tool_item==PAD then
-		job.cleanup_phase="prepared"
-		if not api._save(village) then return "wait" end
+		if not core.native_village_store_set_job_fields(village_id, job.id,
+					{cleanup_phase="prepared"}) then return "wait" end
 		core.remove_node(job.work_pos)
 		local after=core.get_node_or_nil(job.work_pos)
 		if not after or after.name~="air" then return "wait" end
-		job.bucket_after=WET_PAD
-		resident.carried=WET_PAD
-		job.cleanup_phase="committed"
-		api._save(village)
+		if not core.native_village_store_set_resident_fields(village_id,
+					resident_id, {carried=WET_PAD}) then return "wait" end
+		core.native_village_store_set_job_fields(village_id, job.id,
+			{bucket_after=WET_PAD, cleanup_phase="committed"})
 		return "wait"
 	end
 	local item=core.registered_items["bucket:bucket_empty"]
 	local liquid=type(bucket)=="table" and bucket.liquids and bucket.liquids[node.name]
 	if not item or type(item.on_use)~="function" or not liquid or not liquid.itemname then return "retry" end
-	job.cleanup_phase="prepared"
-	if not api._save(village) then return "wait" end
+	if not core.native_village_store_set_job_fields(village_id, job.id,
+				{cleanup_phase="prepared"}) then return "wait" end
 	local stack=ItemStack(job.bucket_before)
 	local user={get_player_name=function() return job.actor end,get_wielded_item=function() return stack end}
 	local ok, filled=pcall(item.on_use,stack,user,{type="node",under=job.work_pos,above=job.field_target})
 	local after=core.get_node_or_nil(job.work_pos)
 	if not ok or not filled or filled:get_name()~=liquid.itemname or not after or after.name~="air" then return "wait" end
-	job.bucket_after=filled:to_string()
-	resident.carried=job.bucket_after
-	job.cleanup_phase="committed"
-	if not api._save(village) then return "wait" end
+	local after_string=filled:to_string()
+	if not core.native_village_store_set_resident_fields(village_id,
+				resident_id, {carried=after_string}) then return "wait" end
+	core.native_village_store_set_job_fields(village_id, job.id,
+		{bucket_after=after_string, cleanup_phase="committed"})
 	return "wait"
 end)

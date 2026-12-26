@@ -2,6 +2,14 @@
 -- stone faces. The normal node dig path produces the registered drops.
 local api = freeminer_villagers
 if not core.get_modpath("default") then return end
+local function village_view(id, fields)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, fields)
+		if view then return view end
+	end
+	return api._load(id)
+end
 
 local trunks = {
 	["default:tree"] = true,
@@ -179,7 +187,7 @@ local function connect_gather_prerequisites(village_id, actor, item, gather_id)
 	if not api.link_existing_job_prerequisite or type(api._load) ~= "function" or
 			type(api.get_stockpile) ~= "function" or
 			type(api.get_stockpile_slot_locks) ~= "function" then return end
-	local village = api._load(village_id)
+	local village = village_view(village_id, {"jobs", "residents"})
 	local stock = api.get_stockpile(village_id, actor)
 	local locks = stock and api.get_stockpile_slot_locks(village_id, actor)
 	if not village or not stock or not locks then return end
@@ -237,10 +245,9 @@ local function connect_pending_gather_prerequisites(village_id, village)
 			connect_gather_prerequisites(village_id, job.actor, job.drop_name, job.id)
 		end
 	end
-	if type(api._load) ~= "function" or type(api.get_stockpile) ~= "function" or
-			type(api.get_stockpile_slot_locks) ~= "function" then return end
-	village = api._load(village_id)
-	if not village then return end
+	if type(api.get_stockpile) ~= "function" or
+			type(api.get_stockpile_slot_locks) ~= "function" or
+			type(api.unlink_existing_job_prerequisite) ~= "function" then return end
 	local stock_counts = {}
 	local function available_count(actor, item)
 		local key = actor .. "\0" .. item
@@ -258,7 +265,6 @@ local function connect_pending_gather_prerequisites(village_id, village)
 		stock_counts[key] = count
 		return count
 	end
-	local changed = {}
 	for _, parent in ipairs(village.jobs or {}) do
 		local required = {}
 		if parent.kind == "build" and not parent.build_item and
@@ -279,7 +285,6 @@ local function connect_pending_gather_prerequisites(village_id, village)
 		end
 		if next(required) and type(parent.actor) == "string" and
 				type(parent.depends_on) == "table" then
-			local clean, removed = {}, false
 			for _, child_id in ipairs(parent.depends_on) do
 				local child
 				for _, candidate in ipairs(village.jobs) do
@@ -294,33 +299,28 @@ local function connect_pending_gather_prerequisites(village_id, village)
 					available = math.max(available or 0, required[item])
 				end
 				if item and required[item] and available and available >= required[item] then
-					removed = true
-				else
-					clean[#clean + 1] = child_id
+					api.unlink_existing_job_prerequisite(village_id, parent.id, child_id)
 				end
 			end
-			if removed then
-				changed[#changed + 1] = {job=parent, previous=parent.depends_on}
-				parent.depends_on = clean
-			end
 		end
-	end
-	if #changed > 0 and not api._save(village) then
-		for _, entry in ipairs(changed) do entry.job.depends_on = entry.previous end
 	end
 end
 
 -- One bounded survey per call. Stone, exposed mapped ores, and wood use normal
 -- Default Game node drops.
 function api.plan_default_gather(village_id)
-	local village = api.get(village_id)
+	local village = village_view(village_id, {
+		"jobs", "quarry_gallery", "residents", "resource_areas",
+		"stockpile_start"})
 	if not village then return nil, "unknown village" end
 	connect_pending_gather_prerequisites(village_id, village)
 	if village.quarry_gallery then
 		if not api.plan_gallery_mining_step then
 			return nil, "gallery mining planner unavailable"
 		end
-		return api.plan_gallery_mining_step(village_id, village)
+		local full = api.get(village_id)
+		if not full then return nil, "unknown village" end
+		return api.plan_gallery_mining_step(village_id, full)
 	end
 	local areas = {}
 	for _, area in ipairs(village.resource_areas or {}) do

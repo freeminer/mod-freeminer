@@ -109,17 +109,14 @@ local function stow_resident_carry(village_id, resident_id, lease)
 	elseif api.is_resident_busy and api.is_resident_busy(village_id, resident_id) then
 		return false
 	end
-	local village = api._load(village_id)
-	local resident = village and village.residents and village.residents[resident_id]
+	local resident = core.native_village_store_resident(village_id, resident_id)
 	if not resident or resident.transfer or (resident.carried or "") == "" then return false end
 	local inventory = core.native_village_apply_stow_plan(
 		resident.inventory or {}, resident.carried,
 		api.resident_inventory_size, false)
 	if not inventory then return false end
-	local previous_inventory, previous_carried = resident.inventory, resident.carried
-	resident.inventory, resident.carried = inventory, ""
-	if not api._save(village) then
-		resident.inventory, resident.carried = previous_inventory, previous_carried
+	if not core.native_village_store_set_resident_fields(village_id,
+			resident_id, {inventory=inventory, carried=""}) then
 		return false
 	end
 	return true
@@ -139,17 +136,14 @@ function api.take_resident_inventory_item(village_id, resident_id, lease, name, 
 			not api.has_job_lease(village_id, resident_id, lease.job_id, lease.token) then
 		return false
 	end
-	local village = api._load(village_id)
-	local resident = village and village.residents and village.residents[resident_id]
+	local resident = core.native_village_store_resident(village_id, resident_id)
 	if not resident or resident.transfer or (resident.carried or "") ~= "" then return false end
 	local requested = math.max(1, math.floor(tonumber(count) or 1))
 	local plan = core.native_village_apply_take_plan(resident.inventory or {},
 		name, requested)
 	if not plan then return false end
-	local previous_inventory, previous_carried = resident.inventory, resident.carried
-	resident.inventory, resident.carried = plan.inventory, plan.taken
-	if not api._save(village) then
-		resident.inventory, resident.carried = previous_inventory, previous_carried
+	if not core.native_village_store_set_resident_fields(village_id,
+			resident_id, {inventory=plan.inventory, carried=plan.taken}) then
 		return false
 	end
 	return true
@@ -157,29 +151,26 @@ end
 
 function api.stow_harvest(village_id, resident_id, lease)
 	if not api.has_job_lease(village_id, resident_id, lease.job_id, lease.token) then return false end
-	local village = api._load(village_id)
-	local resident = village and village.residents[resident_id]
+	local resident = core.native_village_store_resident(village_id, resident_id)
 	if not resident or resident.transfer or (resident.carried or "") == "" then return false end
-	local index = core.native_mob_job_index(village.jobs, lease.job_id)
-	local job = index and village.jobs[index]
+	local job = core.native_village_store_job_fields(village_id, lease.job_id,
+		{"kind", "harvest_phase", "resident", "cargo_collected", "area_id"})
 	if not job or job.kind ~= "gather" or job.harvest_phase ~= "harvested" or
 			job.resident ~= resident_id then return false end
 	local inventory = core.native_village_apply_stow_plan(
 		resident.inventory or {}, resident.carried,
 		api.resident_inventory_size, true)
 	if not inventory then return false end
-	local previous_inventory, previous_carried = resident.inventory, resident.carried
-	local previous_quarry_cargo, previous_collected =
-		resident.quarry_cargo, job.cargo_collected
-	resident.inventory, resident.carried = inventory, ""
+	local updates = {inventory=inventory, carried=""}
 	if job.area_id == api.quarry_descent_area_id then
-		resident.quarry_cargo = true
+		updates.quarry_cargo = true
 	end
-	job.cargo_collected = true
-	if not api._save(village) then
-		resident.inventory, resident.carried = previous_inventory, previous_carried
-		resident.quarry_cargo, job.cargo_collected =
-			previous_quarry_cargo, previous_collected
+	if not core.native_village_store_set_resident_fields(village_id,
+			resident_id, updates) then
+		return false
+	end
+	if not core.native_village_store_set_job_fields(village_id, lease.job_id,
+			{cargo_collected=true}) then
 		return false
 	end
 	return true
@@ -223,22 +214,20 @@ end
 
 function api.stage_inventory_delivery(village_id, resident_id, lease)
 	if not api.has_job_lease(village_id, resident_id, lease.job_id, lease.token) then return false end
-	local village = api._load(village_id)
-	local resident = village and village.residents[resident_id]
+	local resident = core.native_village_store_resident(village_id, resident_id)
 	if not resident or resident.transfer or (resident.carried or "") ~= "" then return false end
+	local projects = core.native_village_store_field(village_id, "projects")
 	local inventory = resident.inventory or {}
-	local steps, first_step = build_batch_context(village, resident)
+	local steps, first_step = build_batch_context({projects=projects}, resident)
 	local summary = native_inventory_summary(resident, nil, nil, steps, first_step)
 	if summary then
 		local index = summary.deliverable_index
 		if index == 0 then return true, false end
-		local previous_carried, previous_inventory = resident.carried, resident.inventory
 		inventory = api._copy(inventory)
-		resident.carried = summary.deliverable_item
 		inventory[index] = ""
-		resident.inventory = inventory
-		if not api._save(village) then
-			resident.carried, resident.inventory = previous_carried, previous_inventory
+		if not core.native_village_store_set_resident_fields(village_id,
+				resident_id, {carried=summary.deliverable_item,
+					inventory=inventory}) then
 			return false
 		end
 		return true, true
@@ -249,13 +238,11 @@ function api.stage_inventory_delivery(village_id, resident_id, lease)
 		local definition = core.registered_items[stack:get_name()]
 		if not stack:is_empty() and not keep[stack:get_name()] and
 				(not definition or definition.type ~= "tool") then
-			local previous_carried, previous_inventory = resident.carried, resident.inventory
 			inventory = api._copy(inventory)
-			resident.carried = stack:to_string()
 			inventory[index] = ""
-			resident.inventory = inventory
-			if not api._save(village) then
-				resident.carried, resident.inventory = previous_carried, previous_inventory
+			if not core.native_village_store_set_resident_fields(village_id,
+					resident_id, {carried=stack:to_string(),
+						inventory=inventory}) then
 				return false
 			end
 			return true, true
@@ -265,7 +252,8 @@ function api.stage_inventory_delivery(village_id, resident_id, lease)
 end
 
 function api.flush_resident_death_drops(village_id)
-	local village = api._load(village_id)
+	local village = core.native_village_store_fields(village_id,
+		{"beds", "death_drops", "residents"})
 	-- Upgrade death journals stored on resident records by older versions.
 	-- Free the bed as soon as the journal is transferred, even when its drop
 	-- position is currently unloaded.
@@ -298,9 +286,10 @@ function api.flush_resident_death_drops(village_id)
 			end
 		end
 		village.residents[resident_id] = nil
-		if not api._save(village) then
-			for key in pairs(village) do village[key] = nil end
-			for key, value in pairs(previous) do village[key] = value end
+		if type(core.native_village_store_set_village_fields) ~= "function" or
+				not core.native_village_store_set_village_fields(village_id, {
+					beds=village.beds, death_drops=village.death_drops or {},
+					residents=village.residents}) then
 			return
 		end
 	end
@@ -316,18 +305,20 @@ function api.flush_resident_death_drops(village_id)
 			if not node or node.name == "ignore" then break end
 			while #pending.items > 0 do
 				local item = table.remove(pending.items)
-				if not api._save(village) then
+				if type(core.native_village_store_set_village_fields) ~= "function" or not core.native_village_store_set_village_fields(village_id, {death_drops=pending_drops}) then
 					pending.items[#pending.items+1] = item
 					return
 				end
 				if not core.add_item(pending.pos, item) then
 					pending.items[#pending.items+1] = item
-					api._save(village)
+					core.native_village_store_set_village_fields(village_id,
+						{death_drops=pending_drops})
 					return
 				end
 			end
 			table.remove(pending_drops,1)
-			if not api._save(village) then
+			if type(core.native_village_store_set_village_fields) ~= "function" or
+					not core.native_village_store_set_village_fields(village_id, {death_drops=pending_drops}) then
 				table.insert(pending_drops,1,pending)
 				return
 			end
@@ -339,19 +330,19 @@ function api.drop_resident_inventory(self)
 	local id, resident_id, object = self.village_id, self.resident_id, self.object
 	if api.get_active_resident(id, resident_id) ~= object then return end
 	local pos = object:get_pos()
-	local village = api._load(id)
-	local resident = village and village.residents[resident_id]
+	local village = core.native_village_store_fields(id,
+		{"beds", "death_drops", "jobs", "meeting", "residents", "setup_actor",
+			"stockpile"})
+	local resident = core.native_village_store_resident(id, resident_id)
 	if not resident then return end
 	pos = pos or resident.bed or village.stockpile or village.meeting
 	if type(pos) ~= "table" or type(pos.x) ~= "number" or
 			type(pos.y) ~= "number" or type(pos.z) ~= "number" then return end
 	if resident.transfer then
 		api.resolve_transfer(id, resident_id, resident.transfer.actor or village.setup_actor or "")
-		village = api._load(id)
-		resident = village and village.residents[resident_id]
+		resident = core.native_village_store_resident(id, resident_id)
 		if not resident then return end
 	end
-	local previous = api._copy(village)
 	local items = api._copy(resident.inventory or {})
 	resident.inventory = nil
 	if type(resident.bootstrap_recovery_wood) == "string" and
@@ -362,10 +353,13 @@ function api.drop_resident_inventory(self)
 	if not resident.transfer and (resident.carried or "") ~= "" then
 		items[#items+1] = resident.carried
 		resident.carried = ""
-		for _, job in ipairs(village.jobs) do
-			if job.kind == "gather" and job.harvest_phase == "harvested" and job.resident == resident_id then
-				job.resident = nil
-				job.cargo_collected = true
+		local jobs = core.native_village_store_jobs(id,
+			{"kind", "harvest_phase", "resident"})
+		for _, job in ipairs(jobs or {}) do
+			if job.kind == "gather" and job.harvest_phase == "harvested" and
+					job.resident == resident_id then
+				core.native_village_store_set_job_fields(id, job.id, {
+					resident=false, cargo_collected=true})
 			end
 		end
 	end
@@ -389,27 +383,10 @@ function api.drop_resident_inventory(self)
 		end
 	end
 	village.residents[resident_id] = nil
-	if not api._save(village) then
-		for key in pairs(village) do village[key] = nil end
-		for key, value in pairs(previous) do village[key] = value end
-		-- Keep the deceased worker out of the in-memory population and retain a
-		-- retryable drop journal. The normal planner will persist and flush it
-		-- once storage recovers.
-		if #items > 0 then
-			village.death_drops = village.death_drops or {}
-			village.death_drops[#village.death_drops+1] = {
-				resident=resident_id,pos=pos,items=api._copy(items),
-			}
-		end
-		local restored = village.residents[resident_id]
-		for _, bed in pairs(village.beds or {}) do
-			if bed.resident == resident_id or restored and restored.bed and bed.pos and
-					bed.pos.x == restored.bed.x and bed.pos.y == restored.bed.y and
-					bed.pos.z == restored.bed.z then
-				bed.resident = nil
-			end
-		end
-		village.residents[resident_id] = nil
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(id, {
+				beds=village.beds, death_drops=village.death_drops or {},
+				residents=village.residents}) then
 		if drop_tool then object:set_wielded_item(ItemStack("")) end
 		if core.log then
 			core.log("warning", "[fm_villagers] event=death_cleanup_deferred village=" ..

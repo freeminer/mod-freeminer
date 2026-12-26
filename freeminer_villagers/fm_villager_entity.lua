@@ -59,8 +59,10 @@ core.register_native_mob("freeminer_villagers:villager", {
 			end
 			self.village_id, self.resident_id = state.village, state.resident
 		end
-		local village = load(self.village_id)
-		local resident = village and village.residents[self.resident_id]
+		local village = {id = self.village_id,
+			residents = core.native_village_store_field(self.village_id, "residents")}
+		local resident = core.native_village_store_resident(self.village_id,
+			self.resident_id)
 		if not resident then return end
 		local key_id = resident_key(self.village_id, self.resident_id)
 		if active_residents[key_id] then
@@ -72,12 +74,17 @@ core.register_native_mob("freeminer_villagers:villager", {
 		local resident_changed = resident.spawned ~= true or resident.spawn_outcome ~= nil
 		-- Successful activation resolves any durable spawn intent. This also
 		-- repairs saves where insertion succeeded but its caller did not return.
-		if resident_changed then
-			resident.spawned = true
-			resident.spawn_outcome = nil
-		end
-		if (name_changed or resident_changed) and not save(village) then
-			core.log("warning", "[freeminer_villagers] could not persist activated resident " .. key_id)
+		local activated = name_changed or resident_changed
+		if activated then
+			local updates = {spawned=true}
+			if name_changed then updates.name = display_name end
+			if not core.native_village_store_set_resident_fields(self.village_id,
+						self.resident_id, updates) then
+				core.log("warning", "[freeminer_villagers] could not persist activated resident " .. key_id)
+			elseif resident_changed then
+				core.native_village_store_clear_resident_fields(self.village_id,
+					self.resident_id, {"spawn_outcome"})
+			end
 		end
 		local worker = {village = self.village_id, resident = self.resident_id,
 			object = self.object}
@@ -158,18 +165,17 @@ function api.resident_spawn_rejected(village_id, resident_id, resident)
 end
 
 function api.retry_rejected_resident(village_id, resident_id, spawn_pos)
-	local village, err = load(village_id)
-	if not village then return nil, err end
-	local resident = village.residents[resident_id]
+	local resident = core.native_village_store_resident(village_id, resident_id)
 	if not resident then return nil, "unknown resident" end
 	if api.get_active_resident(village_id, resident_id) then return nil, "resident already active" end
 	local key_id = resident_key(village_id, resident_id)
 	if not api.resident_spawn_rejected(village_id, resident_id, resident) then
 		return nil, "resident spawn is not confirmed rejected"
 	end
-	resident.spawned = nil
-	resident.spawn_outcome = "rejected"
-	if not save(village) then return nil, "could not persist rejected spawn retry" end
+	if not core.native_village_store_set_resident_fields(village_id,
+			resident_id, {spawned=false, spawn_outcome="rejected"}) then
+		return nil, "could not persist rejected spawn retry"
+	end
 	rejected_resident_spawns[key_id] = nil
 	return api.spawn_resident(village_id, resident_id, spawn_pos)
 end
@@ -177,31 +183,30 @@ end
 -- The caller prepares the bed and spawn site. The durable spawned marker is
 -- written before insertion so a retry cannot casually create a second copy.
 function api.spawn_resident(village_id, resident_id, spawn_pos)
-	local village, err = load(village_id)
-	if not village then return nil, err end
-	local resident = village.residents[resident_id]
+	local resident = core.native_village_store_resident(village_id, resident_id)
 	if not resident then return nil, "unknown resident" end
 	if resident.spawned or api.get_active_resident(village_id, resident_id) then
 		return nil, "resident already spawned"
 	end
 	local pos = position(spawn_pos, true)
 	if not pos then return nil, "invalid spawn position" end
-	resident.spawned = true
-	resident.spawn_outcome = nil
-	if not save(village) then
-		resident.spawned = nil
+	if not core.native_village_store_set_resident_fields(village_id,
+			resident_id, {spawned=true}) then
 		return nil, "could not save resident spawn intent"
 	end
+	core.native_village_store_clear_resident_fields(village_id, resident_id,
+		{"spawn_outcome"})
 	local ok, object, spawn_failure = pcall(core.add_native_mob, pos, "freeminer_villagers:villager",
 		{village_id = village_id, resident_id = resident_id})
 	if not ok then
 		return nil, "spawn outcome uncertain: " .. tostring(object)
 	end
 	if not object then
-		resident.spawned = nil
-		resident.spawn_outcome = "rejected"
 		rejected_resident_spawns[resident_key(village_id, resident_id)] = true
-		if not save(village) then return nil, "spawn rejected; retry outcome could not be persisted" end
+		if not core.native_village_store_set_resident_fields(village_id,
+				resident_id, {spawned=false, spawn_outcome="rejected"}) then
+			return nil, "spawn rejected; retry outcome could not be persisted"
+		end
 		return nil, "spawn rejected: " .. tostring(spawn_failure or "unknown reason")
 	end
 	return object

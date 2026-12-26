@@ -9,6 +9,21 @@ return function(api, helpers)
 	local ensure_dynamic_template = helpers.ensure_dynamic_template
 	local segment_cells_intact = helpers.segment_cells_intact
 	local split_reusable_segments = helpers.split_reusable_segments
+	local function village_view(id, fields)
+		if type(core) == "table" and
+				type(core.native_village_store_fields) == "function" then
+			local view = core.native_village_store_fields(id, fields)
+			if view then return view end
+		end
+		return api._load(id)
+	end
+	local function save_loops(village)
+		if type(core.native_village_store_set_village_fields) ~= "function" then
+			return false
+		end
+		return core.native_village_store_set_village_fields(village.id,
+			{perimeter_loops=village.perimeter_loops})
+	end
 
 	local function find_loop_project(village, loop_id, segment_index)
 		for id, project in pairs(village.projects or {}) do
@@ -141,7 +156,9 @@ return function(api, helpers)
 		end
 		ids = indexed
 		village.perimeter_gate_loop_ids = ids
-		if not api._save(village) then
+		if type(core.native_village_store_set_village_fields) ~= "function" or
+				not core.native_village_store_set_village_fields(village.id,
+					{perimeter_gate_loop_ids=ids}) then
 			village.perimeter_gate_loop_ids = nil
 			return nil, "could not save gate-loop index"
 		end
@@ -154,7 +171,10 @@ return function(api, helpers)
 	end
 
 	function api.reconcile_perimeter_loops(village_id)
-		local village = api._load(village_id)
+		local village = village_view(village_id, {
+			"boundary", "id", "jobs", "meeting", "perimeter_loops", "projects",
+			"resource_areas", "sector_approach_bounds", "sectors", "setup_actor",
+			"stockpile"})
 		if not village then return false end
 		for loop_id, loop in pairs(village.perimeter_loops or {}) do
 			if type(loop) == "table" and not loop.complete then
@@ -164,7 +184,7 @@ return function(api, helpers)
 				if loop.next_segment > #loop.segments then
 					loop.complete = true
 					loop.child_project = nil
-					if not api._save(village) then return false, "could not save completed perimeter" end
+					if not save_loops(village) then return false, "could not save completed perimeter" end
 					return true
 				end
 				local child_id, child = loop.child_project and
@@ -176,13 +196,13 @@ return function(api, helpers)
 				if child and child.complete then
 					loop.next_segment = loop.next_segment + 1
 					loop.child_project = nil
-					if not api._save(village) then return false, "could not save perimeter progress" end
+					if not save_loops(village) then return false, "could not save perimeter progress" end
 					return api.reconcile_perimeter_loops(village_id)
 				end
 				if child then
 					if loop.child_project ~= child_id then
 						loop.child_project = child_id
-						if not api._save(village) then return false, "could not save perimeter segment link" end
+						if not save_loops(village) then return false, "could not save perimeter segment link" end
 					end
 					return true, child_id
 				end
@@ -194,7 +214,7 @@ return function(api, helpers)
 					end
 					if segment_cells_intact(village, area, loop.actor, segment) then
 						loop.next_segment = loop.next_segment + 1
-						if not api._save(village) then
+						if not save_loops(village) then
 							return false, "could not save reused perimeter progress"
 						end
 						return api.reconcile_perimeter_loops(village_id)
@@ -207,7 +227,7 @@ return function(api, helpers)
 					for index = #replacement, 1, -1 do
 						table.insert(loop.segments, loop.next_segment, replacement[index])
 					end
-					if not valid_saved_loop(loop) or not api._save(village) then
+					if not valid_saved_loop(loop) or not save_loops(village) then
 						loop.segments = previous_segments
 						return false, "could not save perimeter repair state"
 					end
@@ -227,14 +247,15 @@ return function(api, helpers)
 						project.perimeter_loop_id = tostring(loop_id)
 						project.perimeter_segment = loop.next_segment
 					end, "perimeter", segment.template_definition)
-				local updated = api._load(village_id)
+				local updated = village_view(village_id,
+					{"id", "perimeter_loops", "projects"})
 				local updated_loop = updated and updated.perimeter_loops and
 					updated.perimeter_loops[loop_id]
 				if updated and updated_loop then
 					project_id = find_loop_project(updated, tostring(loop_id), loop.next_segment)
 					if project_id and updated_loop.child_project ~= project_id then
 						updated_loop.child_project = project_id
-						if not api._save(updated) then
+						if not save_loops(updated) then
 							return false, "could not save perimeter segment link"
 						end
 					end
@@ -331,7 +352,7 @@ return function(api, helpers)
 			if not open_def or open_def._gate ~= node.name then return end
 			loop.auto_gate = {pos=gate, closed_name=node.name,
 				open_name=node_def._gate, param2=node.param2 or 0}
-			if not api._save(village) then
+			if not save_loops(village) then
 				loop.auto_gate = nil
 				return
 			end
@@ -346,14 +367,14 @@ return function(api, helpers)
 				not inside(marker.pos, area) or marker.closed_name ~= node_def._gate or
 				marker.open_name ~= node.name then
 			loop.auto_gate = nil
-			api._save(village)
+			save_loops(village)
 			return
 		end
 		if core.is_protected(gate, area.actor) or core.is_protected(gate, "") then return end
 		if crossing or not gate_clear_for_close(gate) then return end
 		core.swap_node(gate, {name=marker.closed_name, param2=marker.param2 or 0})
 		loop.auto_gate = nil
-		if not api._save(village) then
+		if not save_loops(village) then
 			loop.auto_gate = marker
 			return
 		end
@@ -372,7 +393,10 @@ return function(api, helpers)
 			end
 		end
 		for village_id, workers in pairs(workers_by_village) do
-			local village = api._load(village_id)
+			local village = village_view(village_id, {
+				"boundary", "id", "meeting", "perimeter_gate_loop_ids",
+				"perimeter_loops", "projects", "resource_areas",
+				"sector_approach_bounds", "sectors", "setup_actor", "stockpile"})
 			if village then
 				local gate_loop_ids, reason = ensure_gate_loop_index(village)
 				if not gate_loop_ids and not gate_index_warnings[village_id] then

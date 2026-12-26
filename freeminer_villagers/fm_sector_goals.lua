@@ -3,6 +3,14 @@
 local api = freeminer_villagers
 assert(api._sector_goal_data, "sector goal data must load first")
 local data = api._sector_goal_data
+local function village_view(id, fields)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, fields)
+		if view then return view end
+	end
+	return api._load(id)
+end
 
 local function observation(sector)
 	return {kind="sector_observe",target=api._copy(sector.anchor),priority=75}
@@ -43,7 +51,8 @@ local function reconcile(village,goal)
 end
 
 function api.plan_goal_house(village_id,sector_id,slot,origin,template,grade_retry)
-	local village = api._load(village_id)
+	local village = village_view(village_id,
+		{"goal_house_target", "id", "meeting", "resource_areas", "sectors"})
 	origin = api._position(origin)
 	local sector = village and village.sectors and village.sectors[sector_id]
 	local plots = data.plots(village,sector_id)
@@ -57,10 +66,11 @@ function api.plan_goal_house(village_id,sector_id,slot,origin,template,grade_ret
 	if current then
 		return api.plan_plot(village_id,current.template or template)
 	end
-	village.goal_house_target = {sector_id=sector_id,slot=slot,
+	local target = {sector_id=sector_id,slot=slot,
 		origin=api._copy(origin),template=template,sector_grade_retry=grade_retry == true or nil}
-	if not api._save(village) then
-		village.goal_house_target = nil
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(village_id,
+				{goal_house_target=target}) then
 		return nil,"could not save sector house target"
 	end
 	return api.plan_plot(village_id,template)
@@ -118,7 +128,10 @@ local function recruit_one(village)
 end
 
 local function admit(village_id,key)
-	local village = api._load(village_id)
+	local village = village_view(village_id, {
+		"alarm", "beds", "building_wood", "goal_house_target", "goals", "id",
+		"meeting", "pending_house_plot", "population_cap", "projects",
+		"residents", "resource_areas", "sectors", "setup_actor"})
 	local goal = village and village.goals and village.goals[key]
 	local desired = goal and goal.desired
 	local sector = desired and village.sectors and village.sectors[desired.sector]

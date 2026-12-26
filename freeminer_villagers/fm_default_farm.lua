@@ -1,5 +1,13 @@
 -- Bounded field surveys, seed pickup, and shortage-driven Farming crops.
 local api = freeminer_villagers
+local function village_view(id, fields)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, fields)
+		if view then return view end
+	end
+	return api._load(id)
+end
 local function is_farming_hoe(value)
 	return api.is_farming_hoe and api.is_farming_hoe(value) == true
 end
@@ -50,7 +58,8 @@ end
 
 function api.queue_registered_crop_plant(village_id, area_id, soil, standing,
 		seed_name, resident_id, planned)
-	local village = api._load(village_id)
+	local village = village_view(village_id,
+		{"jobs", "residents", "resource_areas"})
 	local crop = crop_from_seed(seed_name)
 	local area = village and api.area_for(village, area_id)
 	if not village or not crop or not area or area.kind ~= "field" or
@@ -123,20 +132,22 @@ api.register_job_handler("plant_crop", function(job, object, village_id,
 	if not api.has_job_lease(village_id, resident_id, lease.job_id, lease.token) then
 		return "retry"
 	end
-	local village = api._load(village_id)
-	local resident = village and village.residents[resident_id]
+	local resource_areas = core.native_village_store_field(
+		village_id, "resource_areas") or {}
+	local resident = core.native_village_store_resident(village_id, resident_id)
 	local crop = crop_from_seed(job.seed_name)
-	local area = village and api.area_for(village, job.area_id)
+	local area = api.area_for({resource_areas = resource_areas}, job.area_id)
 	if not resident or resident.transfer or not crop or not area or
 			area.kind ~= "field" or area.actor ~= job.actor or
-			not api.in_approved_area(village, job.work_pos, job.area_id) then
+			not api.in_approved_area({resource_areas = resource_areas},
+				job.work_pos, job.area_id) then
 		return "retry"
 	end
-	local current
-	for _, entry in ipairs(village.jobs) do
-		if entry.id == lease.job_id and entry.kind == "plant_crop" then current = entry; break end
-	end
-	if not current or current.seed_name ~= job.seed_name or
+	local current = core.native_village_store_job_fields(village_id, lease.job_id,
+		{"kind", "seed_name", "crop_node", "expected", "plant_phase",
+			"seed_before"})
+	if not current or current.kind ~= "plant_crop" or
+			current.seed_name ~= job.seed_name or
 			current.crop_node ~= crop.node or type(current.expected) ~= "table" then
 		return "retry"
 	end
@@ -156,7 +167,10 @@ api.register_job_handler("plant_crop", function(job, object, village_id,
 	local function commit_plant()
 		resident.carried = ""
 		current.plant_phase = "committed"
-		return api._save(village)
+		return core.native_village_store_set_resident_fields(village_id,
+				resident_id, {carried=""}) and
+			core.native_village_store_set_job_fields(village_id, lease.job_id,
+				{plant_phase="committed"})
 	end
 	if current.plant_phase == "committed" then
 		return crop_stage_matches(crop, crop_node) and resident.carried == "" and
@@ -176,7 +190,8 @@ api.register_job_handler("plant_crop", function(job, object, village_id,
 		if not site then return "retry" end
 		current.plant_phase = "prepared"
 		current.seed_before = carried:to_string()
-		if not api._save(village) then
+		if not core.native_village_store_set_job_fields(village_id, lease.job_id, {
+					plant_phase="prepared", seed_before=current.seed_before}) then
 			current.plant_phase, current.seed_before = nil, nil
 			return "retry"
 		end
@@ -199,19 +214,13 @@ api.register_job_handler("plant_crop", function(job, object, village_id,
 	end
 	-- Farming callbacks may invoke other mods. Reload and verify the saved
 	-- intent and lease before committing the resident's independently saved carry.
-	village = api._load(village_id)
-	if not village or not api.has_job_lease(village_id, resident_id,
+	if not api.has_job_lease(village_id, resident_id,
 			lease.job_id, lease.token) then
 		return "retry"
 	end
-	resident = village.residents[resident_id]
-	current = nil
-	for _, entry in ipairs(village.jobs) do
-		if entry.id == lease.job_id and entry.kind == "plant_crop" then
-			current = entry
-			break
-		end
-	end
+	resident = core.native_village_store_resident(village_id, resident_id)
+	current = core.native_village_store_job_fields(village_id, lease.job_id,
+		{"kind", "plant_phase", "seed_before"})
 	placed = core.get_node_or_nil(crop_pos)
 	if not resident or resident.transfer or not current or
 			current.plant_phase ~= "prepared" or
@@ -223,21 +232,23 @@ api.register_job_handler("plant_crop", function(job, object, village_id,
 end)
 
 function api.reconcile_registered_crop_plant(village_id, job_id, actor, action)
-	local village, err = api._load(village_id)
-	if not village then return false, err end
 	if type(job_id) ~= "number" or job_id % 1 ~= 0 then
 		return false, "invalid plant job"
 	end
-	local index = core.native_mob_job_index(village.jobs, job_id)
-	local job = index and village.jobs[index]
+	local job = core.native_village_store_job_fields(village_id, job_id, {
+		"kind", "actor", "resident", "area_id", "seed_name", "work_pos",
+		"target", "expected", "plant_phase", "seed_before"})
 	if not job or job.kind ~= "plant_crop" or job.actor ~= actor then
 		return false, "plant job unavailable"
 	end
 	local active_job = job.resident and api.get_resident_job(village_id, job.resident)
 	if active_job and active_job.id == job_id then return false, "plant job is leased" end
 	local crop = crop_from_seed(job.seed_name)
-	local resident = job.resident and village.residents[job.resident]
-	local area = api.area_for(village, job.area_id)
+	local resident = job.resident and
+		core.native_village_store_resident(village_id, job.resident)
+	local resource_areas = core.native_village_store_field(
+		village_id, "resource_areas") or {}
+	local area = api.area_for({resource_areas = resource_areas}, job.area_id)
 	local soil = job.work_pos and core.get_node_or_nil(job.work_pos)
 	local crop_pos = job.work_pos and
 		{x=job.work_pos.x,y=job.work_pos.y+1,z=job.work_pos.z}
@@ -246,7 +257,8 @@ function api.reconcile_registered_crop_plant(village_id, job_id, actor, action)
 	if not crop or not resident or resident.transfer or not node or not area or
 			type(job.expected) ~= "table" or type(job.work_pos) ~= "table" or
 			area.kind ~= "field" or area.actor ~= job.actor or
-			not api.in_approved_area(village, job.work_pos, job.area_id) or
+			not api.in_approved_area({resource_areas = resource_areas},
+				job.work_pos, job.area_id) or
 			not soil or soil.name ~= job.expected.name or
 			(soil.param2 or 0) ~= (job.expected.param2 or 0) or
 			core.is_protected(job.work_pos, actor) or core.is_protected(crop_pos, actor) or
@@ -260,50 +272,48 @@ function api.reconcile_registered_crop_plant(village_id, job_id, actor, action)
 		if job.plant_phase ~= "prepared" or resident.carried ~= job.seed_before or not site then
 			return false, site_error or "prepared planting cannot be retried"
 		end
-		job.plant_phase, job.seed_before = nil, nil
 	elseif action == "accept" then
 		if job.plant_phase ~= "prepared" or resident.carried ~= job.seed_before or
 				not crop_stage_matches(crop, node) then
 			return false, "prepared crop or carried seed does not match"
 		end
-		resident.carried = ""
-		job.plant_phase = "committed"
 	elseif action == "ack" then
 		if job.plant_phase ~= "committed" or resident.carried ~= "" or
 				not crop_stage_matches(crop, node) then
 			return false, "committed crop is not verified"
 		end
-		table.remove(village.jobs, index)
 	else
 		return false, "invalid recovery action"
 	end
-	if not api._save(village) then return false, "village storage unavailable" end
+	local ok, stored, err = pcall(
+		core.native_village_store_reconcile_crop_plant,
+		village_id, job_id, action)
+	if not ok or not stored then
+		return false, err or "village storage unavailable"
+	end
 	return true
 end
 
 local function queue_crop_seed_pickup(village_id, resident_id, actor, seed_name)
-	local village = api._load(village_id)
-	if not village or #village.jobs >= 512 or village.next_job > 2147483647 then return nil end
-	local resident = village.residents[resident_id]
-	if not resident then return nil end
-	local standing
-	if api.find_standing then
-		standing = api.find_standing(village.stockpile, actor)
-	else
-		standing = api._copy(village.stockpile)
+	local resident = core.native_village_store_resident(village_id, resident_id)
+	local job_count = core.native_village_store_job_count(village_id)
+	local stockpile = core.native_village_store_field(village_id, "stockpile")
+	if not resident or not job_count or job_count >= 512 or not stockpile then
+		return nil
 	end
+	local standing = api.find_standing and api.find_standing(stockpile, actor) or
+		api._copy(stockpile)
 	if not standing then return nil end
 	local job = {kind="fetch_crop_seed", target=api._copy(standing),
 		stock_target=api._copy(standing),
 		priority=72, role=resident.role, resident=resident_id, actor=actor,
 		seed_name=seed_name, reach=1.9, planned=true}
-	local id = api.append_job_saved(village, job)
-	if not id then return nil end
-	return id
+	return core.native_village_store_append_job(village_id, job)
 end
 
 function api.plan_registered_crop_plant(village_id)
-	local village = api._load(village_id)
+	local village = village_view(village_id,
+		{"jobs", "residents", "resource_areas", "setup_actor"})
 	local farming_mod = rawget(_G, "farming")
 	if not village or not (farming_mod and farming_mod.registered_plants) then return end
 	local planting_count = 0
@@ -538,12 +548,11 @@ end
 
 function api.refresh_wheat_standing(travel, object)
 	if not travel or travel.job.kind ~= "plant_wheat" then return false end
-	local village=api._load(travel.village)
-	local job
-	for _,candidate in ipairs(village and village.jobs or {}) do
-		if candidate.id==travel.job.id and candidate.kind=="plant_wheat" then job=candidate; break end
-	end
-	if not job or job.plant_phase or job.returning_seed or not job.work_pos or
+	local job = core.native_village_store_job_fields(travel.village,
+		travel.job.id, {"kind", "plant_phase", "returning_seed", "work_pos",
+			"resident", "target", "area_id"})
+	if not job or job.kind ~= "plant_wheat" or job.plant_phase or
+			job.returning_seed or not job.work_pos or
 			(job.resident and job.resident~=travel.resident) or
 			not api.has_job_lease(travel.village,travel.resident,job.id,travel.token) then return false end
 	local origin=object:get_pos()
@@ -559,10 +568,17 @@ function api.refresh_wheat_standing(travel, object)
 	end
 	local target=api.find_reachable_candidate(origin,candidates,1,1)
 	if not target then return false end
-	job.target=api._copy(target)
-	if not api._save(village) then job.target=old; return false end
+	if not core.native_village_store_set_job_fields(travel.village,
+			job.id, {target=api._copy(target)}) then return false end
 	if api.retarget_work(object,target,travel.village,travel.resident) then return true end
-	job.target=old; api._save(village); return false
+	if old then
+		core.native_village_store_set_job_fields(travel.village,
+			job.id, {target=old})
+	else
+		core.native_village_store_clear_job_fields(travel.village,
+			job.id, {"target"})
+	end
+	return false
 end
 
 function api.plan_default_wheat(village_id)

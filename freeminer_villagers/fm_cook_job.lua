@@ -20,8 +20,10 @@ end
 
 function api.refresh_cook_standing(travel, object)
 	if not travel or travel.job.kind ~= "cook" then return false end
-	local village = api._load(travel.village)
-	local job = village and cooking_job(village, travel.job.id)
+	local job = core.native_village_store_job_fields(travel.village, travel.job.id,
+		{"kind", "pending", "work_pos", "resident", "phase", "target",
+			"stock_target", "actor"})
+	local stockpile = core.native_village_store_field(travel.village, "stockpile")
 	if not job or job.pending or not job.work_pos or job.resident ~= travel.resident or
 			not api.has_job_lease(travel.village, travel.resident, job.id, travel.token) then return false end
 	local site, origin = api.get_default_furnace(travel.village), object:get_pos()
@@ -29,7 +31,7 @@ function api.refresh_cook_standing(travel, object)
 	local stock_phase = job.phase == "fuel_pickup" or job.phase == "to_stock"
 	if not stock_phase and job.phase ~= "to_input" and job.phase ~= "to_fuel" and
 			job.phase ~= "cooking" then return false end
-	local work = stock_phase and village.stockpile or site.pos
+	local work = stock_phase and stockpile or site.pos
 	if not work then return false end
 	local old, old_stock = job.target, job.stock_target
 	local target = api.find_reachable_standing(origin, work, job.actor, nil, nil, function(p)
@@ -37,12 +39,14 @@ function api.refresh_cook_standing(travel, object)
 				api.line_to_node_clear(p, work)
 	end, 1, 1)
 	if not target then return false end
-	job.target = copy(target)
-	if stock_phase then job.stock_target = copy(target) end
-	if not api._save(village) then job.target, job.stock_target = old, old_stock; return false end
+	local updates = {target=copy(target)}
+	if stock_phase then updates.stock_target = copy(target) end
+	if not core.native_village_store_set_job_fields(travel.village, job.id,
+				updates) then return false end
 	if api.retarget_work(object, target, travel.village, travel.resident) then return true end
-	job.target, job.stock_target = old, old_stock
-	api._save(village)
+	local restore = {target=old}
+	if stock_phase then restore.stock_target = old_stock end
+	core.native_village_store_set_job_fields(travel.village, job.id, restore)
 	return false
 end
 
@@ -79,7 +83,13 @@ end
 local function move_job(village, job, object, phase, target)
 	if phase=="to_stock" and job.stock_target then target=job.stock_target end
 	job.phase, job.pending, job.target = phase, nil, copy(target)
-	api._save(village)
+	core.native_village_store_set_job_fields(village.id, job.id, {
+		phase=phase, pending=false, target=copy(target),
+		return_fuel=job.return_fuel or false,
+		return_fuel_state=job.return_fuel_state or false,
+		input_item=job.input_item or false,
+		fuel_item=job.fuel_item or false,
+		fuel_name=job.fuel_name or false})
 	return api.retarget_work(object, target, village.id, job.resident)
 end
 
@@ -96,7 +106,8 @@ local function recover(village, job, resident, inventory)
 	if pending.list and state_matches(inventory, pending.expected) and
 			carried == pending.carry_before then
 		job.pending = nil
-		api._save(village)
+		core.native_village_store_set_job_fields(village.id, job.id,
+			{pending=false})
 		return "aborted"
 	end
 	local after = copy(pending.expected or {})
@@ -105,7 +116,10 @@ local function recover(village, job, resident, inventory)
 	if state_matches(inventory, after) and carried == pending.carry_before then
 		resident.carried = pending.carry_after
 		job.pending = nil
-		api._save(village)
+		core.native_village_store_set_resident_fields(village.id,
+			job.resident or "", {carried=pending.carry_after})
+		core.native_village_store_set_job_fields(village.id, job.id,
+			{pending=false})
 		return "committed"
 	end
 	return "conflict"
@@ -114,7 +128,8 @@ end
 local function prepared_load(village, job, resident, inventory, list)
 	local carried = resident.carried or ""
 	job.pending = new_pending(inventory, list, "", carried, carried, "")
-	if not api._save(village) then
+	if not core.native_village_store_set_job_fields(village.id, job.id,
+				{pending=job.pending}) then
 		job.pending = nil
 		return false
 	end
@@ -137,25 +152,31 @@ function api.queue_default_cooking_recipe(village_id, input_name, output_name)
 	local plan, reason = api.find_default_cooking_inputs(village_id, input_name, output_name)
 	if not plan then return nil, reason end
 	if ItemStack(plan.output):get_count() ~= 1 then return nil, "unsupported cooking quantity" end
-	local village = api._load(village_id)
-	for _, job in ipairs(village.jobs) do
+	local stockpile=core.native_village_store_field(village_id,"stockpile")
+	local jobs=core.native_village_store_jobs(village_id,
+		{"kind", "phase", "pending", "return_fuel", "id"})
+	for _, job in ipairs(jobs or {}) do
 		if job.kind == "return_fuel" or job.kind == "cook" and
 				(not job.phase or job.phase ~= "to_stock" or job.pending or job.return_fuel) then
 			return nil, "cooking already queued"
 		end
 	end
-	local stock_target=api.find_standing(village.stockpile,plan.site.actor)
+	local stock_target=api.find_standing(stockpile,plan.site.actor)
 	if not stock_target then return nil,"stockpile inaccessible" end
-	local id, save_error = api.append_job_saved(village, {kind="cook", target=copy(stock_target),stock_target=copy(stock_target),
+	return core.native_village_store_append_job(village_id,
+		{kind="cook", target=copy(stock_target),stock_target=copy(stock_target),
 		work_pos=copy(plan.site.pos), actor=plan.site.actor, role="farmer", priority=85, reach=1,
 		output=plan.output, cook_time=plan.cook_time, input=plan.input_name})
-	if not id then return nil, save_error end
-	return id
 end
 
 function api.queue_default_cooking(village_id)
 	return api.queue_default_cooking_recipe(village_id, "farming:flour", "farming:bread")
 end
+
+local cook_fields = {"actor", "cook_time", "delivery_complete", "delivery_job_id",
+	"fuel_item", "fuel_name", "input", "input_item", "output", "pending", "phase",
+	"resident", "return_fuel", "return_fuel_state", "stock_target", "target",
+	"work_pos"}
 
 local function pick_stock_item(village, job, resident_id, lease, name, field)
 	local reservations = api.get_stockpile_reservation(village.id, resident_id, lease.job_id,
@@ -171,11 +192,12 @@ local function pick_stock_item(village, job, resident_id, lease, name, field)
 		if entry.name == name and entry.count == 1 then
 			stack:set_count(1)
 			job[field] = stack:to_string()
-			api._save(village)
+			if not core.native_village_store_set_job_fields(village.id, job.id,
+						{[field]=job[field]}) then return "retry" end
 			if not api.pickup_reserved_slot(village.id, resident_id, lease.job_id, lease.token,
 					job.actor, index) then return "retry" end
-			village = api._load(village.id)
-			job = cooking_job(village, lease.job_id)
+			job = core.native_village_store_job_fields(village.id, lease.job_id,
+				cook_fields)
 			if not job or job[field] ~= stack:to_string() then return "retry" end
 			api.release_stockpile(village.id, resident_id, lease.job_id, lease.token)
 			return "picked", village, job
@@ -209,15 +231,16 @@ local function validates_recipe(job, input)
 end
 
 api.register_job_handler("cook", function(snapshot, object, village_id, resident_id, lease)
-	local village = api._load(village_id)
-	local job = village and cooking_job(village, lease.job_id)
-	local resident = job and village.residents[resident_id]
+	local village = {id = village_id,
+		stockpile = core.native_village_store_field(village_id, "stockpile")}
+	local job = core.native_village_store_job_fields(village_id, lease.job_id,
+		cook_fields)
+	local resident = core.native_village_store_resident(village_id, resident_id)
 	if not job or not resident or (job.resident and job.resident ~= resident_id) or
 			not api.has_job_lease(village_id, resident_id, lease.job_id, lease.token) then return "retry" end
 	api.resolve_transfer(village_id, resident_id, job.actor)
-	village = api._load(village_id)
-	job = village and cooking_job(village, lease.job_id)
-	resident = job and village.residents[resident_id]
+	job = core.native_village_store_job_fields(village_id, lease.job_id, cook_fields)
+	resident = core.native_village_store_resident(village_id, resident_id)
 	if not job or not resident then return "retry" end
 	if resident.transfer then return "wait" end
 
@@ -269,7 +292,11 @@ api.register_job_handler("cook", function(snapshot, object, village_id, resident
 	end
 
 	if not job.phase then
-		if not job.resident then job.resident = resident_id; api._save(village) end
+		if not job.resident then
+			job.resident = resident_id
+			core.native_village_store_set_job_fields(village_id, job.id,
+				{resident=resident_id})
+		end
 		if job.input_item and (resident.carried or "") == job.input_item then
 			move_job(village, job, object, "to_input", site.standing)
 			return "wait"
@@ -300,7 +327,10 @@ api.register_job_handler("cook", function(snapshot, object, village_id, resident
 				local old_phase, old_item, old_target = job.phase, job.input_item, job.target
 				job.phase, job.input_item = nil, nil
 				job.target = copy(job.stock_target or village.stockpile)
-				if api._save(village) then return "retry" end
+				if core.native_village_store_set_job_fields(village.id, job.id, {
+							phase=false, input_item=false, target=job.target}) then
+					return "retry"
+				end
 				job.phase, job.input_item, job.target = old_phase, old_item, old_target
 			end
 			return "wait"
@@ -313,6 +343,8 @@ api.register_job_handler("cook", function(snapshot, object, village_id, resident
 		if not prepared_load(village, job, resident, inventory, "src") then return "wait" end
 		if inventory:get_stack("src", 1):to_string() ~= "" then return "wait" end
 		if not finish_load(village, job, resident, inventory, "src") then return "wait" end
+		core.native_village_store_set_resident_fields(village_id,
+			resident_id, {carried=""})
 		move_job(village, job, object, "fuel_pickup", job.stock_target or village.stockpile)
 		return "wait"
 	end
@@ -350,7 +382,11 @@ api.register_job_handler("cook", function(snapshot, object, village_id, resident
 					job.fuel_item, job.fuel_name, job.target
 				job.phase, job.fuel_item, job.fuel_name = "fuel_pickup", nil, nil
 				job.target = copy(job.stock_target or village.stockpile)
-				if api._save(village) then return "retry" end
+				if core.native_village_store_set_job_fields(village.id, job.id, {
+							phase="fuel_pickup", fuel_item=false, fuel_name=false,
+							target=job.target}) then
+					return "retry"
+				end
 				job.phase, job.fuel_item, job.fuel_name, job.target = old_phase,
 					old_fuel, old_name, old_target
 			end
@@ -367,6 +403,8 @@ api.register_job_handler("cook", function(snapshot, object, village_id, resident
 		if inventory:get_stack("src", 1):to_string() ~= (job.input_item or "") or
 				inventory:get_stack("fuel", 1):to_string() ~= "" then return "wait" end
 		if not finish_load(village, job, resident, inventory, "fuel") then return "wait" end
+		core.native_village_store_set_resident_fields(village_id,
+			resident_id, {carried=""})
 		core.get_node_timer(site.pos):start(1)
 		move_job(village, job, object, "cooking", site.standing)
 		return "wait"
@@ -378,7 +416,8 @@ api.register_job_handler("cook", function(snapshot, object, village_id, resident
 				(remaining_fuel ~= "" and remaining_fuel ~= job.fuel_item) or
 				not single_output(inventory, job.output) then return "wait" end
 		job.pending = new_pending(inventory, "dst", job.output, "", "", job.output)
-		if not api._save(village) then
+		if not core.native_village_store_set_job_fields(village_id, job.id,
+					{pending=job.pending}) then
 			job.pending = nil
 			return "wait"
 		end
@@ -388,11 +427,17 @@ api.register_job_handler("cook", function(snapshot, object, village_id, resident
 		job.return_fuel=remaining_fuel~="" and remaining_fuel or nil
 		job.return_fuel_state=copy(job.pending.expected)
 		job.return_fuel_state.dst[1]=""
-		if not api._save(village) then return "wait" end
+		if not core.native_village_store_set_job_fields(village_id, job.id,
+					{pending=job.pending, return_fuel=job.return_fuel or false,
+						return_fuel_state=job.return_fuel_state}) then
+			return "wait"
+		end
 		if not state_matches(inventory, job.pending.expected) then return "wait" end
 		inventory:set_stack("dst", 1, ItemStack(""))
 		if inventory:get_stack("dst", 1):to_string() ~= "" then return "wait" end
 		resident.carried = job.output
+		core.native_village_store_set_resident_fields(village_id,
+			resident_id, {carried=job.output})
 		move_job(village, job, object, "to_stock", village.stockpile)
 		return "wait"
 	end
@@ -427,28 +472,28 @@ function api._on_village_job_completed(village, job, resident_id)
 	return id ~= nil
 end
 
-local function fuel_return_job(village,id)
-	for _,job in ipairs(village.jobs) do if job.id==id and job.kind=="return_fuel" then return job end end
-end
+local return_fuel_fields = {"actor", "expected", "item", "pending", "phase",
+	"resident", "work_pos"}
 
 api.register_job_handler("return_fuel",function(snapshot,object,village_id,resident_id,lease)
-	local village=api._load(village_id)
-	local job=village and fuel_return_job(village,lease.job_id)
-	local resident=job and village.residents[resident_id]
+	local village={id=village_id,
+		stockpile=core.native_village_store_field(village_id,"stockpile")}
+	local job=core.native_village_store_job_fields(village_id,lease.job_id,
+		return_fuel_fields)
+	local resident=core.native_village_store_resident(village_id,resident_id)
 	if not job or not resident or job.resident~=resident_id or
 			not api.has_job_lease(village_id,resident_id,lease.job_id,lease.token) then return "retry" end
 	api.resolve_transfer(village_id,resident_id,job.actor)
-	village=api._load(village_id)
-	job=village and fuel_return_job(village,lease.job_id)
-	resident=job and village.residents[resident_id]
+	job=core.native_village_store_job_fields(village_id,lease.job_id,
+		return_fuel_fields)
+	resident=core.native_village_store_resident(village_id,resident_id)
 	if not job or not resident then return "retry" end
 	if resident.transfer then return "wait" end
 	if job.phase=="to_stock" then
 		if (resident.carried or "")~=job.item then return "retry" end
 		if api.queue_delivery(village_id,resident_id,job.actor) then return "done" end
-		for _,queued in ipairs(village.jobs) do
-			if queued.kind=="deliver" and queued.resident==resident_id then return "done" end
-		end
+		if core.native_village_store_has_job_field(village_id, "deliver",
+				"resident", resident_id) then return "done" end
 		return "retry"
 	end
 	local site=api.get_default_furnace(village_id)
@@ -464,7 +509,8 @@ api.register_job_handler("return_fuel",function(snapshot,object,village_id,resid
 	if (resident.carried or "")~="" or not state_matches(inventory,job.expected) or
 			inventory:get_stack("fuel",1):to_string()~=job.item then return "wait" end
 	job.pending=new_pending(inventory,"fuel",job.item,"","",job.item)
-	if not api._save(village) then
+	if not core.native_village_store_set_job_fields(village_id, job.id,
+				{pending=job.pending}) then
 		job.pending=nil
 		return "wait"
 	end
@@ -474,6 +520,8 @@ api.register_job_handler("return_fuel",function(snapshot,object,village_id,resid
 	inventory:set_stack("fuel",1,ItemStack(""))
 	if inventory:get_stack("fuel",1):to_string()~="" then return "wait" end
 	resident.carried=job.item
+	core.native_village_store_set_resident_fields(village_id,
+		resident_id, {carried=job.item})
 	move_job(village,job,object,"to_stock",village.stockpile)
 	return "wait"
 end)

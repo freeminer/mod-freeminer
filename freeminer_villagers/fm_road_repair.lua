@@ -1,5 +1,13 @@
 -- Repairs only road cells whose expected surface was explicitly recorded.
 local api = freeminer_villagers
+local function village_view(id, fields)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, fields)
+		if view then return view end
+	end
+	return api._load(id)
+end
 local MAX_SURFACES = 256
 local cursors = {}
 local template_sequence = 0
@@ -105,7 +113,8 @@ function api._validate_road_repair_areas(village, areas)
 end
 
 function api.set_road_surface(village_id, area_id, pos, actor, remove)
-	local village, err = api._load(village_id)
+	local village = village_view(village_id, {
+		"projects", "resource_areas", "road_repair_projects", "road_surfaces"})
 	if not village then return false, err end
 	if type(area_id) ~= "string" or type(actor) ~= "string" or
 			not api._position(pos) or (remove ~= nil and type(remove) ~= "boolean") then
@@ -139,7 +148,7 @@ function api.set_road_surface(village_id, area_id, pos, actor, remove)
 			return true
 		end
 		if repair_index then repair_index[surface_key] = nil end
-		if not api._save(village) then
+		if type(core.native_village_store_set_village_fields) ~= "function" or not core.native_village_store_set_village_fields(village_id, {road_surfaces=surfaces, road_repair_projects=repair_index or {}}) then
 			if found then table.insert(surfaces, found, removed) end
 			if repair_index then repair_index[surface_key] = previous_project end
 			return false, "village storage unavailable"
@@ -163,7 +172,7 @@ function api.set_road_surface(village_id, area_id, pos, actor, remove)
 		surfaces[found] = record
 		village.road_surfaces = surfaces
 		if repair_index then repair_index[surface_key] = nil end
-		if not api._save(village) then
+		if type(core.native_village_store_set_village_fields) ~= "function" or not core.native_village_store_set_village_fields(village_id, {road_surfaces=surfaces, road_repair_projects=repair_index or {}}) then
 			surfaces[found] = previous_surface
 			if repair_index then repair_index[surface_key] = previous_project end
 			return false, "village storage unavailable"
@@ -177,7 +186,7 @@ function api.set_road_surface(village_id, area_id, pos, actor, remove)
 	end
 	village.road_surfaces = surfaces
 	if repair_index then repair_index[surface_key] = nil end
-	if not api._save(village) then
+	if type(core.native_village_store_set_village_fields) ~= "function" or not core.native_village_store_set_village_fields(village_id, {road_surfaces=surfaces, road_repair_projects=repair_index or {}}) then
 		if found then
 			surfaces[found] = nil
 		else
@@ -290,8 +299,8 @@ local function start_surface_repair(village_id, village, surface, current)
 		record.road_repair_projects[surface_key] = created_id
 		return true
 	end, "road_repair", definition)
-	local latest = api._load(village_id)
-	local saved = latest and latest.projects and latest.projects[project_id]
+	local projects = core.native_village_store_field(village_id, "projects")
+	local saved = projects and projects[project_id]
 	if saved and saved.road_surface_key == surface_key then return project_id end
 	return result
 end
@@ -302,7 +311,9 @@ function api.plan_road_surface_repairs(village_id, scan_budget)
 		return nil, "invalid road repair scan budget", 0
 	end
 	scan_budget = math.min(scan_budget, 32)
-	local village = api._load(village_id)
+	local village = village_view(village_id, {
+		"alarm", "jobs", "projects", "resource_areas", "road_repair_projects",
+		"road_surfaces"})
 	local surfaces = village and road_surface_records(village.road_surfaces)
 	if not village or village.alarm or #surfaces == 0 then
 		return nil, "no registered road surfaces", 0

@@ -1,5 +1,20 @@
 -- Food infrastructure for settlements that start with only a stockpile.
 local api = freeminer_villagers
+local function village_view(id, fields)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, fields)
+		if view then return view end
+	end
+	return api._load(id)
+end
+local function food_village(id)
+	return village_view(id, {
+		"alarm", "bootstrap_field_anchor", "bootstrap_field_clearance",
+		"bootstrap_field_cursor", "boundary", "id", "jobs", "meeting",
+		"projects", "resource_areas", "sector_approach_bounds", "sectors",
+		"setup_actor", "stockpile"})
+end
 local FIELD_CLEAR_AREA = "bootstrap_field_clear"
 local offsets = {}
 local field_water_cursors = {}
@@ -49,8 +64,8 @@ local function plan_furnace(village)
 		local pos = {x=village.meeting.x+offset[1], y=village.meeting.y,
 			z=village.meeting.z+offset[2]}
 		api.add_build_project(village.id, "bootstrap_furnace", pos, actor, 0)
-		local updated = api._load(village.id)
-		for _, project in pairs(updated.projects or {}) do
+		local projects = core.native_village_store_field(village.id, "projects")
+		for _, project in pairs(projects or {}) do
 			if not project.complete then return end
 		end
 	end
@@ -142,9 +157,9 @@ local function plan_cistern(village)
 				village.setup_actor, 0)
 			if job_id then return job_id end
 			last_error = add_error
-			local updated = api._load(village.id)
+			local projects = core.native_village_store_field(village.id, "projects")
 			local matching_project
-			for _, project in pairs(updated.projects or {}) do
+			for _, project in pairs(projects or {}) do
 				if not project.complete then
 					local same_stale_site = project.template == "bootstrap_cistern" and project.origin and
 						project.origin.x == pos.x and project.origin.y == pos.y and
@@ -203,9 +218,8 @@ local function plan_field(village)
 			next_areas[#next_areas + 1] = {id="bootstrap_field",kind="field",
 				actor=village.setup_actor,min=minp,max=maxp}
 			if api.set_resource_areas(village.id, next_areas) then
-				local updated = api._load(village.id)
-				updated.bootstrap_field_clearance = nil
-				api._save(updated)
+				core.native_village_store_set_village_fields(village.id,
+					{bootstrap_field_clearance=false})
 			end
 		elseif soil and cover and cover.name == clear_plan.cover and api.is_bootstrap_clearable and
 				api.is_bootstrap_clearable(cover) then
@@ -215,13 +229,13 @@ local function plan_field(village)
 				restored[#restored + 1] = {id=FIELD_CLEAR_AREA,kind="field_clearance",
 					actor=village.setup_actor,min=api._copy(above),max=api._copy(above)}
 				if not api.set_resource_areas(village.id, restored) then return end
-				village = api._load(village.id)
+				village.resource_areas = restored
 			end
 			local standing = api.find_standing(above, village.setup_actor)
 			local site = standing and api.inspect_resource_site(village.id, FIELD_CLEAR_AREA,
 				above, standing)
 			if not site or site.name ~= clear_plan.cover or site.actor ~= village.setup_actor then return end
-			api.append_job_saved(village, {kind="gather",role="builder",priority=50,
+			core.native_village_store_append_job(village.id, {kind="gather",role="builder",priority=50,
 				target=api._copy(standing),work_pos=api._copy(above),area_id=FIELD_CLEAR_AREA,
 				expected={name=site.name,param2=site.param2},actor=village.setup_actor,
 				reach=1.6,planned=true,drop_name=site.name,managed_adapter="field_flora"})
@@ -239,7 +253,8 @@ local function plan_field(village)
 				cursor = 0
 				village.bootstrap_field_cursor = 0
 				village.bootstrap_field_anchor = project.id
-				api._save(village)
+				core.native_village_store_set_village_fields(village.id,
+					{bootstrap_field_cursor=0, bootstrap_field_anchor=project.id})
 			end
 			break
 		end
@@ -302,10 +317,11 @@ local function plan_field(village)
 				for _, entry in ipairs(areas) do reserved[#reserved + 1] = entry end
 				reserved[#reserved + 1] = area
 				if not api.set_resource_areas(village.id, reserved) then return end
-				local updated = api._load(village.id)
-				updated.bootstrap_field_clearance = {soil=api._copy(pos),cover=air.name,
+				local clearance={soil=api._copy(pos),cover=air.name,
 					area_id=FIELD_CLEAR_AREA}
-				if not api._save(updated) then
+				if type(core.native_village_store_set_village_fields) ~= "function" or
+						not core.native_village_store_set_village_fields(village.id,
+							{bootstrap_field_clearance=clearance}) then
 					local rollback = {}
 					for _, entry in ipairs(reserved) do
 						if entry.id ~= FIELD_CLEAR_AREA then rollback[#rollback + 1] = entry end
@@ -315,7 +331,7 @@ local function plan_field(village)
 				end
 				local site = api.inspect_resource_site(village.id, FIELD_CLEAR_AREA, above, standing)
 				if not site or site.name ~= air.name or site.actor ~= village.setup_actor then return end
-				api.append_job_saved(updated, {kind="gather",role="builder",priority=50,
+				core.native_village_store_append_job(village.id, {kind="gather",role="builder",priority=50,
 					target=api._copy(standing),work_pos=api._copy(above),area_id=FIELD_CLEAR_AREA,
 					expected={name=site.name,param2=site.param2},actor=village.setup_actor,
 					reach=1.6,planned=true,drop_name=site.name,managed_adapter="field_flora"})
@@ -328,16 +344,17 @@ local function plan_field(village)
 		end
 	end
 	village.bootstrap_field_cursor = cursor
-	api._save(village)
+	core.native_village_store_set_village_fields(village.id,
+		{bootstrap_field_cursor=cursor})
 end
 
 function api.plan_bootstrap_food(id)
-	local village = api._load(id)
+	local village = food_village(id)
 	if not village or village.alarm or
 			type(village.setup_actor) ~= "string" then return end
 	plan_field(village)
-	village = api._load(id)
+	village = food_village(id)
 	plan_furnace(village)
-	village = api._load(id)
+	village = food_village(id)
 	return plan_cistern(village)
 end

@@ -1,5 +1,13 @@
 -- Durable goal and step state shared by village planners.
 local api = freeminer_villagers
+local function village_view(id, fields)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, fields)
+		if view then return view end
+	end
+	return api._load(id)
+end
 local planners = {}
 local admissions = {}
 local diagnostic_log_after = {}
@@ -125,12 +133,14 @@ function api.register_goal_admission(kind, handler)
 end
 
 function api.upsert_goal(village_id, key, spec)
-	local village = api._load(village_id)
+	local village = village_view(village_id, {"goals", "jobs"})
 	if not village then return nil, "unknown village" end
 	local old_goals = api._copy(village.goals or {})
 	local goal, err = goal_record(village, key, spec)
 	if not goal then return nil, err end
-	if not api._save(village) then
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(village_id,
+				{goals=village.goals}) then
 		village.goals = old_goals
 		return nil, "could not save goal"
 	end
@@ -286,7 +296,7 @@ function api.reconcile_goal(village_id, key, budget)
 end
 
 function api.admit_goal_jobs(village_id, key, budget)
-	local village = api._load(village_id)
+	local village = village_view(village_id, {"goals", "jobs"})
 	local goal = village and village.goals and village.goals[key]
 	if not goal then return nil, "unknown goal" end
 	budget = math.max(1, math.min(32, math.floor(tonumber(budget) or 4)))
@@ -364,18 +374,16 @@ function api.admit_goal_jobs(village_id, key, budget)
 			if ready then
 				set_blocker(step_key, step, nil)
 				if #dependencies > 0 then job.depends_on = dependencies end
-				local old_next, old_status, old_job = village.next_job, step.status, step.job_id
-				local id, append_error = api.append_job(village, job)
+				local id, append_error = core.native_village_store_append_job(village_id, job)
 				if not id then return nil, append_error end
 				step.status, step.job_id = "queued", id
-				if not api._save(village) then
-					table.remove(village.jobs, #village.jobs)
-					village.next_job = old_next
-					step.status, step.job_id = old_status, old_job
+				if type(core.native_village_store_set_village_fields) ~= "function" or
+						not core.native_village_store_set_village_fields(village_id,
+							{goals=village.goals}) then
 					return nil, "could not save admitted goal job"
 				end
 				admitted = admitted + 1
-				village = api._load(village_id)
+				village = village_view(village_id, {"goals", "jobs"})
 				goal = village and village.goals and village.goals[key]
 				if not goal then return nil, "goal disappeared after admission" end
 			else
@@ -384,16 +392,15 @@ function api.admit_goal_jobs(village_id, key, budget)
 		end
 	end
 	if next(blocker_changes) then
-		village = api._load(village_id)
+		village = village_view(village_id, {"goals"})
 		goal = village and village.goals and village.goals[key]
 		if not goal then return nil, "goal disappeared while saving admission blockers" end
 		for step_key, change in pairs(blocker_changes) do
 			if goal.steps[step_key] then goal.steps[step_key].blocker = change.current end
 		end
-		if not api._save(village) then
-			for step_key, change in pairs(blocker_changes) do
-				if goal.steps[step_key] then goal.steps[step_key].blocker = change.previous end
-			end
+		if type(core.native_village_store_set_village_fields) ~= "function" or
+				not core.native_village_store_set_village_fields(village_id,
+					{goals=village.goals}) then
 			return nil, "could not save goal admission blockers"
 		end
 	end
@@ -401,7 +408,7 @@ function api.admit_goal_jobs(village_id, key, budget)
 end
 
 function api.reconcile_goals(village_id, budget)
-	local village = api._load(village_id)
+	local village = village_view(village_id, {"goals"})
 	if not village then return nil, "unknown village" end
 	local keys = {}
 	for key in pairs(village.goals or {}) do keys[#keys + 1] = key end
@@ -411,7 +418,7 @@ function api.reconcile_goals(village_id, budget)
 	local total, processed = 0, 0
 	for _, key in ipairs(keys) do
 		if processed >= remaining then break end
-		local current = api._load(village_id)
+		local current = village_view(village_id, {"goals"})
 		local goal = current and current.goals and current.goals[key]
 		if goal and planners[goal.kind] then
 			processed = processed + 1
@@ -448,7 +455,7 @@ function api.reconcile_goals(village_id, budget)
 end
 
 function api.explain_goal(village_id, key)
-	local village = api._load(village_id)
+	local village = village_view(village_id, {"goals"})
 	local goal = village and village.goals and village.goals[key]
 	if not goal then return nil, "unknown goal" end
 	local result = {key=goal.key,kind=goal.kind,revision=goal.revision,
@@ -464,7 +471,7 @@ function api.explain_goal(village_id, key)
 end
 
 function api.record_goal_result(village_id, key, step_key, revision, receipt)
-	local village = api._load(village_id)
+	local village = village_view(village_id, {"goals", "jobs"})
 	local goal = village and village.goals and village.goals[key]
 	local step = goal and goal.steps and goal.steps[step_key]
 	if not step or goal.revision ~= revision or step.revision ~= revision or
@@ -490,7 +497,9 @@ function api.record_goal_result(village_id, key, step_key, revision, receipt)
 		if candidate.status ~= "complete" then complete = false; break end
 	end
 	if complete then goal.phase, goal.blocker = "complete", nil end
-	if not api._save(village) then
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(village_id,
+				{goals=village.goals}) then
 		step.status, step.job_id, step.receipt = previous.status, previous.job_id,
 			previous.receipt
 		goal.phase, goal.blocker = previous.phase, previous.blocker

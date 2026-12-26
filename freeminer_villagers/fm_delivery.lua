@@ -111,8 +111,9 @@ end
 -- Replaying them is safe after a crash because every slot must still match its
 -- recorded before or after value before any side is changed.
 function api.reconcile_player_deliveries(village_id, player)
-	local village, err = api._load(village_id)
-	if not village then return false, err end
+	local village = core.native_village_store_fields(village_id,
+		{"id", "operations", "request", "stockpile"})
+	if not village then return false, "unknown village" end
 	local player_ok, is_player = pcall(function()
 		return player and player:is_player()
 	end)
@@ -166,7 +167,9 @@ function api.reconcile_player_deliveries(village_id, player)
 			if operation.finishing then request.rewarded_to = operation.player end
 			operation.phase = "committed"
 			prune_player_delivery_receipts(village)
-			if not api._save(village) then
+			if type(core.native_village_store_set_village_fields) ~= "function" or
+					not core.native_village_store_set_village_fields(village_id, {
+						operations=village.operations, request=village.request}) then
 				return false, "delivery was applied but its recovery record could not be saved"
 			end
 			return true, "recovered"
@@ -247,7 +250,8 @@ function api.complete_player_delivery(session, player)
 	if recovery_result == "recovered" then
 		return true, "Your previous delivery was recovered; open a new offer"
 	end
-	local village = api._load(session.village)
+	local village = core.native_village_store_fields(session.village,
+		{"id", "operations", "request", "stockpile"})
 	local request = village and village.request
 	local target_ok, is_current_target = pcall(function()
 		return object:get_guid() == session.guid and
@@ -351,7 +355,9 @@ function api.complete_player_delivery(session, player)
 		finishing = finishing,
 	}
 	village.operations[nonce] = operation
-	if not api._save(village) then
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(session.village,
+				{operations=village.operations, request=village.request}) then
 		local verified, verify_error = api._verify_operation(
 				village.id, nonce, operation)
 		if verified == false then

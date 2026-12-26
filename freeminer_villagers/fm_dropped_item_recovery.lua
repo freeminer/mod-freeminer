@@ -60,9 +60,11 @@ api.gather_pickup_visible = function(worker_pos, item_pos, allow_harvest_obstruc
 end
 
 function api.pickup_dropped_item(village_id, resident_id, job_id, token, actor, item, expected_name, count)
-	local village, err = load(village_id)
-	if not village then return false, err end
-	local resident = village.residents[resident_id]
+	local village = {next_transfer=core.native_village_store_field(village_id,
+		"next_transfer"), residents=core.native_village_store_field(village_id,
+		"residents"), resource_areas=core.native_village_store_field(village_id,
+		"resource_areas")}
+	local resident = village.residents and village.residents[resident_id]
 	if not resident then return false, "unknown resident" end
 	if resident.transfer then return false, "unreconciled transfer" end
 	if resident.carried and resident.carried ~= "" then return false, "resident already carrying" end
@@ -73,7 +75,10 @@ function api.pickup_dropped_item(village_id, resident_id, job_id, token, actor, 
 		return false, "invalid pickup count"
 	end
 	if not api.has_job_lease(village_id, resident_id, job_id, token) then return false, "lease not held" end
-	local job, area = find_job(village, job_id)
+	local job = core.native_village_store_job_fields(village_id, job_id,
+		{"kind", "actor", "drop_name", "expected", "harvest_phase", "source_guid",
+			"area_id", "work_pos", "resident"})
+	local area
 	if not job or job.kind ~= "gather" or job.actor ~= actor or
 			(job.drop_name or job.expected.name) ~= expected_name then
 		return false, "item not authorized by gather job"
@@ -126,7 +131,11 @@ function api.pickup_dropped_item(village_id, resident_id, job_id, token, actor, 
 		actor=actor, area_id=job.area_id, job_id=job_id,
 		before=before, after=after, carried_before="", carried_after=taken}
 	job.resident = resident_id
-	if not save(village) then
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(village_id, {
+				next_transfer=sequence + 1, residents=village.residents}) or
+			not core.native_village_store_set_job_fields(village_id, job_id,
+				{resident=resident_id}) then
 		resident.transfer = nil
 		job.resident = nil
 		village.next_transfer = sequence
@@ -155,16 +164,15 @@ function api.pickup_dropped_item(village_id, resident_id, job_id, token, actor, 
 	if after == "" then item:remove() end
 	resident.carried = taken
 	resident.transfer.phase = "committed"
-	if not save(village) then
+	if not core.native_village_store_set_resident_fields(village_id,
+			resident_id, {carried=taken, transfer=resident.transfer}) then
 		return false, "pickup applied but committed transfer could not be saved"
 	end
 	return true, sequence
 end
 
 function api.reconcile_dropped_transfer(village_id, resident_id, actor, item, acknowledge)
-	local village, err = load(village_id)
-	if not village then return nil, err end
-	local resident = village.residents[resident_id]
+	local resident = core.native_village_store_resident(village_id, resident_id)
 	local transfer = resident and resident.transfer
 	if not transfer or transfer.kind ~= "dropped" then return nil, "no dropped-item transfer" end
 	if type(actor) ~= "string" or transfer.actor ~= actor then return nil, "invalid actor" end
@@ -178,22 +186,26 @@ function api.reconcile_dropped_transfer(village_id, resident_id, actor, item, ac
 	local current = entity.itemstring
 	local carried = resident.carried or ""
 	if transfer.phase == "prepared" and current == transfer.before and carried == transfer.carried_before then
-		for _, job in ipairs(village.jobs) do
-			if job.id == transfer.job_id and job.kind == "gather" and job.resident == resident_id then
-				job.resident = nil
-				break
-			end
+		core.native_village_store_clear_job_fields(village_id, transfer.job_id,
+			{"resident"})
+		if not core.native_village_store_clear_resident_fields(village_id,
+				resident_id, {"transfer"}) then
+			return nil, "could not save aborted transfer"
 		end
-		resident.transfer = nil
-		if not save(village) then return nil, "could not save aborted transfer" end
 		return "aborted"
 	end
 	if current == transfer.after and ((transfer.phase == "prepared" and carried == transfer.carried_before) or
 			(transfer.phase == "committed" and carried == transfer.carried_after)) then
 		resident.carried = transfer.carried_after
 		transfer.phase = "committed"
-		if acknowledge then resident.transfer = nil end
-		if not save(village) then return nil, "could not save reconciled dropped-item transfer" end
+		if not core.native_village_store_set_resident_fields(village_id,
+				resident_id, {carried=transfer.carried_after, transfer=transfer}) then
+			return nil, "could not save reconciled dropped-item transfer"
+		end
+		if acknowledge and not core.native_village_store_clear_resident_fields(
+				village_id, resident_id, {"transfer"}) then
+			return nil, "could not acknowledge dropped-item transfer"
+		end
 		return "committed"
 	end
 	return nil, "transfer conflict"
@@ -202,17 +214,17 @@ end
 -- Explicit operator acknowledgement after independent world and mod-storage
 -- saves have been inspected. This cannot prove that a missing source is gone.
 function api.acknowledge_missing_dropped_transfer(village_id, resident_id, actor, transfer_id)
-	local village, err = load(village_id)
-	if not village then return false, err end
-	local resident = village.residents[resident_id]
+	local resident = core.native_village_store_resident(village_id, resident_id)
 	local transfer = resident and resident.transfer
 	if not transfer or transfer.kind ~= "dropped" or transfer.phase ~= "committed" or
 			transfer.after ~= "" or transfer.id ~= transfer_id or transfer.actor ~= actor or
 			resident.carried ~= transfer.carried_after then
 		return false, "transfer is not an eligible committed removal"
 	end
-	resident.transfer = nil
-	if not save(village) then return false, "could not save transfer acknowledgement" end
+	if not core.native_village_store_clear_resident_fields(village_id,
+			resident_id, {"transfer"}) then
+		return false, "could not save transfer acknowledgement"
+	end
 	return true
 end
 

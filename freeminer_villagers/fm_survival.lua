@@ -1,5 +1,19 @@
 -- Native survival decisions connected to the ordinary village adapters.
 local api = freeminer_villagers
+local function village_view(id, fields)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, fields)
+		if view then return view end
+	end
+	return api._load(id)
+end
+local function survival_view(id)
+	return village_view(id, {
+		"alarm", "beds", "boundary", "id", "jobs", "meeting", "projects",
+		"residents", "resource_areas", "sector_approach_bounds", "sectors",
+		"setup_actor", "stockpile"})
+end
 
 local FORAGE_NO_PROGRESS_SECONDS = 10
 local FORAGE_RETRY_SECONDS = 60
@@ -136,12 +150,12 @@ local function step_shelter(worker, village, resident, info)
 end
 
 function api.step_survival(worker)
-	local village = api._load(worker.village)
+	local village = survival_view(worker.village)
 	local resident = village and village.residents and village.residents[worker.resident]
 	if not resident then return handoff(worker) end
 	if resident.survival_meal and api.recover_survival_meal then
 		api.recover_survival_meal(worker.village, worker.resident)
-		village = api._load(worker.village)
+		village = survival_view(worker.village)
 		resident = village and village.residents and village.residents[worker.resident]
 		if not resident then return true end
 		if resident.survival_meal then return true end
@@ -238,7 +252,7 @@ function api.step_survival(worker)
 				api.consume_survival_carried_meal(worker.village, worker.resident) then
 			clear_survival(worker, false)
 		else
-			village = api._load(worker.village)
+			village = survival_view(worker.village)
 			resident = village and village.residents and village.residents[worker.resident]
 			if not resident or not resident.survival_meal then
 				worker.survival_carried_retry_at = now + 5

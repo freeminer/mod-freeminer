@@ -32,8 +32,18 @@ function data.plots(village,sector_id)
 	return result
 end
 
+local function sector_view(id)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, {
+			"population_cap", "residents", "sectors", "setup_actor"})
+		if view then return view end
+	end
+	return api._load(id)
+end
+
 function data.ensure(village_id,sector_id)
-	local village = api._load(village_id)
+	local village = sector_view(village_id)
 	local sector = village and village.sectors and village.sectors[sector_id]
 	if not sector or not api.upsert_goal then return nil,"sector is unavailable" end
 	local population = type(sector.population_base) == "number" and
@@ -48,7 +58,7 @@ function data.ensure(village_id,sector_id)
 end
 
 function data.ensure_all(village_id)
-	local village = api._load(village_id)
+	local village = sector_view(village_id)
 	local ids = {}
 	for id in pairs(village and village.sectors or {}) do ids[#ids+1] = tostring(id) end
 	table.sort(ids)

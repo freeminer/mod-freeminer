@@ -1,5 +1,13 @@
 -- Cut stairs into natural terrain so a new mine needs no stock of stair blocks.
 local api = freeminer_villagers
+local function village_view(id, fields)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, fields)
+		if view then return view end
+	end
+	return api._load(id)
+end
 local AREA = "quarry_descent"
 api.quarry_descent_area_id = AREA
 local directions = {{1,0}, {0,1}, {-1,0}, {0,-1}}
@@ -249,7 +257,10 @@ end
 -- saved staircase one tread at a time. This keeps the resident underground
 -- with its cargo and lets the ordinary player-like dig path restore the exit.
 function api.plan_quarry_escape_clearance(village_id, resident_id, object, hole)
-	local village = api._load(village_id)
+	local village = village_view(village_id, {
+		"boundary", "id", "jobs", "meeting", "projects", "quarry_descent",
+		"resource_areas", "sector_approach_bounds", "sectors", "setup_actor",
+		"stockpile"})
 	local plan = village and village.quarry_descent
 	local origin = object and object.get_pos and object:get_pos()
 	if not village or not plan or not origin then return nil end
@@ -291,14 +302,9 @@ function api.plan_quarry_escape_clearance(village_id, resident_id, object, hole)
 					quarry_drop(name),{adapter="quarry_escape",role="miner",
 						priority=100,fields={hole=trapped}})
 				if id then
-					local updated=api._load(village_id)
-					for _,job in ipairs(updated and updated.jobs or {}) do
-						if job.id==id then
-							job.resident=resident_id
-							if api._save(updated) then return id end
-							return nil
-						end
-					end
+					if core.native_village_store_set_job_fields(village_id, id,
+							{resident=resident_id}) then return id end
+					return nil
 				end
 				return nil
 			end
@@ -329,8 +335,10 @@ function api.plan_quarry_escape_clearance(village_id, resident_id, object, hole)
 							api.near(job.work_pos, work, 0.01) then
 						if not job.resident or job.resident == resident_id then
 							if not job.resident then
-								job.resident = resident_id
-								if api._save(village) then return job.id end
+								if core.native_village_store_set_job_fields(village_id,
+										job.id, {resident=resident_id}) then
+									return job.id
+								end
 								return nil
 							end
 							return job.id
@@ -341,19 +349,14 @@ function api.plan_quarry_escape_clearance(village_id, resident_id, object, hole)
 					name, true, quarry_drop(name), {adapter="quarry_escape",
 						role="miner",priority=100,fields={hole=standing}})
 				if id then
-					village = api._load(village_id)
-					for _, job in ipairs(village and village.jobs or {}) do
-						if job.id == id then
-							job.resident = resident_id
-							if api._save(village) then
-								core.log("action", "[fm_villagers] event=quarry_escape_clearance village=" ..
-									tostring(village_id) .. " resident=" .. tostring(resident_id) ..
-									" step=" .. tostring(step) .. " pos=" .. core.pos_to_string(work))
-								return id
-							end
-							return nil
-						end
+					if core.native_village_store_set_job_fields(village_id, id,
+							{resident=resident_id}) then
+						core.log("action", "[fm_villagers] event=quarry_escape_clearance village=" ..
+							tostring(village_id) .. " resident=" .. tostring(resident_id) ..
+							" step=" .. tostring(step) .. " pos=" .. core.pos_to_string(work))
+						return id
 					end
+					return nil
 				end
 			end
 		end
@@ -362,7 +365,9 @@ function api.plan_quarry_escape_clearance(village_id, resident_id, object, hole)
 end
 
 function api.validate_quarry_descent_cut(village_id, job)
-	local village = api._load(village_id)
+	local village = village_view(village_id, {
+		"boundary", "meeting", "projects", "quarry_descent", "resource_areas",
+		"sector_approach_bounds", "sectors", "setup_actor", "stockpile"})
 	local plan = village and village.quarry_descent
 	if not plan or not job or not job.expected or job.area_id ~= AREA or
 			job.actor ~= plan.actor then return false end
@@ -405,7 +410,7 @@ function api.quarry_descent_travel_waypoints(village_id, origin, destination)
 	if type(origin) ~= "table" or type(destination) ~= "table" then
 		return nil, "invalid endpoints"
 	end
-	local village = api._load(village_id)
+	local village = village_view(village_id, {"quarry_descent"})
 	local plan = village and village.quarry_descent
 	if not plan then return nil, "quarry plan unavailable" end
 	if not api._position(destination) then return nil, "invalid destination" end
@@ -634,7 +639,9 @@ local function active_descent_resident(village)
 end
 
 function api.validate_quarry_descent_clearance(village_id, job)
-	local village = api._load(village_id)
+	local village = village_view(village_id, {
+		"boundary", "meeting", "projects", "quarry_descent", "resource_areas",
+		"sector_approach_bounds", "sectors", "setup_actor", "stockpile"})
 	local plan = village and village.quarry_descent
 	if not plan or job.area_id ~= AREA or job.actor ~= plan.actor or
 		job.managed_adapter ~= "quarry_descent_clearance" then return false end
@@ -647,7 +654,9 @@ function api.validate_quarry_descent_clearance(village_id, job)
 end
 
 function api.validate_quarry_escape(village_id, job)
-	local village = api._load(village_id)
+	local village = village_view(village_id, {
+		"boundary", "meeting", "projects", "quarry_descent", "resource_areas",
+		"sector_approach_bounds", "sectors", "setup_actor", "stockpile"})
 	local plan = village and village.quarry_descent
 	local hole = job and job.quarry_escape_hole
 	if not village or not plan or not job or job.area_id ~= AREA or
@@ -780,14 +789,13 @@ local function start(village)
 				max={x=math.max(entry.x,last.x)+2, y=entry.y+2,
 					z=math.max(entry.z,last.z)+2}}
 			if not api.set_resource_areas(village.id, areas) then return end
-			local current = api._load(village.id)
-			current.quarry_descent = plan
-			if api._save(current) then
-				core.log("action", "[fm_villagers] event=quarry_descent_start village=" ..
-					village.id .. " entry=" .. core.pos_to_string(entry) .. " steps=" .. plan.steps)
-				return current
-			end
-		return
+			if type(core.native_village_store_set_village_fields) ~= "function" or
+					not core.native_village_store_set_village_fields(village.id,
+						{quarry_descent=plan}) then return end
+			village.quarry_descent = plan
+			core.log("action", "[fm_villagers] event=quarry_descent_start village=" ..
+				village.id .. " entry=" .. core.pos_to_string(entry) .. " steps=" .. plan.steps)
+			return village
 		end
 	plan_diagnostic(village, string.format("bounded survey found no safe descent entries=%d rejected=%d invalid_steps=%d stone_steps=%d candidates=%d cut_invalid=%d no_cut=%d avoided=%d blocked_face=%d outbound=%d return=%d last=%s",
 		stats.entries, stats.rejected_entries, stats.invalid_steps,

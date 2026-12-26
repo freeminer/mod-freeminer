@@ -1,5 +1,13 @@
 -- Replenish mining equipment and find a quarry for existing settlements.
 local api = freeminer_villagers
+local function village_view(id, fields)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, fields)
+		if view then return view end
+	end
+	return api._load(id)
+end
 local woods = {"default:wood", "default:junglewood", "default:pine_wood",
 	"default:acacia_wood", "default:aspen_wood"}
 local quarry_soil = {
@@ -60,27 +68,15 @@ local function release_unused_auto_quarries(id, village)
 end
 
 function api.note_auto_quarry_exhausted(id, area_id)
-	local village = api._load and api._load(id)
-	if not village or type(area_id) ~= "string" then return false end
-	local area
-	for _, candidate in ipairs(village.resource_areas or {}) do
-		if candidate.id == area_id and is_automatic_quarry(candidate) then
-			area = candidate
-			break
-		end
+	if type(area_id) ~= "string" then return false end
+	if type(core) ~= "table" or
+			type(core.native_village_store_mark_exhausted_quarry) ~= "function" then
+		return false
 	end
-	if not area then return false end
-	village.exhausted_auto_quarries = village.exhausted_auto_quarries or {}
-	if not village.exhausted_auto_quarries[area_id] then
-		local count = 0
-		for _ in pairs(village.exhausted_auto_quarries) do count = count + 1 end
-		if count >= 128 then return false end
-		village.exhausted_auto_quarries[area_id] = {
-			min=api._copy(area.min), max=api._copy(area.max)}
-			if not api._save(village) then
-				village.exhausted_auto_quarries[area_id] = nil
-				return false
-			end
+	local ok, stored, err = pcall(
+		core.native_village_store_mark_exhausted_quarry, id, area_id)
+	if not ok or stored == nil then return false end
+	if stored == 1 then
 		core.log("action", "[fm_villagers] event=quarry_exhausted village=" ..
 			tostring(id) .. " area=" .. area_id .. " reason=complete survey found no worksite")
 	end
@@ -196,20 +192,12 @@ local function queue_quarry_overburden(village_id, village, area)
 						node.name, true, node.name,
 						{adapter="quarry_overburden",role="miner",priority=90})
 					if job then
-						if assigned_resident then
-							local updated = api._load(village_id)
-							for _, queued in ipairs(updated and updated.jobs or {}) do
-								if queued.id == job then
-									queued.resident = assigned_resident
-									if not api._save(updated) then
-										queued.resident = nil
-										core.log("warning", "[fm_villagers] overburden route assignment save failed village=" ..
-											tostring(village_id) .. " resident=" ..
-											tostring(assigned_resident) .. " job=" .. tostring(job))
-									end
-									break
-								end
-							end
+						if assigned_resident and
+								not core.native_village_store_set_job_fields(village_id,
+									job, {resident=assigned_resident}) then
+							core.log("warning", "[fm_villagers] overburden route assignment save failed village=" ..
+								tostring(village_id) .. " resident=" ..
+								tostring(assigned_resident) .. " job=" .. tostring(job))
 						end
 						overburden_cursor[area_key] = 0
 						return job
@@ -451,7 +439,8 @@ end
 -- already owned by the village. The production planner raises that recipe's
 -- ingredient targets, so gathering and smelting become real prerequisites.
 function api.next_pickaxe_upgrade(village_id)
-	local village=api._load(village_id)
+	local village=village_view(village_id,
+		{"setup_actor", "residents", "building_wood"})
 	if not village or not api.tool_recipe_options then return nil end
 	local stock=api.get_stockpile(village_id,village.setup_actor or "") or {}
 	local summary=native_tool_inventory_summary(village_id,village,stock,
@@ -532,7 +521,7 @@ function api.next_pickaxe_upgrade(village_id)
 end
 
 function api.has_usable_pickaxe(village_id)
-	local village = (api._load or api.get)(village_id)
+	local village = village_view(village_id, {"setup_actor", "residents"})
 	if not village then return false end
 	local function usable(value)
 		return stone_dig_time(ItemStack(value or "")) ~= nil
@@ -565,7 +554,8 @@ local function axe_dig_time(stack)
 end
 
 function api.next_axe_upgrade(village_id)
-	local village=api._load(village_id)
+	local village=village_view(village_id,
+		{"setup_actor", "residents", "building_wood"})
 	if not village or not api.tool_recipe_options then return nil end
 	local stock_stacks=api.get_stockpile(village_id,village.setup_actor or "") or {}
 	local summary=native_tool_inventory_summary(village_id,village,stock_stacks,
@@ -650,7 +640,8 @@ end
 -- Better shovels make house plots, room openings, and construction sites
 -- cheaper to prepare. Keep the chosen recipe's real inputs in the shared graph.
 function api.next_shovel_upgrade(village_id)
-	local village=api._load(village_id)
+	local village=village_view(village_id,
+		{"setup_actor", "residents", "building_wood"})
 	if not village or not api.tool_recipe_options then return nil end
 	local stock_stacks=api.get_stockpile(village_id,village.setup_actor or "") or {}
 	local summary=native_tool_inventory_summary(village_id,village,stock_stacks,

@@ -1,6 +1,14 @@
 -- Gated authorization for an outward village growth sector. Admission does
 -- not place nodes; ordinary surveyed building projects still own every edit.
 local api = freeminer_villagers
+local function village_view(id, fields)
+	if type(core) == "table" and
+			type(core.native_village_store_fields) == "function" then
+		local view = core.native_village_store_fields(id, fields)
+		if view then return view end
+	end
+	return api._load(id)
+end
 local copy = api._copy
 local MAX_SECTORS = 31
 local RESIDENTS_PER_SECTOR = 4
@@ -236,7 +244,12 @@ local function sample_sector(anchor, actor, boundary)
 end
 
 function api.authorize_sector(village_id, sector_id, anchor, actor)
-	local village = api._load(village_id)
+	local village = village_view(village_id, {
+		"alarm", "boundary", "building_wood", "entrance", "id", "meeting",
+		"perimeter_expansion_blocked", "population_cap", "population_cap_base",
+		"projects", "residents", "resource_areas", "sector_approach_bounds",
+		"sectors", "service_paths", "setup_actor", "stockpile",
+		"stock_targets"})
 	actor = actor or (village and village.setup_actor)
 	local point = api._position(anchor)
 	if not village or village.perimeter_expansion_blocked or not point or
@@ -291,7 +304,8 @@ function api.authorize_sector(village_id, sector_id, anchor, actor)
 	table.sort(other_ids)
 	if #other_ids > MAX_OTHER_VILLAGES then return nil,"too many villages in bounded sector survey" end
 	for _, id in ipairs(other_ids) do
-		local other = api._load(id)
+		local other = village_view(id,
+			{"boundary", "id", "meeting", "projects", "resource_areas", "sectors"})
 		if other then
 			own = copy(other)
 			own.id = id
@@ -416,25 +430,18 @@ function api.authorize_sector(village_id, sector_id, anchor, actor)
 	end
 	candidate.source_road = copy(link.source_road)
 	candidate.path = link
-	village = api._load(village_id)
 	village.sectors = village.sectors or {}
 	if village.sectors[sector_id] then return nil,"sector already exists" end
 	village.sectors[sector_id] = candidate
-	-- Preserve a configured starting capacity, then add four resident slots
-	-- for every sector, including when a village began above the default cap.
 	local new_capacity = math.min(128,math.max(old_capacity,
 		base_capacity + (count + 1) * RESIDENTS_PER_SECTOR))
-	village.population_cap = new_capacity
-	village.population_cap_base = base_capacity
-	if not api._save(village) then
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(village_id, {
+				sectors=village.sectors, population_cap=new_capacity,
+				population_cap_base=base_capacity}) then
 		village.population_cap = old_capacity
 		village.sectors[sector_id] = nil
 		return nil, "could not save sector admission"
-	end
-	local committed = api._load(village_id)
-	if not committed or not committed.sectors or not committed.sectors[sector_id] or
-			committed.population_cap ~= new_capacity then
-		return nil,"sector admission commit could not be verified"
 	end
 	return true,candidate
 end
@@ -467,11 +474,20 @@ end
 -- Search a few deterministic, loaded candidates per village-planner pass. The
 -- admission function repeats all safety, ownership, stock and route checks
 -- before persisting a sector; this scan only proposes likely floor points.
+local function sector_plan_view(id)
+	return village_view(id, {
+		"alarm", "beds", "bootstrap_clearance", "building_wood", "food",
+		"food_checked_at", "id", "meeting", "pending_house_plot",
+		"perimeter_expansion_blocked", "population_cap", "projects", "residents",
+		"room_extension", "sector_scan_cursor", "sectors", "setup_actor",
+		"stockpile", "stock_targets"})
+end
+
 function api.plan_sector_expansion(village_id)
 	if not core.settings or not core.settings:get_bool("fm_village_auto_sectors",true) then
 		return false,"automatic sectors are disabled"
 	end
-	local village = api._load(village_id)
+	local village = sector_plan_view(village_id)
 	local meeting = village and api._position(village.meeting)
 	if not village or type(village.setup_actor) ~= "string" or
 			#village.setup_actor > 64 or not meeting or village.alarm or
@@ -484,7 +500,7 @@ function api.plan_sector_expansion(village_id)
 	for _ in pairs(village.sectors or {}) do count = count + 1 end
 	if count >= MAX_SECTORS then return false,"sector limit reached" end
 	plan_expansion_supplies(village)
-	village=api._load(village_id)
+	village=sector_plan_view(village_id)
 	if not village then return false,"village unavailable" end
 	local now=world_time()
 	local food=now and api.get_food_reserve(village_id,village.setup_actor,MEALS,3)
@@ -513,11 +529,8 @@ function api.plan_sector_expansion(village_id)
 			if not (village.sectors and village.sectors[id]) then
 				local admitted,reason=api.authorize_sector(village_id,id,anchor,village.setup_actor)
 				if admitted then
-					village=api._load(village_id)
-					if village then
-						village.sector_scan_cursor=index%#AUTO_CANDIDATES+1
-						api._save(village)
-					end
+					core.native_village_store_set_village_fields(village_id,
+						{sector_scan_cursor=index%#AUTO_CANDIDATES+1})
 					core.log("action","[freeminer_villagers] automatically admitted sector " ..
 						tostring(id) .. " for village " .. tostring(village_id))
 					return true,id
@@ -541,11 +554,8 @@ function api.plan_sector_expansion(village_id)
 	end
 	-- Persist scan progress, so a restart does not keep rescanning the first
 	-- unsuitable plots. Failure to checkpoint repeats at most four bounded probes.
-	village = api._load(village_id)
-	if village then
-		village.sector_scan_cursor=scan_cursor
-		api._save(village)
-	end
+	core.native_village_store_set_village_fields(village_id,
+		{sector_scan_cursor=scan_cursor})
 	return false,"no eligible sector at this candidate"
 end
 

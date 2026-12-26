@@ -198,7 +198,7 @@ local function existing_room(village, plan)
 end
 
 local function finish_start(village_id, plan)
-	local village = api._load(village_id)
+	local village = room_view(village_id)
 	local house = village and village.projects[plan.house]
 	if not village or not house then return nil, "source house disappeared" end
 	house.openings = house.openings or {}
@@ -210,7 +210,12 @@ local function finish_start(village_id, plan)
 		if area.id ~= plan.area.id then areas[#areas + 1] = area end
 	end
 	village.resource_areas = areas
-	if not api._save(village) then return nil, "could not save completed room extension" end
+	if type(core.native_village_store_set_village_fields) ~= "function" or
+			not core.native_village_store_set_village_fields(village_id, {
+				projects=village.projects, resource_areas=areas}) then
+		return nil, "could not save completed room extension"
+	end
+	core.native_village_store_clear_fields(village_id, {"room_extension"})
 	local room_id = existing_room(village, plan)
 	for _, job in ipairs(village.jobs or {}) do
 		if job.project == room_id then return job.id, plan.origin end
@@ -219,7 +224,7 @@ local function finish_start(village_id, plan)
 end
 
 local function start_construction(village_id, plan)
-	local village = api._load(village_id)
+	local village = room_view(village_id)
 	local house = village and village.projects[plan.house]
 	if not village or not house or village.alarm then return nil, "extension unavailable" end
 	if not occupied_source_bed(village, house, plan.actor) then
@@ -233,7 +238,7 @@ local function start_construction(village_id, plan)
 		if not clear then return nil, reason end
 		local job = api.add_build_project(village_id, plan.template, plan.origin,
 			plan.actor, plan.rotation or 0)
-		village = api._load(village_id)
+		village = room_view(village_id)
 		id, project = existing_room(village, plan)
 		if not project then return job, plan.origin end
 	end
@@ -241,7 +246,7 @@ local function start_construction(village_id, plan)
 end
 
 local function advance(village_id, plan)
-	local village = api._load(village_id)
+	local village = room_view(village_id)
 	if not village or not village.room_extension or village.alarm then
 		return nil, "room extension is unavailable"
 	end
@@ -258,9 +263,11 @@ local function advance(village_id, plan)
 		if not (plan.completed_cuts and plan.completed_cuts[position_key(cut.pos)]) then
 			return nil, "doorway changed without a harvest record"
 		end
-		village = api._load(village_id)
-		village.room_extension.cut_index = plan.cut_index + 1
-		if not api._save(village) then return nil, "could not save doorway progress" end
+		plan.cut_index = plan.cut_index + 1
+		if not core.native_village_store_set_village_fields(village_id,
+					{room_extension=plan}) then
+			return nil, "could not save doorway progress"
+		end
 		return "doorway cut complete", plan.origin
 	end
 	if not node or node.name ~= cut.expected.name or
@@ -351,8 +358,10 @@ local function begin(village_id, village)
 						house.repair_suspended = true
 						local areas = copy(village.resource_areas or {})
 						areas[#areas + 1] = plan.area
-						village.resource_areas = areas
-						if not api._save(village) then
+						if type(core.native_village_store_set_village_fields) ~= "function" or
+								not core.native_village_store_set_village_fields(village_id, {
+									projects=village.projects,
+									resource_areas=areas, room_extension=plan}) then
 							return nil, "could not save the shared-wall doorway plan"
 						end
 						return advance(village_id, plan)
@@ -365,7 +374,7 @@ local function begin(village_id, village)
 end
 
 function api.plan_room_extension(village_id)
-	local village = api._load(village_id)
+	local village = room_view(village_id)
 	if not village then return nil, "unknown village" end
 	if village.room_extension then return advance(village_id, village.room_extension) end
 	return begin(village_id, village)
